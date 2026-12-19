@@ -208,16 +208,6 @@ export function businessTimestampWithOffset(value: string, timeZone = configured
     return `${localTimestamp(parts)}${offsetText(timeZoneOffsetMinutes(instant, timeZone))}`;
 }
 
-export function businessTimeOffsets(value: string, timeZone = businessTimeZone()): string[] {
-    const parts = parseLocalDateTime(value);
-    if (!parts) return [];
-
-    const desiredUtc = utcTimestamp(parts);
-    return matchingTimeZoneInstants(parts, timeZone, desiredUtc, new Date(desiredUtc))
-        .sort((left, right) => left.getTime() - right.getTime())
-        .map((instant) => offsetText(timeZoneOffsetMinutes(instant, timeZone)));
-}
-
 function parseLocalDateTime(value: string): DateTimeParts | null {
     const match = LOCAL_DATE_TIME_PATTERN.exec(value);
     if (!match) return null;

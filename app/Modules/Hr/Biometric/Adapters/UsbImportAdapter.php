@@ -18,6 +18,9 @@ use Illuminate\Http\Request;
 use Modules\Hr\Biometric\Contracts\BiometricDeviceAdapterInterface;
 use Modules\Hr\DTOs\DeviceHealthResult;
 use Modules\Hr\DTOs\DeviceLogSyncResult;
+use Modules\Hr\DTOs\RawBiometricPunchData;
+use Modules\Hr\Enums\BiometricPunchState;
+use Modules\Hr\Enums\BiometricVerifyMethod;
 use Modules\Hr\Models\HrBiometricDevice;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -50,13 +53,68 @@ final class UsbImportAdapter implements BiometricDeviceAdapterInterface
     public function parseIncomingPush(HrBiometricDevice $device, Request $request): DeviceLogSyncResult
     {
         $file = $request->file('file');
-        $rawText = $file !== null ? $file->get() : $request->getContent();
+        $rawText = $file !== null ? (string) file_get_contents($file->getRealPath()) : (string) $request->getContent();
 
-        if (! is_string($rawText) || trim($rawText) === '') {
+        if (trim($rawText) === '') {
             return DeviceLogSyncResult::failure('Uploaded file or content is empty.');
         }
 
-        return ZkTecoTextLogParser::parse($rawText);
+        $lines = preg_split("/\r\n|\n|\r/", trim($rawText));
+        if ($lines === false || count($lines) === 0) {
+            return DeviceLogSyncResult::failure('No valid lines found in file.');
+        }
+
+        $punches = [];
+        foreach ($lines as $line) {
+            $line = trim($line);
+            if ($line === '') {
+                continue;
+            }
+
+            // Supports ZKTeco attlog.dat (tab separated: PIN \t Time \t State \t Verify) or CSV
+            $parts = str_contains($line, "\t") ? explode("\t", $line) : explode(',', $line);
+            if (count($parts) < 2) {
+                continue;
+            }
+
+            $pin = trim($parts[0]);
+            $timeStr = trim($parts[1]);
+
+            try {
+                $punchTime = CarbonImmutable::parse($timeStr)->toDateTimeString();
+            } catch (\Throwable) {
+                continue;
+            }
+
+            $stateCode = isset($parts[2]) ? (int) trim($parts[2]) : 0;
+            $verifyCode = isset($parts[3]) ? (int) trim($parts[3]) : 1;
+
+            $punchState = match ($stateCode) {
+                0 => BiometricPunchState::CheckIn,
+                1 => BiometricPunchState::CheckOut,
+                2 => BiometricPunchState::BreakOut,
+                3 => BiometricPunchState::BreakIn,
+                default => BiometricPunchState::Auto,
+            };
+
+            $verifyMethod = match ($verifyCode) {
+                1 => BiometricVerifyMethod::Fingerprint,
+                2 => BiometricVerifyMethod::Password,
+                4 => BiometricVerifyMethod::Card,
+                15 => BiometricVerifyMethod::Face,
+                default => BiometricVerifyMethod::Unknown,
+            };
+
+            $punches[] = new RawBiometricPunchData(
+                biometricUserId: $pin,
+                punchTime: $punchTime,
+                punchState: $punchState,
+                verifyMethod: $verifyMethod,
+                rawPayload: $line,
+            );
+        }
+
+        return DeviceLogSyncResult::success($punches);
     }
 
     public function generatePushResponse(HrBiometricDevice $device, Request $request, DeviceLogSyncResult $syncResult): Response

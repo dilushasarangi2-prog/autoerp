@@ -12,7 +12,6 @@ declare(strict_types=1);
 
 namespace Modules\Hr\Models;
 
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Modules\Core\Models\TenantOwnedModel;
 use Modules\Hr\Enums\BiometricPunchState;
@@ -58,11 +57,5 @@ final class HrBiometricRawPunch extends TenantOwnedModel
     public function attendancePunch(): BelongsTo
     {
         return $this->belongsTo(HrAttendancePunch::class, 'attendance_punch_id');
-    }
-
-    public function scopeVisibleInWorkspace(Builder $query, int $tenantId, ?int $workspaceId): Builder
-    {
-        return $query->where(fn (Builder $scope) => $scope->whereNull('employee_id')
-            ->orWhereHas('employee', fn (Builder $employee) => $employee->withTrashed()->forTenant($tenantId, $workspaceId)));
     }
 }

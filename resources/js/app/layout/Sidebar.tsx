@@ -98,7 +98,7 @@ export function Sidebar({
                     {sections.map((section) => (
                         <section key={section.id} className="mb-5 last:mb-0">
                             {section.label && (
-                                <h2 className={`mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400 ${collapsed ? 'lg:text-center lg:text-[0]' : ''}`}>
+                                <h2 className={`mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500 ${collapsed ? 'lg:text-center lg:text-[0]' : ''}`}>
                                     <span className={collapsed ? 'lg:hidden' : ''}>{section.label}</span>
                                     <span className={`hidden h-px bg-slate-800 ${collapsed ? 'lg:block' : ''}`} aria-hidden="true" />
                                 </h2>

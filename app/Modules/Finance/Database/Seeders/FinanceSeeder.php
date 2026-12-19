@@ -62,10 +62,6 @@ final class FinanceSeeder extends Seeder
 
     private const ACCOUNT_TAX_PAYABLE = '2200';
 
-    private const ACCOUNT_TERMINAL_BENEFIT_RETENTION = '2220';
-
-    private const ACCOUNT_TERMINAL_BENEFIT_FUNDING = '2230';
-
     private const ACCOUNT_CUSTOMER_ADVANCE = '2300';
 
     private const ACCOUNT_SALES_REVENUE = '4100';
@@ -217,8 +213,6 @@ final class FinanceSeeder extends Seeder
             [self::ACCOUNT_PAYABLE, 'Accounts Payable', self::TYPE_LIABILITY, 'AP', false, false, false],
             [self::ACCOUNT_GRNI, 'Goods Received Not Invoiced', self::TYPE_LIABILITY, 'GRNI', false, false, false],
             [self::ACCOUNT_TAX_PAYABLE, 'Tax Payable', self::TYPE_LIABILITY, 'TAX_PAYABLE', false, false, true],
-            [self::ACCOUNT_TERMINAL_BENEFIT_RETENTION, 'Terminal Benefits Held', self::TYPE_LIABILITY, 'AP', false, false, false],
-            [self::ACCOUNT_TERMINAL_BENEFIT_FUNDING, 'Terminal Benefit Funding Receipts', self::TYPE_LIABILITY, 'AP', false, false, false],
             [self::ACCOUNT_CUSTOMER_ADVANCE, 'Customer Advances', self::TYPE_LIABILITY, 'CUSTOMER_ADVANCE', false, false, false],
             [FinanceSystemAccountCode::CUSTOMER_SECURITY_DEPOSIT, 'Customer Security Deposits', self::TYPE_LIABILITY, 'CUSTOMER_DEPOSIT', false, false, false],
             [self::ACCOUNT_SALES_REVENUE, 'Sales Revenue', self::TYPE_REVENUE, 'SALES', false, false, false],
@@ -428,22 +422,11 @@ final class FinanceSeeder extends Seeder
                 'name' => 'Payroll Pay Run',
                 'rules' => [
                     FinanceAccountRoleCode::SalariesExpense->value => self::ACCOUNT_OPERATING_EXPENSE,
-                    FinanceAccountRoleCode::OperatingExpense->value => self::ACCOUNT_OPERATING_EXPENSE,
                     FinanceAccountRoleCode::EmployerStatutoryExpense->value => self::ACCOUNT_OPERATING_EXPENSE,
                     FinanceAccountRoleCode::WithholdingPayable->value => self::ACCOUNT_TAX_PAYABLE,
                     FinanceAccountRoleCode::StatutoryPayable->value => self::ACCOUNT_PAYABLE,
                     FinanceAccountRoleCode::PayrollDeductionsClearing->value => self::ACCOUNT_PAYABLE,
                     FinanceAccountRoleCode::SalariesPayable->value => self::ACCOUNT_PAYABLE,
-                ],
-            ],
-            FinancePostingProfileCode::PayrollTerminalBenefit->value => [
-                'name' => 'Payroll Terminal Benefits',
-                'rules' => [
-                    FinanceAccountRoleCode::SalariesExpense->value => self::ACCOUNT_OPERATING_EXPENSE,
-                    FinanceAccountRoleCode::SalariesPayable->value => self::ACCOUNT_PAYABLE,
-                    FinanceAccountRoleCode::WithholdingPayable->value => self::ACCOUNT_TAX_PAYABLE,
-                    FinanceAccountRoleCode::TerminalBenefitRetention->value => self::ACCOUNT_TERMINAL_BENEFIT_RETENTION,
-                    FinanceAccountRoleCode::TerminalBenefitFunding->value => self::ACCOUNT_TERMINAL_BENEFIT_FUNDING,
                 ],
             ],
         ];

@@ -32,8 +32,8 @@ final class HrShiftRotationAssignment extends TenantOwnedModel
             'organization_unit_id' => 'integer',
             'employee_id' => 'integer',
             'shift_rotation_id' => 'integer',
-            'anchor_date' => 'date:Y-m-d',
-            'end_date' => 'date:Y-m-d',
+            'anchor_date' => 'date',
+            'end_date' => 'date',
             'is_active' => 'boolean',
         ]);
     }

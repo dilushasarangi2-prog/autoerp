@@ -40,8 +40,8 @@ final class HrLeavePolicy extends TenantOwnedModel
             'carry_forward_expiry_months' => 'integer',
             'max_consecutive_days' => 'integer',
             'probation_restricted' => 'boolean',
-            'effective_from' => 'date:Y-m-d',
-            'effective_to' => 'date:Y-m-d',
+            'effective_from' => 'date',
+            'effective_to' => 'date',
         ]);
     }
 

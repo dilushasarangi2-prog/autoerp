@@ -14,7 +14,6 @@ use Illuminate\Support\Facades\Route;
 use Modules\Core\Tenancy\TenantFeature;
 use Modules\Hr\Http\Controllers\EmployeeController;
 use Modules\Hr\Http\Controllers\EmployeeRelationController;
-use Modules\Hr\Http\Controllers\EmployeeTaxIdentityController;
 use Modules\Hr\Http\Controllers\HrAttendanceAnomalyController;
 use Modules\Hr\Http\Controllers\HrAttendanceCaptureController;
 use Modules\Hr\Http\Controllers\HrAttendanceController;
@@ -80,20 +79,6 @@ Route::prefix('api/v1/hr')->middleware($middleware)->name('api.v1.hr.')->group(f
         ->whereNumber('employee')
         ->middleware($requires(HrAuthorizationService::UPDATE_EMPLOYEES))
         ->name('employees.availability.update');
-
-    Route::prefix('employees/{employee}/tax-identity')->name('employees.tax-identity.')->whereNumber('employee')
-        ->middleware([$requires(HrAuthorizationService::VIEW_EMPLOYEES), $requires(HrAuthorizationService::MANAGE_EMPLOYEE_TAX_IDENTITY)])
-        ->group(function (): void {
-            Route::get('/', [EmployeeTaxIdentityController::class, 'show'])->name('show');
-            Route::get('history', [EmployeeTaxIdentityController::class, 'history'])->name('history');
-            Route::put('/', [EmployeeTaxIdentityController::class, 'update'])->name('update');
-            Route::post('withdraw', [EmployeeTaxIdentityController::class, 'withdraw'])->name('withdraw');
-        });
-
-    Route::get('employees/{employee}/documents/{document}/file', [EmployeeRelationController::class, 'downloadDocument'])
-        ->whereNumber(['employee', 'document'])
-        ->middleware($requires(HrAuthorizationService::VIEW_EMPLOYEES))
-        ->name('employees.documents.download');
 
     $relations = [
         'contacts' => ['storeContact', 'updateContact', 'destroyContact', 'contact'],
@@ -265,9 +250,6 @@ Route::prefix('api/v1/hr')->middleware($middleware)->name('api.v1.hr.')->group(f
     Route::post('shift-swaps', [HrShiftController::class, 'requestSwap'])
         ->middleware($requires(HrAuthorizationService::VIEW_SHIFTS))
         ->name('shift-swaps.store');
-    Route::get('shift-swaps/participants', [HrShiftController::class, 'swapParticipants'])
-        ->middleware($requires(HrAuthorizationService::VIEW_SHIFTS))
-        ->name('shift-swaps.participants');
     Route::get('shift-swaps/{swap}', [HrShiftController::class, 'showSwap'])
         ->whereNumber('swap')
         ->middleware($requires(HrAuthorizationService::VIEW_SHIFTS))
@@ -284,10 +266,6 @@ Route::prefix('api/v1/hr')->middleware($middleware)->name('api.v1.hr.')->group(f
         ->whereNumber('swap')
         ->middleware($requires(HrAuthorizationService::VIEW_SHIFTS))
         ->name('shift-swaps.cancel');
-    Route::post('shift-swaps/{swap}/reversal', [HrShiftController::class, 'reverseApprovedSwap'])
-        ->whereNumber('swap')
-        ->middleware($requires(HrAuthorizationService::MANAGE_SHIFTS))
-        ->name('shift-swaps.reversal.store');
     Route::get('shift-reallocations', [HrShiftController::class, 'reallocations'])
         ->middleware($requires(HrAuthorizationService::VIEW_SHIFTS))
         ->name('shift-reallocations.index');
@@ -514,14 +492,6 @@ Route::prefix('api/v1/hr')->middleware($middleware)->name('api.v1.hr.')->group(f
         ->whereNumber('record')
         ->middleware($requires(HrAuthorizationService::MANAGE_ATTENDANCE))
         ->name('attendance.records.direct-adjust');
-    Route::post('attendance/records/{record}/use-recorded-punches', [HrAttendanceController::class, 'useRecordedPunches'])
-        ->whereNumber('record')
-        ->middleware($requires(HrAuthorizationService::MANAGE_ATTENDANCE))
-        ->name('attendance.records.use-recorded-punches');
-    Route::get('attendance/records/{record}/adjustments', [HrAttendanceController::class, 'adjustments'])
-        ->whereNumber('record')
-        ->middleware($requires(HrAuthorizationService::MANAGE_ATTENDANCE))
-        ->name('attendance.records.adjustments');
     Route::post('attendance/lock', [HrAttendanceController::class, 'lock'])
         ->middleware($requires(HrAuthorizationService::MANAGE_ATTENDANCE))
         ->name('attendance.lock');
@@ -577,10 +547,6 @@ Route::prefix('api/v1/hr')->middleware($middleware)->name('api.v1.hr.')->group(f
         ->whereNumber('leaveRequest')
         ->middleware($requires(HrAuthorizationService::VIEW_LEAVES))
         ->name('leave-requests.show');
-    Route::get('leave-requests/{leaveRequest}/attachment', [HrLeaveController::class, 'downloadAttachment'])
-        ->whereNumber('leaveRequest')
-        ->middleware($requires(HrAuthorizationService::VIEW_LEAVES))
-        ->name('leave-requests.attachment');
     Route::post('leave-requests', [HrLeaveController::class, 'apply'])
         ->middleware($requires(HrAuthorizationService::APPLY_LEAVES))
         ->name('leave-requests.apply');

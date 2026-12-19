@@ -27,7 +27,6 @@ final class ChangeEmployeeStatusRequest extends TenantScopedRequest
             'row_version' => ['required', 'integer', 'min:1'],
             'status' => ['required', Rule::enum(EmployeeStatus::class)],
             'reason' => ['nullable', 'string'],
-            'resigned_date' => ['prohibited_unless:status,terminated', 'nullable', 'date_format:Y-m-d'],
         ];
     }
 
@@ -38,7 +37,6 @@ final class ChangeEmployeeStatusRequest extends TenantScopedRequest
             (int) $this->input('row_version'),
             $this->filled('reason') ? (string) $this->input('reason') : null,
             $this->currentUserId(),
-            $this->validated('resigned_date'),
         );
     }
 }

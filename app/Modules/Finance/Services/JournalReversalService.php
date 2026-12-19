@@ -12,9 +12,7 @@ declare(strict_types=1);
 
 namespace Modules\Finance\Services;
 
-use Illuminate\Container\Attributes\Tag;
 use Illuminate\Support\Facades\DB;
-use Modules\Finance\Contracts\FinanceJournalReversalGuardInterface;
 use Modules\Finance\DTOs\CreateJournalEntryData;
 use Modules\Finance\DTOs\JournalLineData;
 use Modules\Finance\DTOs\PostingSourceData;
@@ -29,8 +27,6 @@ final class JournalReversalService
         private readonly FinanceValidationService $validator,
         private readonly JournalEntryCreationService $journals,
         private readonly JournalPostingService $posting,
-        #[Tag(FinanceJournalReversalGuardInterface::TAG)]
-        private readonly iterable $reversalGuards = [],
     ) {}
 
     public function reverse(
@@ -47,9 +43,6 @@ final class JournalReversalService
                 ->findOrFail($journal->getKey());
 
             $this->validator->assertReversible($journal, $allowSourceOwned);
-            foreach ($this->reversalGuards as $guard) {
-                $guard->assertCanReverse($journal, $reversalDate);
-            }
             if ($reversalDate < $journal->journal_date->toDateString()) {
                 throw new \InvalidArgumentException('Reversal date cannot be before the original journal date.');
             }

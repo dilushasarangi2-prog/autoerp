@@ -6,34 +6,29 @@
  * Phone: +94713525253
  */
 
-import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { hasPermission } from '@/modules/auth/accessControl';
 import { accessPermissions } from '@/modules/access/accessPermissions';
 import { useAuth } from '@/modules/auth/AuthProvider';
 import { useTenantRouteAccess } from '@/modules/auth/useTenantRouteAccess';
-import { fieldError, toApiError, type ApiError } from '@/shared/api/apiError';
+import { toApiError, type ApiError } from '@/shared/api/apiError';
 import { Button, LinkButton } from '@/shared/components/Button';
 import { ContentHeader } from '@/shared/components/ContentHeader';
 import { EntityDetailLayout } from '@/shared/components/EntityDetailLayout';
 import { ErrorAlert } from '@/shared/components/ErrorAlert';
-import { Input } from '@/shared/components/Input';
 import { LoadingState } from '@/shared/components/LoadingState';
 import { LookupSelect } from '@/shared/components/LookupSelect';
 import { Modal } from '@/shared/components/Modal';
 import { Panel } from '@/shared/components/Panel';
-import { Select } from '@/shared/components/Select';
-import { StatusBadge } from '@/shared/components/StatusBadge';
-import { TabPanel, Tabs } from '@/shared/components/Tabs';
-import { Textarea } from '@/shared/components/Textarea';
-import { usePageTab } from '@/shared/hooks/usePageTab';
+import { Tabs } from '@/shared/components/Tabs';
+import { useOnDemandTab } from '@/shared/hooks/useOnDemandTab';
 import type { NamedResource } from '@/shared/types/common';
 import type { LookupLoadParams } from '@/shared/types/lookup';
-import { businessDateInputValue } from '@/shared/utils/businessDate';
 import { EmployeeSummaryCard } from './components/EmployeeSummaryCard';
-import { changeEmployeeStatus, getEmployee, getEmployeeAccount, linkEmployeeAccount, searchEmployeeAccounts } from './hrApi';
+import { getEmployee, getEmployeeAccount, linkEmployeeAccount, searchEmployeeAccounts } from './hrApi';
 import { hrPermissions } from './hrPermissions';
-import type { Employee, EmployeeStatus } from './hrTypes';
+import type { Employee } from './hrTypes';
 
 const EmployeeContactTab = lazy(() => import('./components/EmployeeContactTab').then((module) => ({ default: module.EmployeeContactTab })));
 const EmployeeAddressTab = lazy(() => import('./components/EmployeeAddressTab').then((module) => ({ default: module.EmployeeAddressTab })));
@@ -62,24 +57,12 @@ const tabs = [
     { id: 'history', label: 'Status History' },
 ] satisfies Array<{ id: Tab; label: string }>;
 
-function EmployeeProfilePanel({ tabsId, tabId, active, children }: { tabsId: string; tabId: Tab; active: Tab; children: ReactNode }) {
-    return <TabPanel tabsId={tabsId} tabId={tabId} active={active} keepMounted>
-        <Suspense fallback={<LoadingState label="Loading employee section…" />}>{children}</Suspense>
-    </TabPanel>;
-}
-
 export default function EmployeeDetailPage() {
-    const id = Number(useParams().id);
-
-    return <EmployeeDetail key={id} id={id} />;
-}
-
-function EmployeeDetail({ id }: { id: number }) {
     const auth = useAuth();
     const canUpdate = hasPermission(auth, hrPermissions.employeesUpdate);
     const canLinkAccount = canUpdate && hasPermission(auth, accessPermissions.usersManageOrganizationAccess);
     const canOpenServiceJobs = useTenantRouteAccess('/vehicle-service/jobs');
-    const tabsId = useId();
+    const id = Number(useParams().id);
     const [employee, setEmployee] = useState<Employee | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<ApiError | null>(null);
@@ -88,47 +71,8 @@ function EmployeeDetail({ id }: { id: number }) {
     const [accountBusy, setAccountBusy] = useState(false);
     const [accountReady, setAccountReady] = useState(false);
     const [accountError, setAccountError] = useState<ApiError | null>(null);
-    const [showStatus, setShowStatus] = useState(false);
-    const [nextStatus, setNextStatus] = useState<EmployeeStatus | ''>('');
-    const [statusReason, setStatusReason] = useState('');
-    const [lastEmploymentDay, setLastEmploymentDay] = useState('');
-    const [statusBusy, setStatusBusy] = useState(false);
-    const [statusError, setStatusError] = useState<ApiError | null>(null);
-    const statusErrorSummary = useRef<HTMLDivElement>(null);
-    const lastEmploymentDayInput = useRef<HTMLInputElement>(null);
-    const lastEmploymentDayError = fieldError(statusError, 'resigned_date');
-    const dateOnlyError = statusError?.status === 422 && lastEmploymentDayError !== undefined && Object.keys(statusError.fields).length === 1;
-    useEffect(() => {
-        if (!statusError) return;
-        if (dateOnlyError) lastEmploymentDayInput.current?.focus();
-        else statusErrorSummary.current?.focus();
-    }, [dateOnlyError, statusError]);
-    const { active, open } = usePageTab<Tab>(tabs, 'summary');
-    const [openedTabs, setOpenedTabs] = useState(() => new Set([active]));
-    const shortcutTarget = useRef<Tab>(null);
-    if (!openedTabs.has(active)) setOpenedTabs(new Set([...openedTabs, active]));
+    const tab = useOnDemandTab<Tab>('summary');
     const searchAccounts = useCallback((params: LookupLoadParams) => searchEmployeeAccounts(id, params), [id]);
-
-    const focusSection = useCallback((section: Tab) => {
-        const picker = document.getElementById(`${tabsId}-section-select`);
-        const target = picker?.getClientRects().length ? picker : document.getElementById(`${tabsId}-${section}-tab`);
-        target?.focus();
-    }, [tabsId]);
-
-    useEffect(() => {
-        if (shortcutTarget.current === active) {
-            shortcutTarget.current = null;
-            focusSection(active);
-        }
-    }, [active, focusSection]);
-
-    function openSection(section: Tab) {
-        if (active === section) focusSection(section);
-        else {
-            shortcutTarget.current = section;
-            open(section);
-        }
-    }
 
     useEffect(() => {
         const controller = new AbortController();
@@ -152,32 +96,7 @@ function EmployeeDetail({ id }: { id: number }) {
     }, [id]);
 
     if (loading) return <LoadingState label="Loading employee..." />;
-    if (!employee) return <ErrorAlert error={error} inline />;
-
-    const statusOptions = (employee.allowed_status_transitions ?? []).map((status) => ({
-        value: status,
-        label: status[0].toUpperCase() + status.slice(1).replaceAll('_', ' '),
-    }));
-    const needsLastEmploymentDay = employee.status === 'terminated' && !employee.resigned_date;
-    const statusAction = needsLastEmploymentDay ? 'Record last employment day' : 'Change employment status';
-
-    const saveStatus = async () => {
-        if (!nextStatus || statusBusy) return;
-        setStatusError(null);
-        setStatusBusy(true);
-        try {
-            setEmployee(await changeEmployeeStatus(
-                id, nextStatus, employee.row_version, statusReason.trim() || undefined,
-                nextStatus === 'terminated' ? lastEmploymentDay : undefined,
-            ));
-            setShowStatus(false);
-            openSection('history');
-        } catch (requestError) {
-            setStatusError(toApiError(requestError));
-        } finally {
-            setStatusBusy(false);
-        }
-    };
+    if (!employee) return <ErrorAlert error={error} />;
 
     const openAccount = async () => {
         setShowAccount(true);
@@ -212,76 +131,36 @@ function EmployeeDetail({ id }: { id: number }) {
             <ContentHeader
                 title={employee.display_name}
                 description={`${employee.employee_number} / ${employee.designation?.name ?? 'No designation'}`}
-                badge={<StatusBadge status={employee.status} />}
-                actions={canUpdate && employee.status !== 'terminated' ? <LinkButton to={`/hr/employees/${id}/edit${active === 'summary' ? '' : `?tab=${active}`}`}>Edit</LinkButton> : undefined}
+                actions={canUpdate ? <LinkButton to={`/hr/employees/${id}/edit`}>Edit</LinkButton> : undefined}
             />
             <ErrorAlert error={error} />
             <EntityDetailLayout actions={<>
-                {canUpdate && (statusOptions.length > 0 || needsLastEmploymentDay) && <Button variant="secondary" className="w-full" onClick={() => {
-                    setNextStatus(needsLastEmploymentDay ? 'terminated' : '');
-                    setStatusReason('');
-                    setLastEmploymentDay(employee.resigned_date ?? '');
-                    setStatusError(null);
-                    setShowStatus(true);
-                }}>{statusAction}</Button>}
                 {canLinkAccount && <Button variant="secondary" className="w-full" onClick={() => void openAccount()}>Manage sign-in account</Button>}
                 {canOpenServiceJobs && <LinkButton to="/vehicle-service/jobs" variant="secondary" className="w-full">Assign service job</LinkButton>}
-                <Button type="button" variant="secondary" className="w-full" onClick={() => openSection('availability')}>Check availability</Button>
-                <Button type="button" variant="secondary" className="w-full" onClick={() => openSection('licenses')}>Review licenses</Button>
+                <Button type="button" variant="secondary" className="w-full" onClick={() => tab.openTab('availability')}>Check availability</Button>
+                <Button type="button" variant="secondary" className="w-full" onClick={() => tab.openTab('licenses')}>Review licenses</Button>
             </>}>
                 <Panel className="p-0">
-                    <Tabs<Tab> id={tabsId} active={active} onChange={open} tabs={tabs} ariaLabel="Employee profile sections" className="px-5 pt-3 sm:px-0 sm:pt-0" mobileSelector />
+                    <Tabs<Tab> active={tab.activeTab} onChange={tab.openTab} tabs={tabs} />
                     <div className="p-5">
-                        <TabPanel tabsId={tabsId} tabId="summary" active={active}><EmployeeSummaryCard employee={employee} /></TabPanel>
-                        <EmployeeProfilePanel tabsId={tabsId} tabId="contacts" active={active}>{openedTabs.has('contacts') && <EmployeeContactTab employeeId={id} />}</EmployeeProfilePanel>
-                        <EmployeeProfilePanel tabsId={tabsId} tabId="addresses" active={active}>{openedTabs.has('addresses') && <EmployeeAddressTab employeeId={id} />}</EmployeeProfilePanel>
-                        <EmployeeProfilePanel tabsId={tabsId} tabId="documents" active={active}>{openedTabs.has('documents') && <EmployeeDocumentTab employeeId={id} />}</EmployeeProfilePanel>
-                        <EmployeeProfilePanel tabsId={tabsId} tabId="skills" active={active}>{openedTabs.has('skills') && <EmployeeSkillTab employeeId={id} canManage={canUpdate} />}</EmployeeProfilePanel>
-                        <EmployeeProfilePanel tabsId={tabsId} tabId="certifications" active={active}>{openedTabs.has('certifications') && <EmployeeCertificationTab employeeId={id} canManage={canUpdate} />}</EmployeeProfilePanel>
-                        <EmployeeProfilePanel tabsId={tabsId} tabId="licenses" active={active}>{openedTabs.has('licenses') && <EmployeeLicenseTab employeeId={id} canManage={canUpdate} />}</EmployeeProfilePanel>
-                        <EmployeeProfilePanel tabsId={tabsId} tabId="rates" active={active}>{openedTabs.has('rates') && <EmployeeRateTab employeeId={id} />}</EmployeeProfilePanel>
-                        <EmployeeProfilePanel tabsId={tabsId} tabId="availability" active={active}>{openedTabs.has('availability') && <EmployeeAvailabilityTab employee={employee} onEmployeeChange={setEmployee} />}</EmployeeProfilePanel>
-                        <EmployeeProfilePanel tabsId={tabsId} tabId="credentials" active={active}>{openedTabs.has('credentials') && <EmployeeCredentialTab employeeId={id} canManage={canUpdate} />}</EmployeeProfilePanel>
-                        <EmployeeProfilePanel tabsId={tabsId} tabId="history" active={active}>{openedTabs.has('history') && <EmployeeStatusHistoryTab employeeId={id} employeeVersion={employee.row_version} />}</EmployeeProfilePanel>
+                        {tab.activeTab === 'summary' && <EmployeeSummaryCard employee={employee} />}
+                        <Suspense fallback={<LoadingState label="Loading tab..." />}>
+                            {tab.openedTabs.has('contacts') && <div hidden={tab.activeTab !== 'contacts'}><EmployeeContactTab employeeId={id} /></div>}
+                            {tab.openedTabs.has('addresses') && <div hidden={tab.activeTab !== 'addresses'}><EmployeeAddressTab employeeId={id} /></div>}
+                            {tab.openedTabs.has('documents') && <div hidden={tab.activeTab !== 'documents'}><EmployeeDocumentTab employeeId={id} /></div>}
+                            {tab.openedTabs.has('skills') && <div hidden={tab.activeTab !== 'skills'}><EmployeeSkillTab employeeId={id} canManage={canUpdate} /></div>}
+                            {tab.openedTabs.has('certifications') && <div hidden={tab.activeTab !== 'certifications'}><EmployeeCertificationTab employeeId={id} canManage={canUpdate} /></div>}
+                            {tab.openedTabs.has('licenses') && <div hidden={tab.activeTab !== 'licenses'}><EmployeeLicenseTab employeeId={id} canManage={canUpdate} /></div>}
+                            {tab.openedTabs.has('rates') && <div hidden={tab.activeTab !== 'rates'}><EmployeeRateTab employeeId={id} /></div>}
+                            {tab.openedTabs.has('availability') && <div hidden={tab.activeTab !== 'availability'}><EmployeeAvailabilityTab employee={employee} onEmployeeChange={setEmployee} /></div>}
+                            {tab.openedTabs.has('credentials') && <div hidden={tab.activeTab !== 'credentials'}><EmployeeCredentialTab employeeId={id} canManage={canUpdate} /></div>}
+                            {tab.openedTabs.has('history') && <div hidden={tab.activeTab !== 'history'}><EmployeeStatusHistoryTab employeeId={id} /></div>}
+                        </Suspense>
                     </div>
                 </Panel>
             </EntityDetailLayout>
-            <Modal open={showStatus} title={statusAction} closeDisabled={statusBusy} onClose={() => setShowStatus(false)}>
-                <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void saveStatus(); }}>
-                    {statusError && !dateOnlyError && <div ref={statusErrorSummary} tabIndex={-1}>
-                        <ErrorAlert error={statusError} inline showToast={false} />
-                    </div>}
-                    {!needsLastEmploymentDay && <Select label="New status" value={nextStatus} onChange={(event) => {
-                        setNextStatus(event.target.value as EmployeeStatus | '');
-                        if (dateOnlyError) setStatusError(null);
-                    }} options={statusOptions} required />}
-                    {nextStatus === 'terminated' && <Input
-                        ref={lastEmploymentDayInput}
-                        label="Last employment day"
-                        type="date"
-                        required
-                        min={employee.joined_date || undefined}
-                        max={businessDateInputValue()}
-                        value={lastEmploymentDay}
-                        onChange={(event) => {
-                            setLastEmploymentDay(event.target.value);
-                            if (dateOnlyError) setStatusError(null);
-                        }}
-                        error={lastEmploymentDayError}
-                        hint="This date is included in the employee’s employment period."
-                    />}
-                    <Textarea label="Reason" value={statusReason} onChange={(event) => setStatusReason(event.target.value)} />
-                    {nextStatus === 'terminated' && !needsLastEmploymentDay && <p className="text-sm text-rose-800">Termination is permanent. The employee’s record and status history are retained.</p>}
-                    <div className="flex flex-wrap justify-end gap-2">
-                        <Button variant="secondary" disabled={statusBusy} onClick={() => setShowStatus(false)}>Cancel</Button>
-                        <Button type="submit" variant={nextStatus === 'terminated' && !needsLastEmploymentDay ? 'danger' : 'primary'} loading={statusBusy}>
-                            {needsLastEmploymentDay ? 'Save last employment day' : 'Save status'}
-                        </Button>
-                    </div>
-                </form>
-            </Modal>
             <Modal open={showAccount} title="Employee Sign-in Account" onClose={() => { if (!accountBusy) setShowAccount(false); }}>
-                <ErrorAlert error={accountError} inline showToast={false} />
+                <ErrorAlert error={accountError} inline />
                 <LookupSelect label="Tenant account" value={account} onChange={setAccount} search={searchAccounts} disabled={accountBusy || !accountReady}
                     loadOnOpen minSearchLength={0} hint="Clear the account to unlink this employee’s self-service access." />
                 <div className="mt-4 flex justify-end gap-2">

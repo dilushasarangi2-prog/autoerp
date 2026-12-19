@@ -85,23 +85,18 @@ final class AuthPayloadResource extends JsonResource
         ];
     }
 
-    /** @return array{id:int|string|null,code:string|null,name:string|null,timezone?:string}|null */
+    /** @return array{id:int|string|null,code:string|null,name:string|null}|null */
     private function relationSummary(mixed $relation): ?array
     {
         if (! is_array($relation)) {
             return null;
         }
 
-        $summary = [
+        return [
             'id' => $relation['id'] ?? null,
             'code' => isset($relation['code']) ? (string) $relation['code'] : null,
             'name' => isset($relation['name']) ? (string) $relation['name'] : null,
         ];
-        if (is_string($relation['timezone'] ?? null)) {
-            $summary['timezone'] = $relation['timezone'];
-        }
-
-        return $summary;
     }
 
     /** @return list<string> */

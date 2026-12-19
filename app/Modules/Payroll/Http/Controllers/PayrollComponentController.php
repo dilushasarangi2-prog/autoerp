@@ -15,28 +15,20 @@ namespace Modules\Payroll\Http\Controllers;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
-use Illuminate\Validation\ValidationException;
 use Modules\Payroll\Enums\CalculationType;
 use Modules\Payroll\Enums\SalaryComponentType;
 use Modules\Payroll\Http\Requests\PayrollRequest;
 use Modules\Payroll\Models\PayrollSalaryComponent;
-use Modules\Tenant\Models\TenantModel;
 
 final class PayrollComponentController
 {
     public function index(PayrollRequest $request): JsonResponse
     {
-        $query = PayrollSalaryComponent::query()->forTenant($request->tenantId(), $request->organizationUnitId())
-            ->withExists([
-                'structureItems' => fn ($items) => $items->whereHas('structure'),
-                'percentageBasisItems' => fn ($items) => $items->whereHas('structure'),
-            ]);
+        $tenantId = $request->tenantId();
+        $query = PayrollSalaryComponent::query()->where('tenant_id', $tenantId);
 
         if ($request->has('type')) {
             $query->where('type', $request->input('type'));
-        }
-        if ($request->boolean('structure_eligible')) {
-            $query->whereIn('type', SalaryComponentType::STRUCTURE_TYPES);
         }
 
         if ($request->has('is_active')) {
@@ -50,7 +42,7 @@ final class PayrollComponentController
 
         $perPage = min(100, max(1, (int) $request->input('per_page', 20)));
 
-        return response()->json($query->orderBy('name')->orderBy('id')->paginate($perPage));
+        return response()->json($query->orderBy('name')->paginate($perPage));
     }
 
     public function store(PayrollRequest $request): JsonResponse
@@ -67,16 +59,15 @@ final class PayrollComponentController
             'description' => ['nullable', 'string'],
         ]);
 
-        $type = SalaryComponentType::from($validated['type']);
-        $component = PayrollSalaryComponent::query()->create([
+        $component = PayrollSalaryComponent::create([
             'tenant_id' => $request->tenantId(),
             'organization_unit_id' => $request->organizationUnitId(),
             'code' => strtoupper($validated['code']),
             'name' => $validated['name'],
-            'type' => $type,
+            'type' => SalaryComponentType::from($validated['type']),
             'calculation_type' => CalculationType::from($validated['calculation_type']),
             'is_taxable' => $validated['is_taxable'] ?? true,
-            'is_statutory_base' => $validated['is_statutory_base'] ?? ($type !== SalaryComponentType::NonCashBenefit),
+            'is_statutory_base' => $validated['is_statutory_base'] ?? true,
             'is_active' => $validated['is_active'] ?? true,
             'gl_account_name' => $validated['gl_account_name'] ?? null,
             'description' => $validated['description'] ?? null,
@@ -88,7 +79,7 @@ final class PayrollComponentController
     public function show(PayrollRequest $request, int $id): JsonResponse
     {
         $component = PayrollSalaryComponent::query()
-            ->forTenant($request->tenantId(), $request->organizationUnitId())
+            ->where('tenant_id', $request->tenantId())
             ->findOrFail($id);
 
         return response()->json(['data' => $component]);
@@ -97,7 +88,7 @@ final class PayrollComponentController
     public function update(PayrollRequest $request, int $id): JsonResponse
     {
         $validated = $request->validate([
-            'expected_version' => ['required', 'integer', 'min:1'],
+            'expected_version' => ['sometimes', 'integer', 'min:1'],
             'name' => ['sometimes', 'string', 'max:100'],
             'type' => ['sometimes', 'string', Rule::in(SalaryComponentType::values())],
             'calculation_type' => ['sometimes', 'string', Rule::in(CalculationType::values())],
@@ -115,17 +106,16 @@ final class PayrollComponentController
             $validated['calculation_type'] = CalculationType::from($validated['calculation_type']);
         }
 
-        $expectedVersion = (int) $validated['expected_version'];
+        $expectedVersion = isset($validated['expected_version']) ? (int) $validated['expected_version'] : null;
         unset($validated['expected_version']);
 
         $updated = DB::transaction(function () use ($request, $id, $expectedVersion, $validated): ?PayrollSalaryComponent {
-            TenantModel::query()->whereKey($request->tenantId())->lockForUpdate()->firstOrFail(['id']);
             $component = PayrollSalaryComponent::query()
-                ->forTenant($request->tenantId(), $request->organizationUnitId())
+                ->where('tenant_id', $request->tenantId())
                 ->lockForUpdate()
                 ->findOrFail($id);
 
-            if ($component->row_version !== $expectedVersion) {
+            if ($expectedVersion !== null && (int) $component->row_version !== $expectedVersion) {
                 return null;
             }
 
@@ -144,22 +134,11 @@ final class PayrollComponentController
 
     public function destroy(PayrollRequest $request, int $id): JsonResponse
     {
-        $validated = $request->validate(['expected_version' => ['required', 'integer', 'min:1']]);
-        $deleted = DB::transaction(function () use ($request, $id, $validated): bool {
-            $component = PayrollSalaryComponent::query()->forTenant($request->tenantId(), $request->organizationUnitId())
-                ->lockForUpdate()->findOrFail($id);
-            if ($component->row_version !== (int) $validated['expected_version']) {
-                return false;
-            }
-            if ($component->structureItems()->whereHas('structure')->exists() || $component->percentageBasisItems()->whereHas('structure')->exists()) {
-                throw ValidationException::withMessages(['component' => 'Remove this component from its salary structures before deleting it.']);
-            }
+        $component = PayrollSalaryComponent::query()
+            ->where('tenant_id', $request->tenantId())
+            ->findOrFail($id);
 
-            return (bool) $component->delete();
-        }, attempts: 3);
-        if (! $deleted) {
-            return response()->json(['message' => 'Salary component was changed by someone else. Reload before deleting.'], 409);
-        }
+        $component->delete();
 
         return response()->json(['message' => 'Component deleted successfully.']);
     }

@@ -36,6 +36,5 @@ final readonly class PunchData
         public ?string $photoPath = null,
         public ?int $geofenceId = null,
         public ?string $idempotencyHash = null,
-        public ?string $generatedIdempotencyTimeFormat = null,
     ) {}
 }

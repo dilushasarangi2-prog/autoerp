@@ -7,10 +7,9 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { DASHBOARD_PATH, MY_TAX_CERTIFICATES_PATH, PLATFORM_HOME_PATH } from '@/app/routePaths';
+import { useNavigate } from 'react-router-dom';
+import { DASHBOARD_PATH, PLATFORM_HOME_PATH } from '@/app/routePaths';
 import { useAuth } from '@/modules/auth/AuthProvider';
-import { useTenantRouteAccess } from '@/modules/auth/useTenantRouteAccess';
 import { Button } from '@/shared/components/Button';
 import type { NavigationMatch, NavigationSection } from '@/app/navigation/navigationTypes';
 import { Breadcrumbs } from './Breadcrumbs';
@@ -37,12 +36,9 @@ export function AppHeader({
     onOpenMobile: () => void;
 }) {
     const auth = useAuth();
-    const canOpenTaxCertificates = useTenantRouteAccess(MY_TAX_CERTIFICATES_PATH);
     const navigate = useNavigate();
     const [loggingOut, setLoggingOut] = useState(false);
     const profileRef = useRef<HTMLDetailsElement>(null);
-    const accountName = auth.user?.name || auth.user?.email || 'User';
-    const accountInitials = userInitials(auth.user?.name || auth.user?.email);
 
     useEffect(() => {
         const handlePointerDown = (event: PointerEvent) => {
@@ -124,12 +120,11 @@ export function AppHeader({
                     }
                 }}
             >
-                <summary className="flex min-h-10 cursor-pointer list-none [&::-webkit-details-marker]:hidden items-center gap-2 rounded-lg px-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500" aria-haspopup="true">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white shadow-2xs">
-                        {accountInitials}
+                <summary className="flex min-h-10 cursor-pointer list-none [&::-webkit-details-marker]:hidden items-center gap-2 rounded-lg px-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500" aria-label="User account menu" aria-haspopup="true">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white shadow-2xs" aria-hidden="true">
+                        {userInitials(auth.user?.name ?? auth.user?.email)}
                     </span>
-                    <span className="sr-only sm:not-sr-only sm:block sm:max-w-36 sm:truncate">{accountName}</span>
-                    <span className="sr-only">account menu</span>
+                    <span className="hidden max-w-36 truncate sm:block">{auth.user?.name ?? auth.user?.email ?? 'User'}</span>
                     <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                         <path d="m6 8 4 4 4-4" />
                     </svg>
@@ -139,10 +134,6 @@ export function AppHeader({
                     <p className="mt-2 truncate text-sm font-semibold text-slate-900">{auth.user?.name ?? 'AutoERP user'}</p>
                     <p className="truncate text-xs text-slate-500">{auth.user?.email ?? 'No email address'}</p>
                     <div className="mt-3 border-t border-slate-100 pt-2">
-                        {mode === 'tenant' && canOpenTaxCertificates && <Link to={MY_TAX_CERTIFICATES_PATH}
-                            className="flex min-h-10 items-center rounded-lg px-3 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-500">
-                            My tax certificates
-                        </Link>}
                         <Button
                             variant="ghost"
                             loading={loggingOut}

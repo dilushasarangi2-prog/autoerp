@@ -34,8 +34,8 @@ final class HrLeaveAccrualInstallment extends TenantOwnedModel
     protected function casts(): array
     {
         return array_merge(parent::casts(), [
-            'period_start' => 'date:Y-m-d',
-            'available_on' => 'date:Y-m-d',
+            'period_start' => 'date',
+            'available_on' => 'date',
             'earned_days' => 'decimal:2',
             'credited_days' => 'decimal:2',
         ]);

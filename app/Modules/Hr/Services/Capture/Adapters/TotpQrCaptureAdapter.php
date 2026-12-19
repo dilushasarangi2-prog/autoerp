@@ -21,7 +21,6 @@ use Modules\Hr\Enums\PunchSource;
 use Modules\Hr\Enums\PunchType;
 use Modules\Hr\Models\HrAttendanceKiosk;
 use Modules\Hr\Models\HrAttendancePunch;
-use Modules\Hr\Models\HrEmployee;
 use Modules\Hr\Services\AttendanceCalculationEngine;
 use Modules\Hr\Services\Capture\DynamicQrSecurityService;
 use Modules\Hr\Services\Capture\GeofenceVerificationService;
@@ -74,13 +73,9 @@ final class TotpQrCaptureAdapter implements AttendanceCaptureAdapterInterface
         }
 
         $kioskId = (int) $parts[0];
-        $requestWorkspace = isset($payload['organization_unit_id']) ? (int) $payload['organization_unit_id'] : null;
-        $employee = HrEmployee::query()->forTenant($tenantId, $requestWorkspace)
-            ->findOrFail($employeeId, ['id', 'organization_unit_id']);
-        $workspace = $requestWorkspace ?? $employee->organization_unit_id;
         $kiosk = HrAttendanceKiosk::query()
-            ->forTenant($tenantId, $workspace)
-            ->whereKey($kioskId)
+            ->where('tenant_id', $tenantId)
+            ->where('id', $kioskId)
             ->where('is_active', true)
             ->with('geofence')
             ->first();
@@ -113,10 +108,9 @@ final class TotpQrCaptureAdapter implements AttendanceCaptureAdapterInterface
             ? CarbonImmutable::parse((string) $payload['punch_time'])
             : CarbonImmutable::now();
 
-        $suppliedHash = isset($payload['idempotency_hash']) && is_string($payload['idempotency_hash']) && $payload['idempotency_hash'] !== ''
+        $idempotencyHash = isset($payload['idempotency_hash']) && is_string($payload['idempotency_hash']) && $payload['idempotency_hash'] !== ''
             ? $payload['idempotency_hash']
-            : null;
-        $idempotencyHash = $suppliedHash ?? hash('sha256', "kiosk_qr:{$tenantId}:{$employeeId}:{$punchType->value}:{$now->format('Y-m-d H:i')}");
+            : hash('sha256', "kiosk_qr:{$tenantId}:{$employeeId}:{$punchType->value}:{$now->format('Y-m-d H:i')}");
 
         $punch = $this->calculationEngine->recordPunch($tenantId, new PunchData(
             employeeId: $employeeId,
@@ -130,9 +124,8 @@ final class TotpQrCaptureAdapter implements AttendanceCaptureAdapterInterface
             deviceFingerprint: isset($payload['device_uuid']) ? (string) $payload['device_uuid'] : null,
             geofenceId: $kiosk->geofence_id,
             notes: "Scanned dynamic QR at kiosk [{$kiosk->name}]",
-            organizationUnitId: $workspace,
+            organizationUnitId: isset($payload['organization_unit_id']) ? (int) $payload['organization_unit_id'] : null,
             idempotencyHash: $idempotencyHash,
-            generatedIdempotencyTimeFormat: $suppliedHash === null ? 'Y-m-d H:i' : null,
         ));
 
         $kiosk->update(['last_heartbeat_at' => CarbonImmutable::now()]);

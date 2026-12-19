@@ -12,18 +12,13 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Auth;
 
-use DateTimeImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
-use Modules\Auth\Models\AuthAccessTokenModel;
-use Modules\Auth\Models\AuthPlatformAccessTokenModel;
 use Modules\Auth\Services\Credentials\PasswordCredentialService;
-use Modules\Configuration\Models\OrganizationUnitConfigurationValue;
 use Modules\Tenant\Constants\TenantStatus;
 use Modules\User\Constants\PlatformOperatorStatus;
 use Modules\User\Constants\UserOrganizationUnitStatus;
-use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Support\ActiveTenantSubscriptionFixture;
 use Tests\Support\OrganizationUnitFixture;
 use Tests\Support\TenantAuthenticationFixture;
@@ -36,18 +31,8 @@ final class AuthLoginFlowTest extends TestCase
 
     private const PASSWORD = 'Valid-Test-Password-2026!';
 
-    private ?string $originalTimezone = null;
-
-    /** @return array<string, array{string}> */
-    public static function clockTimezones(): array
+    public function test_tenant_login_returns_complete_session_and_supports_me_and_logout(): void
     {
-        return ['UTC' => ['UTC'], 'positive offset' => ['Asia/Colombo'], 'negative offset' => ['America/New_York']];
-    }
-
-    #[DataProvider('clockTimezones')]
-    public function test_tenant_login_returns_complete_session_and_supports_me_and_logout(string $timezone): void
-    {
-        $this->useApplicationTimezone($timezone);
         $tenantId = $this->createActiveTenant('AUTH-TENANT');
         ActiveTenantSubscriptionFixture::create($tenantId);
         $organizationUnitId = OrganizationUnitFixture::create([
@@ -55,15 +40,6 @@ final class AuthLoginFlowTest extends TestCase
             'name' => 'Main organization',
             'code' => 'MAIN',
         ]);
-        $workspaceTimezone = 'Australia/Lord_Howe';
-        $this->withTenantExecutionContext($tenantId, static fn () => OrganizationUnitConfigurationValue::query()->create([
-            'tenant_id' => $tenantId,
-            'organization_unit_id' => $organizationUnitId,
-            'key' => 'localization.timezone',
-            'definition_version' => 1,
-            'value' => json_encode($workspaceTimezone, JSON_THROW_ON_ERROR),
-            'value_type' => 'string',
-        ]));
         $email = 'tenant-auth@example.test';
         $userId = TenantUserFixture::create([
             'tenant_id' => $tenantId,
@@ -100,14 +76,10 @@ final class AuthLoginFlowTest extends TestCase
             ->assertJsonPath('user.email', $email)
             ->assertJsonPath('tenant.id', $tenantId)
             ->assertJsonPath('organization_unit.id', $organizationUnitId)
-            ->assertJsonPath('organization_unit.timezone', $workspaceTimezone)
             ->assertJsonPath('is_platform_operator', false);
 
         $token = trim((string) $login->json('token'));
         self::assertNotSame('', $token);
-        $recordedExpiry = $this->withTenantExecutionContext($tenantId, static fn () => AuthAccessTokenModel::query()
-            ->where('user_id', $userId)->firstOrFail()->expires_at);
-        self::assertSame((new DateTimeImmutable($login->json('token_expires_at')))->getTimestamp(), $recordedExpiry->getTimestamp());
         $this->assertDatabaseHas('auth_sessions', [
             'tenant_id' => $tenantId,
             'user_id' => $userId,
@@ -124,7 +96,6 @@ final class AuthLoginFlowTest extends TestCase
             ->withHeader('X-Tenant-Id', (string) $tenantId)
             ->getJson('/api/v1/auth/me')
             ->assertOk()
-            ->assertJsonPath('organization_unit.timezone', $workspaceTimezone)
             ->assertJsonPath('user.email', $email);
 
         $this->withToken($token)
@@ -139,10 +110,8 @@ final class AuthLoginFlowTest extends TestCase
         ]);
     }
 
-    #[DataProvider('clockTimezones')]
-    public function test_platform_login_returns_complete_session_and_supports_me_and_logout(string $timezone): void
+    public function test_platform_login_returns_complete_session_and_supports_me_and_logout(): void
     {
-        $this->useApplicationTimezone($timezone);
         $now = now();
         $email = 'platform-auth@example.test';
         $operatorId = (int) DB::table('platform_operators')->insertGetId([
@@ -174,8 +143,6 @@ final class AuthLoginFlowTest extends TestCase
 
         $token = trim((string) $login->json('token'));
         self::assertNotSame('', $token);
-        $recordedExpiry = AuthPlatformAccessTokenModel::query()->where('platform_operator_id', $operatorId)->firstOrFail()->expires_at;
-        self::assertSame((new DateTimeImmutable($login->json('token_expires_at')))->getTimestamp(), $recordedExpiry->getTimestamp());
         $this->assertDatabaseHas('auth_platform_sessions', [
             'platform_operator_id' => $operatorId,
             'status' => 'active',
@@ -199,21 +166,6 @@ final class AuthLoginFlowTest extends TestCase
             'platform_operator_id' => $operatorId,
             'status' => 'revoked',
         ]);
-    }
-
-    protected function tearDown(): void
-    {
-        if ($this->originalTimezone !== null) {
-            date_default_timezone_set($this->originalTimezone);
-        }
-        parent::tearDown();
-    }
-
-    private function useApplicationTimezone(string $timezone): void
-    {
-        $this->originalTimezone = date_default_timezone_get();
-        config(['app.timezone' => $timezone]);
-        date_default_timezone_set($timezone);
     }
 
     private function createActiveTenant(string $code): int

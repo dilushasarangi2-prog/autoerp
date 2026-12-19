@@ -75,9 +75,7 @@ final class ZkTecoSocketAdapter implements BiometricDeviceAdapterInterface
     public function fetchLogs(HrBiometricDevice $device, ?string $cursor = null): DeviceLogSyncResult
     {
         try {
-            // The packed device clock contains wall-clock fields and no UTC offset.
-            $records = $this->connectable($device, new DateTimeZone('UTC'))
-                ->session(static fn (ZkDevice $client): array => $client->attendance()->all()->all());
+            $records = $this->connectable($device)->session(static fn (ZkDevice $client): array => $client->attendance()->all()->all());
         } catch (ZkTecoException|InvalidArgumentException $exception) {
             return DeviceLogSyncResult::failure($exception->getMessage());
         }
@@ -107,7 +105,7 @@ final class ZkTecoSocketAdapter implements BiometricDeviceAdapterInterface
         return new JsonResponse(['status' => 'not_supported'], 400);
     }
 
-    private function connectable(HrBiometricDevice $device, ?DateTimeZone $clockTimezone = null): ZkDevice
+    private function connectable(HrBiometricDevice $device): ZkDevice
     {
         if ($device->ip_address === null) {
             throw new InvalidArgumentException('Configure the terminal IP address before connecting.');
@@ -122,7 +120,7 @@ final class ZkTecoSocketAdapter implements BiometricDeviceAdapterInterface
             port: $device->port ?? 4370,
             commKey: (int) $key,
             timeout: 5.0,
-            timezone: $clockTimezone ?? new DateTimeZone($this->timezones->resolve((int) $device->tenant_id, $device->organization_unit_id)),
+            timezone: new DateTimeZone($this->timezones->resolve((int) $device->tenant_id, $device->organization_unit_id)),
         )]);
     }
 
@@ -130,7 +128,7 @@ final class ZkTecoSocketAdapter implements BiometricDeviceAdapterInterface
     {
         return new RawBiometricPunchData(
             biometricUserId: $punch->userId,
-            punchTime: $punch->timestamp->format('Y-m-d H:i:s'),
+            punchTime: $punch->timestamp->format(DATE_ATOM),
             punchState: match ($punch->direction) {
                 PunchDirection::CheckIn => BiometricPunchState::CheckIn,
                 PunchDirection::CheckOut => BiometricPunchState::CheckOut,

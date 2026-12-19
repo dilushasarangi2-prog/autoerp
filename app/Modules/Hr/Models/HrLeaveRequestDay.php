@@ -37,7 +37,7 @@ final class HrLeaveRequestDay extends TenantOwnedModel
     {
         return array_merge(parent::casts(), [
             'leave_request_id' => 'integer',
-            'leave_date' => 'date:Y-m-d',
+            'leave_date' => 'date',
             'days' => 'decimal:2',
             'carried_forward_days' => 'decimal:2',
             'is_paid' => 'boolean',

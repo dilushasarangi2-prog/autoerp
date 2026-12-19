@@ -35,7 +35,7 @@ final class HrCompOffAllocation extends TenantOwnedModel
 
     protected function casts(): array
     {
-        return array_merge(parent::casts(), ['allocation_date' => 'date:Y-m-d', 'days' => 'decimal:2']);
+        return array_merge(parent::casts(), ['allocation_date' => 'date', 'days' => 'decimal:2']);
     }
 
     public function claim(): BelongsTo

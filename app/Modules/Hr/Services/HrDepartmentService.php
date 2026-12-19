@@ -12,7 +12,6 @@ declare(strict_types=1);
 
 namespace Modules\Hr\Services;
 
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -26,12 +25,6 @@ final class HrDepartmentService extends HrMasterService
     protected string $label = 'HR department';
 
     protected bool $hasSortOrder = true;
-
-    protected function baseQuery(int $tenantId, ?int $organizationUnitId): Builder
-    {
-        return parent::baseQuery($tenantId, $organizationUnitId)
-            ->with(['parent' => static fn ($parent) => $parent->forTenant($tenantId, $organizationUnitId)]);
-    }
 
     protected function validateData(object $data): void
     {

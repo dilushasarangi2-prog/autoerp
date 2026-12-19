@@ -149,18 +149,24 @@ export const lookupApi = {
         key: 'lookup:customers:active',
         load: (params) => lookup(`${endpoints.customers}/lookup/active`, params),
     }),
-    availableNonSupervisorEmployees: (params: LookupLoadParams) => mappedLookup(
-        `${endpoints.hrEmployees}/lookup/available`,
-        params,
-        mapAvailableEmployeeResource,
-        { exclude_designation_code: SUPERVISOR_DESIGNATION_CODE },
-    ),
-    availableSupervisors: (params: LookupLoadParams) => mappedLookup(
-        `${endpoints.hrEmployees}/lookup/available`,
-        params,
-        mapAvailableEmployeeResource,
-        { designation_code: SUPERVISOR_DESIGNATION_CODE },
-    ),
+    availableNonSupervisorEmployees: createQueryCachedLookupLoader<NamedResource>({
+        key: 'lookup:employees:available:non-supervisors',
+        load: (params) => mappedLookup(
+            `${endpoints.hrEmployees}/lookup/available`,
+            params,
+            mapAvailableEmployeeResource,
+            { exclude_designation_code: SUPERVISOR_DESIGNATION_CODE },
+        ),
+    }),
+    availableSupervisors: createQueryCachedLookupLoader<NamedResource>({
+        key: 'lookup:employees:available:supervisors',
+        load: (params) => mappedLookup(
+            `${endpoints.hrEmployees}/lookup/available`,
+            params,
+            mapAvailableEmployeeResource,
+            { designation_code: SUPERVISOR_DESIGNATION_CODE },
+        ),
+    }),
     serviceVehicles: (params: LookupLoadParams, customerId?: number | null): Promise<LookupResult<VehicleLookupResource>> => {
         const loader = createQueryCachedLookupLoader<VehicleLookupResource>({
             key: `lookup:vehicles:service-available:${customerId ?? 'all'}`,

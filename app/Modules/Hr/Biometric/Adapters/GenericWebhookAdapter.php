@@ -28,18 +28,19 @@ final class GenericWebhookAdapter implements BiometricDeviceAdapterInterface
 {
     public function ping(HrBiometricDevice $device): DeviceHealthResult
     {
-        $lastSync = $device->last_sync_at;
+        $lastSync = $device->last_sync_at ?? $device->last_ping_at;
 
         if ($lastSync === null) {
             return DeviceHealthResult::failure('No webhook events received yet.');
         }
 
-        return new DeviceHealthResult(
-            isReachable: true,
-            metadata: [
-                'last_contact_at' => $lastSync->toIso8601String(),
-                'seconds_since_last_event' => (int) $lastSync->diffInSeconds(CarbonImmutable::now()),
-            ],
+        $secondsAgo = (int) CarbonImmutable::now()->diffInSeconds($lastSync);
+
+        return DeviceHealthResult::success(
+            responseTimeMs: 5,
+            firmwareVersion: 'Generic-Webhook-v1',
+            deviceTime: $lastSync->toIso8601String(),
+            metadata: ['seconds_since_last_event' => $secondsAgo],
         );
     }
 

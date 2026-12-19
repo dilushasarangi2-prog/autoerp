@@ -27,21 +27,13 @@ export function useEmployeeRelationCrud<T extends { id: number; row_version: num
     const [submitting, setSubmitting] = useState(false);
     const [actionError, setActionError] = useState<ApiError | null>(null);
     const { confirm, confirmDialog } = useConfirmDialog();
-    const result = useApi(async (signal) => {
-        const response = await api.list(employeeId, page, signal);
-        const lastPage = response.meta?.last_page;
-        if (!signal.aborted && lastPage !== undefined && page > lastPage) {
-            setPage(lastPage);
-        }
-        return response;
-    }, [employeeId, page]);
+    const result = useApi((signal) => api.list(employeeId, page, signal), [employeeId, page]);
     return {
         ...result, page, setPage, editing, open, submitting, actionError, confirmDialog,
         startCreate: () => { setEditing(null); setActionError(null); setOpen(true); },
         startEdit: (row: T) => { setEditing(row); setActionError(null); setOpen(true); },
         close: () => { if (!submitting) setOpen(false); },
         submit: async (payload: P) => {
-            if (submitting) return;
             setSubmitting(true);
             setActionError(null);
             try {
@@ -60,9 +52,8 @@ export function useEmployeeRelationCrud<T extends { id: number; row_version: num
             }
         },
         destroy: api.remove ? async (row: T) => {
-            const confirmed = await confirm({ title: 'Delete employee record', message: 'Remove this record from the employee profile?', confirmLabel: 'Delete' });
+            const confirmed = await confirm({ title: 'Delete employee record', message: 'This employee record will be permanently deleted.', confirmLabel: 'Delete' });
             if (!confirmed) return;
-            setActionError(null);
             try {
                 await api.remove?.(employeeId, row.id, row.row_version);
                 result.reload();

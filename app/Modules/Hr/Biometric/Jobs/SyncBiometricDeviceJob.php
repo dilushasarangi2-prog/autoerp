@@ -40,7 +40,6 @@ final class SyncBiometricDeviceJob implements ShouldQueue
     public function __construct(
         public readonly int $deviceId,
         public readonly ?int $tenantId = null,
-        public readonly ?int $expectedDeviceVersion = null,
     ) {}
 
     public function handle(
@@ -55,12 +54,9 @@ final class SyncBiometricDeviceJob implements ShouldQueue
             return;
         }
 
-        $expectedVersion = $this->expectedDeviceVersion ?? null;
-        $tenancy->runForTenant((int) $tenantId, function () use ($deviceService, $expectedVersion): void {
-            $device = HrBiometricDevice::query()->where('is_enabled', true)
-                ->when($expectedVersion !== null, fn ($query) => $query->where('row_version', $expectedVersion))
-                ->find($this->deviceId);
-            if ($device === null || ! $device->protocol->supportsPolling()) {
+        $tenancy->runForTenant((int) $tenantId, function () use ($deviceService): void {
+            $device = HrBiometricDevice::query()->where('is_enabled', true)->find($this->deviceId);
+            if ($device === null) {
                 return;
             }
 

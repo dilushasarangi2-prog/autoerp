@@ -21,11 +21,6 @@ final class HrAttendancePeriodClosure extends TenantOwnedModel
 
     protected $guarded = ['id'];
 
-    protected function casts(): array
-    {
-        return array_merge(parent::casts(), ['organization_unit_id' => 'integer']);
-    }
-
     protected static function booted(): void
     {
         parent::booted();

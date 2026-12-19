@@ -98,6 +98,6 @@ function masterDataLinks(): NavigationModuleItem['children'] {
         to: `/hr/employees?view=${view}`,
         match: ['/hr/employees'],
         exclude: ['/hr/employees/create'],
-        access: hrAccess([hrPermissions.masterDataView]),
+        access: hrAccess([hrPermissions.masterDataView, hrPermissions.masterDataManage]),
     }));
 }

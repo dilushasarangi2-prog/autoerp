@@ -35,7 +35,7 @@ final class HrAttendanceRegularization extends TenantOwnedModel
             'organization_unit_id' => 'integer',
             'attendance_record_id' => 'integer',
             'employee_id' => 'integer',
-            'attendance_date' => 'date:Y-m-d',
+            'attendance_date' => 'date',
             'regularization_type' => RegularizationType::class,
             'proposed_clock_in' => 'datetime',
             'proposed_clock_out' => 'datetime',

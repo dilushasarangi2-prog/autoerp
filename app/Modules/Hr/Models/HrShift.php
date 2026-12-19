@@ -12,8 +12,6 @@ declare(strict_types=1);
 
 namespace Modules\Hr\Models;
 
-use Carbon\CarbonImmutable;
-use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Modules\Core\Models\TenantOwnedModel;
@@ -49,29 +47,6 @@ final class HrShift extends TenantOwnedModel
         ]);
     }
 
-    public static function endsOnFollowingDay(string $startTime, string $endTime, bool $explicitOvernight): bool
-    {
-        if ($explicitOvernight) {
-            return true;
-        }
-
-        // A fixed date and zone keep this comparison on the civil clock.
-        $start = CarbonImmutable::parse("2000-01-01 {$startTime}", 'UTC');
-        $end = CarbonImmutable::parse("2000-01-01 {$endTime}", 'UTC');
-
-        return $end->lessThanOrEqualTo($start);
-    }
-
-    /** @return Attribute<bool, never> */
-    protected function endsNextDay(): Attribute
-    {
-        return Attribute::get(fn (): bool => self::endsOnFollowingDay(
-            (string) $this->start_time,
-            (string) $this->end_time,
-            $this->is_overnight,
-        ));
-    }
-
     public function breaks(): HasMany
     {
         return $this->hasMany(HrShiftBreak::class, 'shift_id');
@@ -80,10 +55,5 @@ final class HrShift extends TenantOwnedModel
     public function assignments(): HasMany
     {
         return $this->hasMany(HrShiftAssignment::class, 'shift_id');
-    }
-
-    public function rotationSteps(): HasMany
-    {
-        return $this->hasMany(HrShiftRotationStep::class, 'shift_id');
     }
 }

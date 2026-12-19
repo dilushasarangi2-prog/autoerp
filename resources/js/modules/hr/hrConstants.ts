@@ -76,7 +76,6 @@ export function getShiftReallocationReasonLabel(reason: ShiftReallocationReason 
 }
 
 export const DEFAULT_LEAVE_TYPE_COLOR = '#10B981';
-export const MAX_LEAVE_DAY_COUNT = 65_535;
 
 export const LEAVE_TYPE_STATUS_OPTIONS: ReadonlyArray<{ value: LeaveTypeStatus; label: string }> = [
     { value: 'active', label: 'Active' },
@@ -103,8 +102,6 @@ export const LEAVE_REQUEST_STATUS_OPTIONS: ReadonlyArray<{ value: LeaveRequestSt
     { value: 'rejected', label: 'Rejected' },
     { value: 'cancelled', label: 'Cancelled' },
 ];
-
-export const COMP_OFF_LEAVE_TYPE_CODE = 'COMP_OFF';
 
 export const COMP_OFF_STATUS_OPTIONS: ReadonlyArray<{ value: CompOffClaimStatus; label: string }> = [
     { value: 'pending', label: 'Pending' },

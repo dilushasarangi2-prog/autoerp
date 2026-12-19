@@ -13,7 +13,6 @@ declare(strict_types=1);
 namespace Modules\Payroll\Models;
 
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Illuminate\Database\Eloquent\Relations\HasOne;
 use Modules\Core\Models\TenantOwnedModel;
 use Modules\Payroll\Models\Concerns\ScopesPayrollTenant;
 
@@ -42,15 +41,5 @@ final class PayrollTaxBracket extends TenantOwnedModel
     public function taxTable(): BelongsTo
     {
         return $this->belongsTo(PayrollTaxTable::class, 'tax_table_id');
-    }
-
-    public function fixedDeduction(): HasOne
-    {
-        return $this->hasOne(PayrollTaxBracketFixedDeduction::class, 'tax_bracket_id');
-    }
-
-    public function fixedDeductionAmount(): ?string
-    {
-        return $this->exists || $this->relationLoaded('fixedDeduction') ? $this->fixedDeduction?->amount : null;
     }
 }

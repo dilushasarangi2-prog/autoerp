@@ -15,13 +15,11 @@ namespace Modules\Hr\Services\Capture;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
-use Modules\Core\Contracts\TimezoneResolverInterface;
 use Modules\Hr\Enums\BatchImportStatus;
 use Modules\Hr\Enums\CaptureMethod;
 use Modules\Hr\Enums\PunchType;
 use Modules\Hr\Models\HrAttendanceBatchImport;
 use Modules\Hr\Models\HrEmployee;
-use Modules\Hr\Services\AttendancePunchTime;
 use SimpleXMLElement;
 use ZipArchive;
 
@@ -33,7 +31,6 @@ final class BatchAttendanceImportService
 
     public function __construct(
         private readonly AttendanceCaptureAdapterManager $adapterManager,
-        private readonly TimezoneResolverInterface $timezones,
     ) {}
 
     /**
@@ -47,13 +44,8 @@ final class BatchAttendanceImportService
      *     error_summary: list<string>
      * }
      */
-    public function preview(
-        int $tenantId,
-        string $csvContent,
-        ?string $filePath = null,
-        ?int $organizationUnitId = null,
-        bool $resolveTimesForCommit = false,
-    ): array {
+    public function preview(int $tenantId, string $csvContent, ?string $filePath = null, ?int $organizationUnitId = null): array
+    {
         $parsed = ($filePath !== null && $this->isXlsxFile($filePath))
             ? $this->parseXlsx($filePath)
             : $this->parseCsv($csvContent);
@@ -66,35 +58,27 @@ final class BatchAttendanceImportService
         $validatedRows = [];
         $errorSummary = [];
 
-        $numbers = array_fill_keys(array_map($this->rowEmployeeNumber(...), $parsed), true);
-        $numberFor = static fn (HrEmployee $employee): string => mb_strtoupper(trim($employee->employee_number));
-        $employeesByNumber = $numbers === [] ? collect() : HrEmployee::query()
+        // Preload tenant employees
+        $employeesByNumber = HrEmployee::query()
             ->forTenant($tenantId, $organizationUnitId)
-            ->select(['id', 'employee_number', 'display_name', 'organization_unit_id'])
-            ->lazyById()
-            ->filter(static fn (HrEmployee $employee): bool => isset($numbers[$numberFor($employee)]))
-            ->groupBy($numberFor)
-            ->collect();
-        $now = CarbonImmutable::now();
-        $workspaceTimezones = [];
+            ->select(['id', 'employee_number', 'display_name'])
+            ->get()
+            ->keyBy(static fn (HrEmployee $e) => mb_strtoupper(trim((string) $e->employee_number)));
 
         foreach ($parsed as $index => $row) {
             $rowNum = $index + 2; // Accounting for 1-based index and header
             $errors = [];
 
-            $empCode = $this->rowEmployeeNumber($row);
+            $empCode = mb_strtoupper(trim((string) ($row['employee_code'] ?? $row['employee_number'] ?? '')));
             $date = $this->normalizeImportDate(trim((string) ($row['date'] ?? '')));
             $time = $this->normalizeImportTime(trim((string) ($row['time'] ?? $row['punch_time'] ?? '')));
             $typeStr = strtolower(trim((string) ($row['punch_type'] ?? 'in')));
             $notes = trim((string) ($row['notes'] ?? ''));
 
-            $matches = $employeesByNumber->get($empCode);
             if ($empCode === '') {
-                $errors[] = "Row {$rowNum}: Missing employee number.";
-            } elseif ($matches === null) {
-                $errors[] = "Row {$rowNum}: Employee number [{$empCode}] not found.";
-            } elseif ($matches->count() > 1) {
-                $errors[] = "Row {$rowNum}: Employee number [{$empCode}] matches multiple profiles. Correct the employee numbers before importing.";
+                $errors[] = "Row {$rowNum}: Missing employee code.";
+            } elseif (! isset($employeesByNumber[$empCode])) {
+                $errors[] = "Row {$rowNum}: Employee code [{$empCode}] not found.";
             }
 
             if ($date === '') {
@@ -106,8 +90,8 @@ final class BatchAttendanceImportService
 
             if ($time === '') {
                 $errors[] = "Row {$rowNum}: Missing punch time.";
-            } elseif (preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?$/D', $time) !== 1) {
-                $errors[] = "Row {$rowNum}: Invalid time format [{$time}]. Use HH:MM or HH:MM:SS with an optional UTC offset.";
+            } elseif (preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/D', $time) !== 1) {
+                $errors[] = "Row {$rowNum}: Invalid time format [{$time}]. Use HH:MM or HH:MM:SS.";
             }
 
             $punchType = PunchType::tryFrom($typeStr);
@@ -117,31 +101,6 @@ final class BatchAttendanceImportService
 
             if (mb_strlen($notes) > 200) {
                 $errors[] = "Row {$rowNum}: Notes must be at most 200 characters.";
-            }
-
-            $employee = $matches?->count() === 1 ? $matches->first() : null;
-            $resolved = [];
-            if ($errors === [] && $employee !== null) {
-                $workspace = $employee->organization_unit_id;
-                $timezone = $workspaceTimezones[$workspace ?? 0] ??= $this->timezones->resolve($tenantId, $workspace);
-                try {
-                    $timestamp = AttendancePunchTime::parse($this->qualifiedPunchTime($date, $time), $timezone);
-                    AttendancePunchTime::forStorage($timestamp);
-                    if ($timestamp->greaterThan($now)) {
-                        throw new InvalidArgumentException('Punch time must be in the past or present.');
-                    }
-                    if ($resolveTimesForCommit) {
-                        $local = $timestamp->setTimezone($timezone)->toDateTimeString();
-                        $utc = $timestamp->utc()->toIso8601String();
-                        $resolved = [
-                            'instant' => $utc,
-                            // Keep the earlier import identity whenever the old wall-time key resolves to this instant.
-                            'fingerprint_time' => CarbonImmutable::parse($local, $timezone)->equalTo($timestamp) ? $local : $utc,
-                        ];
-                    }
-                } catch (InvalidArgumentException $exception) {
-                    $errors[] = "Row {$rowNum}: ".$exception->getMessage();
-                }
             }
 
             $isValid = empty($errors);
@@ -157,15 +116,15 @@ final class BatchAttendanceImportService
             $validatedRows[] = [
                 'row_number' => $rowNum,
                 'employee_code' => $empCode,
-                'employee_name' => $employee?->display_name,
-                'employee_id' => $employee?->id,
+                'employee_name' => isset($employeesByNumber[$empCode]) ? $employeesByNumber[$empCode]->display_name : null,
+                'employee_id' => isset($employeesByNumber[$empCode]) ? $employeesByNumber[$empCode]->id : null,
                 'date' => $date,
                 'time' => $time,
                 'punch_type' => $typeStr,
                 'notes' => $notes,
                 'is_valid' => $isValid,
                 'errors' => $errors,
-            ] + $resolved;
+            ];
         }
 
         return [
@@ -182,7 +141,7 @@ final class BatchAttendanceImportService
      */
     public function commit(int $tenantId, ?int $userId, string $fileName, string $csvContent, ?string $filePath = null, ?int $organizationUnitId = null): HrAttendanceBatchImport
     {
-        $preview = $this->preview($tenantId, $csvContent, $filePath, $organizationUnitId, resolveTimesForCommit: true);
+        $preview = $this->preview($tenantId, $csvContent, $filePath, $organizationUnitId);
         if ($preview['invalid_rows'] > 0) {
             throw new InvalidArgumentException(
                 'Batch import contains '.count($preview['error_summary']).' validation errors. Review errors and correct the file.',
@@ -196,10 +155,10 @@ final class BatchAttendanceImportService
         $batchNumber = 'IMP-'.CarbonImmutable::now()->format('YmdHis').'-'.bin2hex(random_bytes(3));
 
         $rows = $preview['rows'];
-        usort($rows, static fn (array $a, array $b): int => [$a['employee_id'], $a['instant']] <=> [$b['employee_id'], $b['instant']]);
+        usort($rows, static fn (array $a, array $b): int => [$a['employee_id'], $a['date'], $a['time']] <=> [$b['employee_id'], $b['date'], $b['time']]);
 
-        return DB::transaction(function () use ($tenantId, $userId, $fileName, $rows, $batchNumber, $organizationUnitId): HrAttendanceBatchImport {
-            $batchRecord = HrAttendanceBatchImport::query()->create([
+        return DB::transaction(function () use ($tenantId, $userId, $fileName, $rows, $batchNumber): HrAttendanceBatchImport {
+            $batchRecord = HrAttendanceBatchImport::create([
                 'tenant_id' => $tenantId,
                 'batch_number' => $batchNumber,
                 'imported_by_user_id' => ($userId !== null && $userId > 0) ? $userId : null,
@@ -215,14 +174,14 @@ final class BatchAttendanceImportService
             $skipped = 0;
 
             foreach ($rows as $row) {
+                $punchTime = CarbonImmutable::parse("{$row['date']} {$row['time']}");
                 $punchType = PunchType::from($row['punch_type']);
-                $idempotency = hash('sha256', "import:{$tenantId}:{$row['employee_id']}:{$punchType->value}:{$row['fingerprint_time']}");
+                $idempotency = hash('sha256', "import:{$tenantId}:{$row['employee_id']}:{$punchType->value}:{$punchTime->toDateTimeString()}");
 
                 $punch = $this->adapterManager->capture($tenantId, CaptureMethod::FileUpload, [
                     'employee_id' => (int) $row['employee_id'],
-                    'organization_unit_id' => $organizationUnitId,
                     'punch_type' => $punchType,
-                    'punch_time' => $row['instant'],
+                    'punch_time' => $punchTime->toDateTimeString(),
                     'notes' => "Imported via batch [{$batchNumber}]. ".(string) $row['notes'],
                     'idempotency_hash' => $idempotency,
                 ]);
@@ -242,16 +201,6 @@ final class BatchAttendanceImportService
 
             return $batchRecord->refresh();
         }, attempts: 3);
-    }
-
-    private function rowEmployeeNumber(array $row): string
-    {
-        return mb_strtoupper(trim((string) ($row['employee_code'] ?? $row['employee_number'] ?? '')));
-    }
-
-    private function qualifiedPunchTime(string $date, string $time): string
-    {
-        return $date.' '.preg_replace('/^(\d{2}:\d{2})(?=Z|[+-]|$)/', '$1:00', $time);
     }
 
     private function normalizeImportDate(string $value): string

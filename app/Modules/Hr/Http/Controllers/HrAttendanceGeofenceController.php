@@ -13,7 +13,6 @@ declare(strict_types=1);
 namespace Modules\Hr\Http\Controllers;
 
 use Closure;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -26,14 +25,9 @@ final class HrAttendanceGeofenceController
     public function indexGeofences(TenantScopedRequest $request): JsonResponse
     {
         $perPage = min(100, max(1, (int) $request->input('per_page', 25)));
-        $validated = $request->validate(['search' => ['nullable', 'string', 'max:120']]);
-        $search = trim($validated['search'] ?? '');
 
         $geofences = HrAttendanceGeofence::query()
             ->forTenant($request->tenantId(), $request->organizationUnitId())
-            ->when($search !== '', static fn (Builder $query) => $query->where(
-                static fn (Builder $match) => $match->whereLike('name', "%{$search}%")->orWhereLike('code', "%{$search}%"),
-            ))
             ->orderBy('name')->orderBy('id')
             ->paginate($perPage);
 

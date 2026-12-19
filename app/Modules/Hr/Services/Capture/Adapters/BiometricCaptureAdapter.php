@@ -48,14 +48,13 @@ final class BiometricCaptureAdapter implements AttendanceCaptureAdapterInterface
             throw new InvalidArgumentException('biometric_user_id and biometric_device_id (or device_code) are required.');
         }
 
-        $workspaceId = isset($payload['organization_unit_id']) ? (int) $payload['organization_unit_id'] : null;
         $device = HrBiometricDevice::query()
-            ->forTenant($tenantId, $workspaceId)
+            ->forTenant($tenantId, $payload['organization_unit_id'] ?? null)
             ->where('is_enabled', true)
             ->when($deviceId > 0, fn ($q) => $q->where('id', $deviceId), fn ($q) => $q->where('device_code', $deviceCode))
             ->firstOrFail();
 
-        $punchTime = (string) ($payload['punch_time'] ?? now()->toIso8601String());
+        $punchTime = (string) ($payload['punch_time'] ?? now()->toDateTimeString());
         $punchState = ($payload['punch_state'] ?? null) instanceof BiometricPunchState
             ? $payload['punch_state']
             : (BiometricPunchState::tryFrom((string) ($payload['punch_state'] ?? '')) ?? BiometricPunchState::Auto);
@@ -71,17 +70,19 @@ final class BiometricCaptureAdapter implements AttendanceCaptureAdapterInterface
             rawPayload: json_encode($payload['raw_payload'] ?? $payload, JSON_THROW_ON_ERROR),
         );
 
-        $stats = $this->ingestionService->ingest($device, [$rawPunch], $workspaceId);
+        $stats = $this->ingestionService->ingest($device, [$rawPunch]);
         if ($stats['unmapped'] > 0) {
             throw new InvalidArgumentException("Biometric user [{$biometricUserId}] is not mapped to an employee.");
-        }
-        if (($stats['invalid_times'] ?? 0) > 0) {
-            throw new InvalidArgumentException('The punch time could not be resolved. Verify the timezone and include a UTC offset for repeated clock times.');
         }
         if ($stats['failed'] > 0) {
             throw new InvalidArgumentException('Failed to process biometric punch.');
         }
 
-        return $this->ingestionService->attendancePunchForStamp($device, $rawPunch, $workspaceId);
+        $fingerprint = $rawPunch->generateFingerprint($tenantId, (int) $device->id);
+
+        return HrAttendancePunch::query()
+            ->where('tenant_id', $tenantId)
+            ->where('idempotency_hash', $fingerprint)
+            ->firstOrFail();
     }
 }

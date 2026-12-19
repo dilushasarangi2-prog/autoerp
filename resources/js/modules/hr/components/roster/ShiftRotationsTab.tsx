@@ -6,20 +6,15 @@
  * Phone: +94713525253
  */
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/shared/components/Button';
 import { useConfirmDialog } from '@/shared/components/ConfirmDialog';
-import { DataTable, type DataColumn } from '@/shared/components/DataTable';
-import { ErrorAlert } from '@/shared/components/ErrorAlert';
-import { Input } from '@/shared/components/Input';
 import { LoadingState } from '@/shared/components/LoadingState';
 import { Modal } from '@/shared/components/Modal';
 import { Pagination } from '@/shared/components/Pagination';
-import { Select } from '@/shared/components/Select';
 import { StatusBadge } from '@/shared/components/StatusBadge';
-import { Textarea } from '@/shared/components/Textarea';
-import { useApi } from '@/shared/hooks/useApi';
-import { businessDateInputValue, formatBusinessDate } from '@/shared/utils/businessDate';
+import type { PaginationMeta } from '@/shared/types/pagination';
+import { businessDateInputValue } from '@/shared/utils/businessDate';
 import {
     assignRotation,
     cancelRotationAssignment,
@@ -30,14 +25,13 @@ import {
     getShiftRotation,
     listRotationAssignments,
     listShiftRotations,
-    searchShiftSwapPeers,
     updateRotationAssignment,
     updateRotationStep,
     updateShiftRotation,
 } from '../../hrApi';
 import { SHIFT_STATUS_OPTIONS } from '../../hrConstants';
 import type {
-    EmployeeIdentity,
+    EmployeeSummary,
     HrShift,
     HrShiftRotation,
     HrShiftRotationAssignment,
@@ -57,15 +51,12 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
     const { confirm, confirmDialog } = useConfirmDialog();
     const [error, setError] = useState<string | null>(null);
     const [modalError, setModalError] = useState<string | null>(null);
-    const actionError = useRef<HTMLDivElement>(null);
-    const formError = useRef<HTMLDivElement>(null);
-
-    useLayoutEffect(() => { if (error) actionError.current?.focus(); }, [error]);
-    useLayoutEffect(() => { if (modalError) formError.current?.focus(); }, [modalError]);
 
     // Rotations state
+    const [rotations, setRotations] = useState<HrShiftRotation[]>([]);
+    const [rotMeta, setRotMeta] = useState<PaginationMeta | undefined>();
     const [rotPage, setRotPage] = useState(1);
-    const rotations = useApi((signal) => listShiftRotations({ page: rotPage, per_page: 25 }, signal), [rotPage]);
+    const [rotLoading, setRotLoading] = useState(false);
 
     // Rotation Modal
     const [showRotModal, setShowRotModal] = useState(false);
@@ -78,39 +69,67 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
     const [savingRot, setSavingRot] = useState(false);
 
     // Steps Modal
-    const [selectedRotation, setSelectedRotation] = useState<HrShiftRotation | null>(null);
-    const rotationDetails = useApi((signal) => selectedRotation ? getShiftRotation(selectedRotation.id, signal) : Promise.resolve(null),
-        [selectedRotation?.id], selectedRotation !== null, false);
-    const stepsRotation = rotationDetails.data?.id === selectedRotation?.id ? rotationDetails.data : selectedRotation;
+    const [stepsRotation, setStepsRotation] = useState<HrShiftRotation | null>(null);
+    const [loadingSteps, setLoadingSteps] = useState(false);
     const [editingStep, setEditingStep] = useState<HrShiftRotationStep | null>(null);
     const [stepDay, setStepDay] = useState(1);
     const [stepShift, setStepShift] = useState<HrShift | null>(null);
     const [stepNotes, setStepNotes] = useState('');
     const [savingStep, setSavingStep] = useState(false);
-    const stepDayInput = useRef<HTMLInputElement>(null);
-    useEffect(() => { if (editingStep) stepDayInput.current?.focus(); }, [editingStep]);
 
     // Rotation Assignments state
+    const [assignments, setAssignments] = useState<HrShiftRotationAssignment[]>([]);
+    const [assignMeta, setAssignMeta] = useState<PaginationMeta | undefined>();
     const [assignPage, setAssignPage] = useState(1);
-    const [filterEmployee, setFilterEmployee] = useState<EmployeeIdentity | null>(null);
+    const [assignLoading, setAssignLoading] = useState(false);
+    const [filterEmployee, setFilterEmployee] = useState<EmployeeSummary | null>(null);
     const [filterRotation, setFilterRotation] = useState<HrShiftRotation | null>(null);
 
     // Assignment Modal
     const [showAssignModal, setShowAssignModal] = useState(false);
     const [editingAssign, setEditingAssign] = useState<HrShiftRotationAssignment | null>(null);
-    const [assignEmployee, setAssignEmployee] = useState<EmployeeIdentity | null>(null);
+    const [assignEmployee, setAssignEmployee] = useState<EmployeeSummary | null>(null);
     const [assignRotationObj, setAssignRotationObj] = useState<HrShiftRotation | null>(null);
     const [anchorDate, setAnchorDate] = useState(() => businessDateInputValue());
     const [assignEndDate, setAssignEndDate] = useState('');
     const [assignIsActive, setAssignIsActive] = useState(true);
     const [savingAssign, setSavingAssign] = useState(false);
 
-    const assignments = useApi((signal) => listRotationAssignments({
-        employee_id: filterEmployee?.id,
-        shift_rotation_id: filterRotation?.id,
-        page: assignPage,
-        per_page: 25,
-    }, signal), [assignPage, filterEmployee?.id, filterRotation?.id]);
+    const fetchRotations = useCallback((targetPage = rotPage) => {
+        setRotLoading(true);
+        setError(null);
+        listShiftRotations({ page: targetPage, per_page: 25 })
+            .then((res) => {
+                setRotations(res.data);
+                setRotMeta(res.meta);
+            })
+            .catch((err) => setError(extractHrApiError(err, 'Failed to load shift rotations')))
+            .finally(() => setRotLoading(false));
+    }, [rotPage]);
+
+    const fetchAssignments = useCallback((targetPage = assignPage) => {
+        setAssignLoading(true);
+        setError(null);
+        listRotationAssignments({
+            employee_id: filterEmployee?.id,
+            shift_rotation_id: filterRotation?.id,
+            page: targetPage,
+            per_page: 25,
+        })
+            .then((res) => {
+                setAssignments(res.data);
+                setAssignMeta(res.meta);
+            })
+            .catch((err) => setError(extractHrApiError(err, 'Failed to load rotation assignments')))
+            .finally(() => setAssignLoading(false));
+    }, [assignPage, filterEmployee?.id, filterRotation?.id]);
+
+    useEffect(() => {
+        queueMicrotask(() => {
+            fetchRotations(rotPage);
+            fetchAssignments(assignPage);
+        });
+    }, [fetchRotations, fetchAssignments, rotPage, assignPage]);
 
     // Rotation handlers
     const openCreateRot = () => {
@@ -137,7 +156,6 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
 
     const handleSaveRot = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (savingRot) return;
         setSavingRot(true);
         setModalError(null);
         try {
@@ -157,8 +175,7 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
                 await createShiftRotation(payload);
             }
             setShowRotModal(false);
-            rotations.reload();
-            if (editingRot) assignments.reload();
+            fetchRotations(rotPage);
         } catch (err) {
             setModalError(extractHrApiError(err, 'Failed to save shift rotation'));
         } finally {
@@ -176,18 +193,30 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
         setError(null);
         try {
             await deleteShiftRotation(rot.id, rot.row_version);
-            if (rotPage > 1 && rotations.data?.data.length === 1) setRotPage(rotPage - 1);
-            else rotations.reload();
+            fetchRotations(rotPage);
         } catch (err) {
             setError(extractHrApiError(err, 'Failed to delete shift rotation'));
         }
     };
 
     // Steps handlers
+    const refreshStepsRotation = async (rotationId: number) => {
+        setLoadingSteps(true);
+        try {
+            const fresh = await getShiftRotation(rotationId);
+            setStepsRotation(fresh);
+        } catch (err) {
+            setModalError(extractHrApiError(err, 'Failed to load rotation steps'));
+        } finally {
+            setLoadingSteps(false);
+        }
+    };
+
     const openStepsModal = (rot: HrShiftRotation) => {
-        setSelectedRotation(rot);
+        setStepsRotation(rot);
         setModalError(null);
         resetStepForm();
+        refreshStepsRotation(rot.id);
     };
 
     const resetStepForm = () => {
@@ -206,7 +235,7 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
 
     const handleSaveStep = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!stepsRotation || savingStep || rotationDetails.loading || rotationDetails.error) return;
+        if (!stepsRotation) return;
         setSavingStep(true);
         setModalError(null);
         try {
@@ -224,8 +253,8 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
                 await createRotationStep(stepsRotation.id, payload);
             }
             resetStepForm();
-            rotationDetails.reload();
-            rotations.reload();
+            await refreshStepsRotation(stepsRotation.id);
+            fetchRotations(rotPage);
         } catch (err) {
             setModalError(extractHrApiError(err, 'Failed to save rotation step'));
         } finally {
@@ -234,7 +263,7 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
     };
 
     const handleDeleteStep = async (step: HrShiftRotationStep) => {
-        if (!stepsRotation || rotationDetails.loading || rotationDetails.error) return;
+        if (!stepsRotation) return;
         const ok = await confirm({
             title: 'Delete Rotation Step',
             message: `Delete Day ${step.day_sequence} step?`,
@@ -245,8 +274,8 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
         try {
             await deleteRotationStep(stepsRotation.id, step.id, step.row_version);
             if (editingStep?.id === step.id) resetStepForm();
-            rotationDetails.reload();
-            rotations.reload();
+            await refreshStepsRotation(stepsRotation.id);
+            fetchRotations(rotPage);
         } catch (err) {
             setModalError(extractHrApiError(err, 'Failed to delete rotation step'));
         }
@@ -277,7 +306,7 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
 
     const handleSaveAssign = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!assignRotationObj || (!editingAssign && !assignEmployee) || savingAssign) return;
+        if (!assignRotationObj || (!editingAssign && !assignEmployee)) return;
         setSavingAssign(true);
         setModalError(null);
         try {
@@ -298,8 +327,7 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
                 });
             }
             setShowAssignModal(false);
-            if (editingAssign || assignPage === 1) assignments.reload();
-            else setAssignPage(1);
+            fetchAssignments(assignPage);
         } catch (err) {
             setModalError(extractHrApiError(err, 'Failed to save rotation assignment'));
         } finally {
@@ -317,96 +345,96 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
         setError(null);
         try {
             await cancelRotationAssignment(item.id, item.row_version);
-            assignments.reload();
+            fetchAssignments(assignPage);
         } catch (err) {
             setError(extractHrApiError(err, 'Failed to deactivate rotation assignment'));
         }
     };
 
-    const rotationActions = (rotation: HrShiftRotation) => <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="secondary" size="sm" onClick={() => openStepsModal(rotation)}>Steps</Button>
-        {canManage && <>
-            <Button variant="secondary" size="sm" onClick={() => openEditRot(rotation)}>Edit</Button>
-            <Button variant="danger" size="sm" onClick={() => void handleDeleteRot(rotation)}>Delete</Button>
-        </>}
-    </div>;
-    const rotationColumns: DataColumn<HrShiftRotation>[] = [
-        { key: 'rotation', header: 'Rotation', render: (rotation) => <div className="wrap-anywhere">
-            <div className="font-semibold text-slate-900">{rotation.name}</div>
-            <div className="text-xs text-slate-600">{rotation.code}</div>
-        </div> },
-        { key: 'cycle', header: 'Cycle length', render: (rotation) => `${rotation.cycle_days} ${rotation.cycle_days === 1 ? 'day' : 'days'}` },
-        { key: 'steps', header: 'Steps', render: (rotation) => rotation.steps?.length ?? '—' },
-        { key: 'status', header: 'Status', render: (rotation) => <StatusBadge status={rotation.status} /> },
-        { key: 'actions', header: 'Actions', mobile: false, className: 'text-right', render: rotationActions },
-    ];
-
-    const assignmentActions = (assignment: HrShiftRotationAssignment) => <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="secondary" size="sm" onClick={() => openEditAssign(assignment)}>Edit</Button>
-        {assignment.is_active && <Button variant="danger" size="sm" onClick={() => void handleCancelAssign(assignment)}>Deactivate</Button>}
-    </div>;
-    const assignmentColumns: DataColumn<HrShiftRotationAssignment>[] = [
-        { key: 'employee', header: 'Employee', render: (assignment) => <div className="wrap-anywhere">
-            <div className="font-medium text-slate-900">{assignment.employee?.display_name ?? '—'}</div>
-            {assignment.employee && <div className="text-xs text-slate-600">{assignment.employee.employee_number}</div>}
-        </div> },
-        { key: 'rotation', header: 'Rotation', render: (assignment) => <div className="wrap-anywhere">
-            <div className="font-medium text-slate-900">{assignment.rotation?.name ?? '—'}</div>
-            {assignment.rotation && <div className="text-xs text-slate-600">{assignment.rotation.code}</div>}
-        </div> },
-        { key: 'anchor', header: 'Anchor date', render: (assignment) => formatBusinessDate(assignment.anchor_date.slice(0, 10)) },
-        { key: 'end', header: 'End date', render: (assignment) => assignment.end_date ? formatBusinessDate(assignment.end_date.slice(0, 10)) : 'Ongoing' },
-        { key: 'status', header: 'Status', render: (assignment) => <StatusBadge status={assignment.is_active ? 'active' : 'inactive'} /> },
-    ];
-    if (canManage) assignmentColumns.push({ key: 'actions', header: 'Actions', mobile: false, className: 'text-right', render: assignmentActions });
-
-    const stepActions = (step: HrShiftRotationStep) => <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="secondary" size="sm" disabled={savingStep} onClick={() => startEditStep(step)}>Edit</Button>
-        <Button variant="danger" size="sm" disabled={savingStep} onClick={() => void handleDeleteStep(step)}>Delete</Button>
-    </div>;
-    const stepColumns: DataColumn<HrShiftRotationStep>[] = [
-        { key: 'day', header: 'Cycle day', render: (step) => `Day ${step.day_sequence}` },
-        { key: 'shift', header: 'Shift', render: (step) => <span className="wrap-anywhere">{step.shift ? `${step.shift.code} · ${step.shift.name}` : 'Rest day'}</span> },
-        { key: 'notes', header: 'Notes', render: (step) => <span className="wrap-anywhere">{step.notes || '—'}</span> },
-    ];
-    if (canManage) stepColumns.push({ key: 'actions', header: 'Actions', mobile: false, className: 'text-right', render: stepActions });
-
     return (
         <div className="space-y-8">
             {confirmDialog}
-            {error && <div ref={actionError} tabIndex={-1} className="rounded-md border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700" role="alert">{error}</div>}
+            {error && <div className="rounded-md border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700" role="alert">{error}</div>}
 
             {/* Section 1: Shift Rotations */}
             <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
-                    <h2 className="text-base font-semibold text-slate-900">Shift rotation patterns</h2>
+                <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-white p-4 shadow-2xs">
+                    <div>
+                        <h3 className="text-base font-semibold text-slate-900">Shift Rotation Patterns</h3>
+                        <p className="text-xs text-slate-500">Define multi-day rotating shift cycles and day-by-day step mappings.</p>
+                    </div>
                     {canManage && (
                         <Button variant="primary" size="sm" onClick={openCreateRot}>
-                            New rotation
+                            + New Rotation
                         </Button>
                     )}
                 </div>
 
-                {rotations.error && <div className="space-y-2">
-                    <ErrorAlert error={rotations.error} inline showToast={false} title="Shift rotations could not be loaded" />
-                    <Button variant="secondary" onClick={rotations.reload}>Retry rotations</Button>
-                </div>}
-                {rotations.loading && <LoadingState label="Loading shift rotations..." />}
-                {rotations.data && <>
-                    <DataTable rows={rotations.data.data} columns={rotationColumns} rowKey={(rotation) => rotation.id}
-                        emptyMessage="No shift rotations configured." mobileActions={rotationActions} />
-                    <Pagination meta={rotations.data.meta} onPageChange={setRotPage} disabled={rotations.loading} />
-                </>}
+                {rotLoading ? (
+                    <LoadingState label="Loading shift rotations..." />
+                ) : (
+                    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-2xs">
+                        <table className="min-w-full divide-y divide-slate-200 text-sm">
+                            <thead className="bg-slate-50">
+                                <tr>
+                                    <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Rotation</th>
+                                    <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Cycle Length</th>
+                                    <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Steps</th>
+                                    <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Status</th>
+                                    <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-700">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200">
+                                {rotations.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={5} className="py-8 text-center text-slate-500">No shift rotations configured.</td>
+                                    </tr>
+                                ) : (
+                                    rotations.map((rot) => (
+                                        <tr key={rot.id} className="hover:bg-slate-50">
+                                            <td className="px-4 py-3">
+                                                <div className="font-semibold text-slate-900">{rot.name}</div>
+                                                <div className="text-xs text-slate-500">{rot.code}</div>
+                                            </td>
+                                            <td className="px-4 py-3 text-slate-700">{rot.cycle_days} days</td>
+                                            <td className="px-4 py-3">
+                                                <button
+                                                    type="button"
+                                                    className="text-xs font-medium text-blue-600 hover:underline"
+                                                    onClick={() => openStepsModal(rot)}
+                                                >
+                                                    {rot.steps ? `${rot.steps.length} step(s)` : 'Manage Steps'}
+                                                </button>
+                                            </td>
+                                            <td className="px-4 py-3"><StatusBadge status={rot.status} /></td>
+                                            <td className="px-4 py-3 text-right">
+                                                <div className="flex justify-end gap-2">
+                                                    <Button variant="secondary" size="sm" onClick={() => openStepsModal(rot)}>Steps</Button>
+                                                    {canManage && (
+                                                        <>
+                                                            <Button variant="secondary" size="sm" onClick={() => openEditRot(rot)}>Edit</Button>
+                                                            <Button variant="danger" size="sm" onClick={() => handleDeleteRot(rot)}>Delete</Button>
+                                                        </>
+                                                    )}
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    ))
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+                <Pagination meta={rotMeta} onPageChange={setRotPage} disabled={rotLoading} />
             </div>
 
             {/* Section 2: Rotation Assignments */}
             <div className="space-y-4">
-                <div className="flex flex-wrap items-end justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
+                <div className="flex flex-wrap items-end justify-between gap-4 rounded-lg border border-slate-200 bg-white p-4 shadow-2xs">
                     <div className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-2">
                         <EmployeeLookupSelect
                             label="Filter by Employee"
                             value={filterEmployee}
-                            loadEmployees={searchShiftSwapPeers}
                             onChange={(val) => {
                                 setFilterEmployee(val);
                                 setAssignPage(1);
@@ -423,43 +451,101 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
                     </div>
                     {canManage && (
                         <Button variant="primary" size="sm" onClick={openCreateAssign}>
-                            Assign rotation
+                            + Assign Rotation
                         </Button>
                     )}
                 </div>
 
-                {assignments.error && <div className="space-y-2">
-                    <ErrorAlert error={assignments.error} inline showToast={false} title="Rotation assignments could not be loaded" />
-                    <Button variant="secondary" onClick={assignments.reload}>Retry assignments</Button>
-                </div>}
-                {assignments.loading && <LoadingState label="Loading rotation assignments..." />}
-                {assignments.data && <>
-                    <DataTable rows={assignments.data.data} columns={assignmentColumns} rowKey={(assignment) => assignment.id}
-                        emptyMessage="No rotation assignments found." mobileActions={canManage ? assignmentActions : undefined} />
-                    <Pagination meta={assignments.data.meta} onPageChange={setAssignPage} disabled={assignments.loading} />
-                </>}
+                {assignLoading ? (
+                    <LoadingState label="Loading rotation assignments..." />
+                ) : (
+                    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-2xs">
+                        <table className="min-w-full divide-y divide-slate-200 text-sm">
+                            <thead className="bg-slate-50">
+                                <tr>
+                                    <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Employee</th>
+                                    <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Rotation Pattern</th>
+                                    <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Anchor Date</th>
+                                    <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">End Date</th>
+                                    <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Status</th>
+                                    {canManage && <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-700">Actions</th>}
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200">
+                                {assignments.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={canManage ? 6 : 5} className="py-8 text-center text-slate-500">No rotation assignments found.</td>
+                                    </tr>
+                                ) : (
+                                    assignments.map((item) => (
+                                        <tr key={item.id} className="hover:bg-slate-50">
+                                            <td className="px-4 py-3">
+                                                <div className="font-medium text-slate-900">{item.employee?.display_name ?? '-'}</div>
+                                                <div className="text-xs text-slate-400">{item.employee?.employee_number ?? ''}</div>
+                                            </td>
+                                            <td className="px-4 py-3">
+                                                <div className="font-medium text-slate-900">{item.rotation?.name ?? '-'}</div>
+                                                <div className="text-xs text-slate-500">{item.rotation?.code ?? ''}</div>
+                                            </td>
+                                            <td className="px-4 py-3 text-slate-700">{item.anchor_date.slice(0, 10)}</td>
+                                            <td className="px-4 py-3 text-slate-700">{item.end_date ? item.end_date.slice(0, 10) : 'Ongoing'}</td>
+                                            <td className="px-4 py-3">
+                                                <StatusBadge status={item.is_active ? 'active' : 'inactive'} />
+                                            </td>
+                                            {canManage && (
+                                                <td className="px-4 py-3 text-right">
+                                                    <div className="flex justify-end gap-2">
+                                                        <Button variant="secondary" size="sm" onClick={() => openEditAssign(item)}>Edit</Button>
+                                                        {item.is_active && (
+                                                            <Button variant="danger" size="sm" onClick={() => handleCancelAssign(item)}>Deactivate</Button>
+                                                        )}
+                                                    </div>
+                                                </td>
+                                            )}
+                                        </tr>
+                                    ))
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+                <Pagination meta={assignMeta} onPageChange={setAssignPage} disabled={assignLoading} />
             </div>
 
             {/* Create / Edit Rotation Modal */}
-            <Modal open={showRotModal} title={editingRot ? `Edit rotation ${editingRot.code}` : 'Create shift rotation'} closeDisabled={savingRot} onClose={() => setShowRotModal(false)}>
+            <Modal open={showRotModal} title={editingRot ? `Edit Rotation: ${editingRot.code}` : 'Create Shift Rotation'} onClose={() => setShowRotModal(false)}>
                 <form onSubmit={handleSaveRot} className="space-y-4">
-                    {modalError && <div ref={formError} tabIndex={-1} className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
+                    {modalError && <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                        <Input label="Code" value={rotCode} onChange={(event) => setRotCode(event.target.value)} maxLength={64} required />
+                        <div>
+                            <label className="text-sm font-medium text-slate-700">Code</label>
+                            <input type="text" className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm" value={rotCode} onChange={(e) => setRotCode(e.target.value)} maxLength={64} required />
+                        </div>
                         <div className="sm:col-span-2">
-                            <Input label="Name" value={rotName} onChange={(event) => setRotName(event.target.value)} maxLength={100} required />
+                            <label className="text-sm font-medium text-slate-700">Name</label>
+                            <input type="text" className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm" value={rotName} onChange={(e) => setRotName(e.target.value)} maxLength={100} required />
                         </div>
                     </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <Input label="Cycle length (days)" type="number" min={1} max={365} value={rotCycleDays}
-                            hint={editingRot && rotCycleDays >= 1 && rotCycleDays < editingRot.cycle_days ? `Saving removes any steps after day ${rotCycleDays}.` : undefined}
-                            onChange={(event) => setRotCycleDays(Number(event.target.value))} required />
-                        <Select label="Status" value={rotStatus} options={[...SHIFT_STATUS_OPTIONS]} placeholder={null}
-                            onChange={(event) => setRotStatus(event.target.value as ShiftStatus)} />
+                    <div className="grid grid-cols-2 gap-3">
+                        <div>
+                            <label className="text-sm font-medium text-slate-700">Cycle Days (1-365)</label>
+                            <input type="number" min={1} max={365} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm" value={rotCycleDays} onChange={(e) => setRotCycleDays(Number(e.target.value))} required />
+                        </div>
+                        <div>
+                            <label className="text-sm font-medium text-slate-700">Status</label>
+                            <select className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm" value={rotStatus} onChange={(e) => setRotStatus(e.target.value as ShiftStatus)}>
+                                {SHIFT_STATUS_OPTIONS.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                ))}
+                            </select>
+                        </div>
                     </div>
-                    <Textarea label="Description" rows={2} value={rotDesc} onChange={(event) => setRotDesc(event.target.value)} />
-                    <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4">
-                        <Button type="button" variant="secondary" disabled={savingRot} onClick={() => setShowRotModal(false)}>Cancel</Button>
+                    <div>
+                        <label className="text-sm font-medium text-slate-700">Description</label>
+                        <textarea className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm" rows={2} value={rotDesc} onChange={(e) => setRotDesc(e.target.value)} />
+                    </div>
+                    <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
+                        <Button type="button" variant="secondary" onClick={() => setShowRotModal(false)}>Cancel</Button>
                         <Button type="submit" variant="primary" loading={savingRot}>
                             {editingRot ? 'Update Rotation' : 'Create Rotation'}
                         </Button>
@@ -470,39 +556,93 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
             {/* Rotation Steps Modal */}
             <Modal
                 open={stepsRotation !== null}
-                title={stepsRotation ? `${stepsRotation.name} rotation steps` : 'Rotation steps'}
-                onClose={() => { if (!savingStep) setSelectedRotation(null); }}
+                title={stepsRotation ? `Rotation Steps: ${stepsRotation.name} (${stepsRotation.cycle_days}-day cycle)` : 'Rotation Steps'}
+                onClose={() => setStepsRotation(null)}
             >
                 <div className="space-y-4">
-                    {modalError && <div ref={formError} tabIndex={-1} className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
-                    {rotationDetails.error && <div className="space-y-2">
-                        <ErrorAlert error={rotationDetails.error} inline showToast={false} title="Rotation steps could not be loaded" />
-                        <Button variant="secondary" onClick={rotationDetails.reload}>Retry steps</Button>
-                    </div>}
-                    {rotationDetails.loading && <LoadingState label="Loading steps..." />}
-                    {!rotationDetails.loading && !rotationDetails.error && stepsRotation && <DataTable
-                        rows={stepsRotation.steps ?? []} columns={stepColumns} rowKey={(step) => step.id}
-                        emptyMessage="No steps defined yet." mobileActions={canManage ? stepActions : undefined} />}
+                    {modalError && <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
+                    {loadingSteps ? (
+                        <LoadingState label="Loading steps..." />
+                    ) : (
+                        <div className="overflow-x-auto rounded-lg border border-slate-200">
+                            <table className="min-w-full divide-y divide-slate-200 text-sm">
+                                <thead className="bg-slate-50">
+                                    <tr>
+                                        <th className="px-3 py-2 text-left text-xs font-semibold uppercase text-slate-700">Day #</th>
+                                        <th className="px-3 py-2 text-left text-xs font-semibold uppercase text-slate-700">Shift / Rest</th>
+                                        <th className="px-3 py-2 text-left text-xs font-semibold uppercase text-slate-700">Notes</th>
+                                        {canManage && <th className="px-3 py-2 text-right text-xs font-semibold uppercase text-slate-700">Actions</th>}
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-200">
+                                    {!stepsRotation?.steps || stepsRotation.steps.length === 0 ? (
+                                        <tr>
+                                            <td colSpan={canManage ? 4 : 3} className="py-4 text-center text-slate-500">No steps defined yet.</td>
+                                        </tr>
+                                    ) : (
+                                        stepsRotation.steps
+                                            .slice()
+                                            .sort((a, b) => a.day_sequence - b.day_sequence)
+                                            .map((step) => (
+                                                <tr key={step.id}>
+                                                    <td className="px-3 py-2 font-medium text-slate-900">Day {step.day_sequence}</td>
+                                                    <td className="px-3 py-2 text-slate-700">
+                                                        {step.shift ? `${step.shift.code} - ${step.shift.name}` : 'Rest Day (Off)'}
+                                                    </td>
+                                                    <td className="px-3 py-2 text-slate-500">{step.notes || '-'}</td>
+                                                    {canManage && (
+                                                        <td className="px-3 py-2 text-right">
+                                                            <div className="flex justify-end gap-1.5">
+                                                                <Button variant="secondary" size="sm" onClick={() => startEditStep(step)}>Edit</Button>
+                                                                <Button variant="danger" size="sm" onClick={() => handleDeleteStep(step)}>Delete</Button>
+                                                            </div>
+                                                        </td>
+                                                    )}
+                                                </tr>
+                                            ))
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
 
-                    {canManage && stepsRotation && !rotationDetails.error && (
+                    {canManage && stepsRotation && (
                         <form onSubmit={handleSaveStep} className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4">
                             <h4 className="text-sm font-semibold text-slate-800">
                                 {editingStep ? `Edit Day ${editingStep.day_sequence}` : 'Add Rotation Step'}
                             </h4>
                             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                                <Input ref={stepDayInput} label={`Cycle day (1–${stepsRotation.cycle_days})`} type="number" min={1} max={stepsRotation.cycle_days}
-                                    value={stepDay} onChange={(event) => setStepDay(Number(event.target.value))} required />
+                                <div>
+                                    <label className="text-xs font-medium text-slate-700">Day Sequence (1-{stepsRotation.cycle_days})</label>
+                                    <input
+                                        type="number"
+                                        min={1}
+                                        max={stepsRotation.cycle_days}
+                                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                                        value={stepDay}
+                                        onChange={(e) => setStepDay(Number(e.target.value))}
+                                        required
+                                    />
+                                </div>
                                 <div className="sm:col-span-2">
                                     <HrShiftSelect label="Shift (leave empty for Rest Day)" value={stepShift} onChange={setStepShift} />
                                 </div>
                             </div>
-                            <Input label="Notes (optional)" value={stepNotes} maxLength={255}
-                                onChange={(event) => setStepNotes(event.target.value)} />
+                            <div>
+                                <label className="text-xs font-medium text-slate-700">Notes (optional)</label>
+                                <input
+                                    type="text"
+                                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                                    value={stepNotes}
+                                    onChange={(e) => setStepNotes(e.target.value)}
+                                    maxLength={255}
+                                />
+                            </div>
                             <div className="flex justify-end gap-2">
                                 {editingStep && (
                                     <Button type="button" variant="secondary" size="sm" onClick={resetStepForm}>Cancel Edit</Button>
                                 )}
-                                <Button type="submit" variant="primary" size="sm" loading={savingStep} disabled={rotationDetails.loading}>
+                                <Button type="submit" variant="primary" size="sm" loading={savingStep}>
                                     {editingStep ? 'Update Step' : 'Add Step'}
                                 </Button>
                             </div>
@@ -512,25 +652,29 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
             </Modal>
 
             {/* Assign / Edit Rotation Assignment Modal */}
-            <Modal open={showAssignModal} title={editingAssign ? 'Edit rotation assignment' : 'Assign rotation to employee'} closeDisabled={savingAssign} onClose={() => setShowAssignModal(false)}>
+            <Modal open={showAssignModal} title={editingAssign ? 'Edit Rotation Assignment' : 'Assign Rotation to Employee'} onClose={() => setShowAssignModal(false)}>
                 <form onSubmit={handleSaveAssign} className="space-y-4">
-                    {modalError && <div ref={formError} tabIndex={-1} className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
+                    {modalError && <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
                     {editingAssign ? (
                         <div>
-                            <p className="text-sm font-medium text-slate-700">Employee</p>
+                            <label className="text-sm font-medium text-slate-700">Employee</label>
                             <div className="mt-1 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
                                 {assignEmployee?.display_name ?? '-'} {assignEmployee?.employee_number ? `(${assignEmployee.employee_number})` : ''}
                             </div>
                         </div>
                     ) : (
-                        <EmployeeLookupSelect label="Employee" value={assignEmployee} onChange={setAssignEmployee} loadEmployees={searchShiftSwapPeers} />
+                        <EmployeeLookupSelect label="Employee" value={assignEmployee} onChange={setAssignEmployee} />
                     )}
                     <HrShiftRotationSelect label="Shift Rotation" value={assignRotationObj} onChange={setAssignRotationObj} />
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <Input label="Anchor date (day 1)" type="date" value={anchorDate}
-                            onChange={(event) => setAnchorDate(event.target.value)} required />
-                        <Input label="End date (optional)" type="date" value={assignEndDate} min={anchorDate || undefined}
-                            onChange={(event) => setAssignEndDate(event.target.value)} />
+                    <div className="grid grid-cols-2 gap-3">
+                        <div>
+                            <label className="text-sm font-medium text-slate-700">Anchor Date (Day 1)</label>
+                            <input type="date" className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm" value={anchorDate} onChange={(e) => setAnchorDate(e.target.value)} required />
+                        </div>
+                        <div>
+                            <label className="text-sm font-medium text-slate-700">End Date (optional)</label>
+                            <input type="date" className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm" value={assignEndDate} onChange={(e) => setAssignEndDate(e.target.value)} />
+                        </div>
                     </div>
                     {editingAssign && (
                         <label className="flex items-center gap-2 text-sm text-slate-700">
@@ -538,8 +682,8 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
                             Active assignment
                         </label>
                     )}
-                    <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4">
-                        <Button type="button" variant="secondary" disabled={savingAssign} onClick={() => setShowAssignModal(false)}>Cancel</Button>
+                    <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
+                        <Button type="button" variant="secondary" onClick={() => setShowAssignModal(false)}>Cancel</Button>
                         <Button type="submit" variant="primary" loading={savingAssign} disabled={!assignRotationObj || (!editingAssign && !assignEmployee)}>
                             {editingAssign ? 'Update Assignment' : 'Assign Rotation'}
                         </Button>

@@ -20,9 +20,4 @@ enum ShiftSwapStatus: string
     case ManagerApproved = 'manager_approved';
     case ManagerRejected = 'manager_rejected';
     case Cancelled = 'cancelled';
-
-    public function canWithdraw(): bool
-    {
-        return $this === self::PendingPeer || $this === self::PeerAccepted;
-    }
 }

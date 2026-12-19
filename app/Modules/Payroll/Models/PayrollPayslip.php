@@ -12,15 +12,12 @@ declare(strict_types=1);
 
 namespace Modules\Payroll\Models;
 
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Illuminate\Database\Eloquent\Relations\HasOne;
 use LogicException;
 use Modules\Core\Models\TenantOwnedModel;
 use Modules\Hr\Models\HrEmployee;
 use Modules\Payroll\Enums\PayrollPaymentMethod;
-use Modules\Payroll\Enums\PayslipItemType;
 use Modules\Payroll\Enums\PayslipStatus;
 use Modules\Payroll\Models\Concerns\ScopesPayrollTenant;
 
@@ -32,25 +29,12 @@ final class PayrollPayslip extends TenantOwnedModel
 
     protected $guarded = ['id'];
 
-    public function scopeForWorkspaceEvidence(Builder $query, int $tenantId, ?int $workspaceId): Builder
-    {
-        return $query->where('tenant_id', $tenantId)
-            ->when($workspaceId !== null, fn (Builder $slips) => $slips->where(fn (Builder $visible) => $visible
-                ->where('organization_unit_id', $workspaceId)
-                ->orWhere(fn (Builder $shared) => $shared->whereNull('organization_unit_id')
-                    ->whereHas('employee', fn (Builder $employee) => $employee->where(fn (Builder $scope) => $scope
-                        ->where('organization_unit_id', $workspaceId)->orWhereNull('organization_unit_id'))))));
-    }
-
     protected static function booted(): void
     {
         parent::booted();
 
         self::updating(function (self $payslip): void {
             $originalStatus = $payslip->getOriginal('status');
-            if ($originalStatus === PayslipStatus::Reversed) {
-                throw new LogicException('Reversed payslips cannot be changed.');
-            }
             $isFinalized = ($originalStatus instanceof PayslipStatus && in_array($originalStatus, [PayslipStatus::Approved, PayslipStatus::Paid], true))
                 || in_array($originalStatus, [PayslipStatus::Approved->value, PayslipStatus::Paid->value], true)
                 || in_array($payslip->getRawOriginal('status'), [PayslipStatus::Approved->value, PayslipStatus::Paid->value], true);
@@ -71,9 +55,6 @@ final class PayrollPayslip extends TenantOwnedModel
 
         self::deleting(function (self $payslip): void {
             $status = $payslip->status;
-            if ($status === PayslipStatus::Reversed) {
-                throw new LogicException('Reversed payslips cannot be deleted.');
-            }
             $isFinalized = ($status instanceof PayslipStatus && in_array($status, [PayslipStatus::Approved, PayslipStatus::Paid], true))
                 || in_array($status, [PayslipStatus::Approved->value, PayslipStatus::Paid->value], true);
 
@@ -92,8 +73,8 @@ final class PayrollPayslip extends TenantOwnedModel
             'pay_run_id' => 'integer',
             'employee_id' => 'integer',
             'salary_structure_id' => 'integer',
-            'period_start' => 'date:Y-m-d',
-            'period_end' => 'date:Y-m-d',
+            'period_start' => 'date',
+            'period_end' => 'date',
             'status' => PayslipStatus::class,
             'eligible_days' => 'decimal:2',
             'standard_days' => 'decimal:2',
@@ -122,7 +103,7 @@ final class PayrollPayslip extends TenantOwnedModel
 
     public function employee(): BelongsTo
     {
-        return $this->belongsTo(HrEmployee::class, 'employee_id')->withTrashed();
+        return $this->belongsTo(HrEmployee::class, 'employee_id');
     }
 
     public function structure(): BelongsTo
@@ -135,74 +116,8 @@ final class PayrollPayslip extends TenantOwnedModel
         return $this->hasMany(PayrollPayslipItem::class, 'payslip_id');
     }
 
-    public function employerPaidApit(): HasOne
-    {
-        return $this->hasOne(PayrollPayslipItem::class, 'payslip_id')->where('item_code', PayrollPayslipItem::EMPLOYER_PAID_APIT)
-            ->where('item_type', PayslipItemType::Tax);
-    }
-
-    public function retroactivePaySources(): HasMany
-    {
-        return $this->hasMany(PayrollRetroactivePaySource::class, 'historical_payslip_id');
-    }
-
     public function adjustments(): HasMany
     {
         return $this->hasMany(PayrollAdjustment::class, 'applied_payslip_id');
-    }
-
-    public function adjustmentSources(): HasMany
-    {
-        return $this->hasMany(PayrollPayslipAdjustmentSource::class, 'payslip_id');
-    }
-
-    public function employmentSource(): HasOne
-    {
-        return $this->hasOne(PayrollPayslipEmploymentSource::class, 'payslip_id');
-    }
-
-    public function salarySource(): HasOne
-    {
-        return $this->hasOne(PayrollPayslipSalarySource::class, 'payslip_id');
-    }
-
-    public function monthlyWithholding(): HasOne
-    {
-        return $this->hasOne(PayrollPayslipMonthlyWithholding::class, 'payslip_id');
-    }
-
-    public function withholdingSource(): HasOne
-    {
-        return $this->hasOne(PayrollPayslipWithholdingSource::class, 'payslip_id');
-    }
-
-    public function withholdingFormula(): HasOne
-    {
-        return $this->hasOne(PayrollPayslipWithholdingFormula::class, 'payslip_id');
-    }
-
-    public function assessmentYearWithholding(): HasOne
-    {
-        return $this->hasOne(PayrollPayslipAssessmentYearWithholding::class, 'payslip_id');
-    }
-
-    public function lumpSumWithholding(): HasOne
-    {
-        return $this->hasOne(PayrollPayslipLumpSumWithholding::class, 'payslip_id');
-    }
-
-    public function arrearsCredit(): HasOne
-    {
-        return $this->hasOne(PayrollPayslipArrearsCredit::class, 'payslip_id');
-    }
-
-    public function apitRemittances(): HasMany
-    {
-        return $this->hasMany(PayrollApitRemittance::class, 'payslip_id');
-    }
-
-    public function assessmentYearSources(): HasMany
-    {
-        return $this->hasMany(PayrollPayslipAssessmentYearSource::class, 'payslip_id')->orderBy('source_payslip_id');
     }
 }

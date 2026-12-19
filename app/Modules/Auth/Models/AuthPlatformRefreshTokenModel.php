@@ -12,7 +12,6 @@ declare(strict_types=1);
 
 namespace Modules\Auth\Models;
 
-use Modules\Auth\Casts\UtcTimestamp;
 use Modules\Core\Models\CoreModel;
 
 final class AuthPlatformRefreshTokenModel extends CoreModel
@@ -30,9 +29,9 @@ final class AuthPlatformRefreshTokenModel extends CoreModel
     protected function casts(): array
     {
         return array_merge(parent::casts(), [
-            'platform_operator_id' => 'integer', 'issued_at' => UtcTimestamp::class,
-            'expires_at' => UtcTimestamp::class, 'rotated_at' => UtcTimestamp::class,
-            'revoked_at' => UtcTimestamp::class,
+            'platform_operator_id' => 'integer', 'issued_at' => 'immutable_datetime',
+            'expires_at' => 'immutable_datetime', 'rotated_at' => 'immutable_datetime',
+            'revoked_at' => 'immutable_datetime',
         ]);
     }
 }

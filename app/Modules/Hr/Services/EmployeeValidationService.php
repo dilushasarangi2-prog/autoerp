@@ -12,15 +12,11 @@ declare(strict_types=1);
 
 namespace Modules\Hr\Services;
 
-use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
-use Modules\Core\Contracts\TimezoneResolverInterface;
 use Modules\Core\Services\DecimalMath;
 use Modules\Hr\DTOs\CreateEmployeeData;
 use Modules\Hr\DTOs\UpdateEmployeeData;
-use Modules\Hr\Enums\EmployeeStatus;
 use Modules\Hr\Models\HrDepartment;
 use Modules\Hr\Models\HrDesignation;
 use Modules\Hr\Models\HrEmployee;
@@ -29,10 +25,7 @@ use Modules\OrganizationUnit\Models\OrganizationUnitModel;
 
 final class EmployeeValidationService
 {
-    public function __construct(
-        private readonly DecimalMath $math,
-        private readonly TimezoneResolverInterface $timezone,
-    ) {}
+    public function __construct(private readonly DecimalMath $math) {}
 
     public function validateCreate(CreateEmployeeData $data): void
     {
@@ -47,11 +40,7 @@ final class EmployeeValidationService
         }
         $this->assertOrganization($data->tenantId, $data->organizationUnitId);
         $this->assertReferences($data->tenantId, $data->organizationUnitId, $data->departmentId, $data->designationId, $data->employmentTypeId, $data->reportingManagerId);
-        if ($data->status === EmployeeStatus::Terminated) {
-            $this->assertTerminationDate($data->tenantId, $data->organizationUnitId, $data->joinedDate, $data->resignedDate);
-        } else {
-            $this->assertDates($data->joinedDate, $data->resignedDate);
-        }
+        $this->assertDates($data->joinedDate, $data->resignedDate);
         $this->assertRates($data->defaultHourlyRate, $data->defaultDailyRate, $data->defaultServiceRate);
     }
 
@@ -65,22 +54,15 @@ final class EmployeeValidationService
         }
         $organizationUnitId = in_array('organization_unit_id', $data->provided, true) ? $data->organizationUnitId : $employee->organization_unit_id;
         $this->assertOrganization((int) $employee->tenant_id, $organizationUnitId);
-        $workspaceChanged = $organizationUnitId !== $employee->organization_unit_id;
-        $referenceToValidate = static function (string $field, ?int $requestedId) use ($employee, $data, $workspaceChanged): ?int {
-            $currentId = $employee->{$field};
-            $effectiveId = in_array($field, $data->provided, true) ? $requestedId : $currentId;
-
-            return $workspaceChanged || $effectiveId !== $currentId ? $effectiveId : null;
-        };
         $this->assertReferences(
             (int) $employee->tenant_id,
             $organizationUnitId,
-            $referenceToValidate('department_id', $data->departmentId),
-            $referenceToValidate('designation_id', $data->designationId),
-            $referenceToValidate('employment_type_id', $data->employmentTypeId),
-            $referenceToValidate('reporting_manager_id', $data->reportingManagerId),
+            in_array('department_id', $data->provided, true) ? $data->departmentId : $employee->department_id,
+            in_array('designation_id', $data->provided, true) ? $data->designationId : $employee->designation_id,
+            in_array('employment_type_id', $data->provided, true) ? $data->employmentTypeId : $employee->employment_type_id,
+            in_array('reporting_manager_id', $data->provided, true) ? $data->reportingManagerId : $employee->reporting_manager_id,
         );
-        if (in_array('reporting_manager_id', $data->provided, true) && $data->reportingManagerId !== $employee->reporting_manager_id) {
+        if (in_array('reporting_manager_id', $data->provided, true)) {
             $this->assertReportingLineIsAcyclic($employee, $data->reportingManagerId);
         }
         $this->assertDates(
@@ -116,21 +98,6 @@ final class EmployeeValidationService
     {
         if ($from !== null && $to !== null && $to < $from) {
             throw new InvalidArgumentException($message);
-        }
-    }
-
-    public function assertTerminationDate(int $tenantId, ?int $organizationUnitId, ?string $joinedDate, ?string $resignedDate): void
-    {
-        if ($resignedDate === null) {
-            throw ValidationException::withMessages(['resigned_date' => 'Enter the last employment day.']);
-        }
-
-        $lastDay = CarbonImmutable::parse($resignedDate)->toDateString();
-        if ($joinedDate !== null && $lastDay < CarbonImmutable::parse($joinedDate)->toDateString()) {
-            throw ValidationException::withMessages(['resigned_date' => 'The last employment day must be on or after the joined date.']);
-        }
-        if ($lastDay > $this->timezone->todayDateString($tenantId, $organizationUnitId)) {
-            throw ValidationException::withMessages(['resigned_date' => 'The last employment day cannot be in the future.']);
         }
     }
 
@@ -211,8 +178,7 @@ final class EmployeeValidationService
 
     private function assertNumberUnique(int $tenantId, string $number): void
     {
-        if (HrEmployee::query()->withTrashed()->where('tenant_id', $tenantId)
-            ->where('employee_number', $number)->sharedLock()->value('id') !== null) {
+        if (HrEmployee::query()->withTrashed()->where('tenant_id', $tenantId)->where('employee_number', $number)->exists()) {
             throw new InvalidArgumentException('Employee number already exists for this tenant.');
         }
     }
@@ -223,7 +189,7 @@ final class EmployeeValidationService
         if ($ignoreId !== null) {
             $query->whereKeyNot($ignoreId);
         }
-        if ($query->sharedLock()->value('id') !== null) {
+        if ($query->exists()) {
             throw new InvalidArgumentException('Employee code already exists for this tenant.');
         }
     }

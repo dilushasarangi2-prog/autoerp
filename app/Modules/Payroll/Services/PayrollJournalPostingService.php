@@ -26,18 +26,18 @@ use Modules\Tenant\Models\TenantModel;
 
 final class PayrollJournalPostingService
 {
-    public const APIT_PAYABLE_LINE = 'payroll_apit_payable';
-
     public function __construct(
         private readonly FinancePostingInterface $financePostings,
         private readonly FinanceSourceReversalInterface $financeReversals,
         private readonly DecimalMath $math,
     ) {}
 
-    public function postPayRun(PayrollPayRun $payRun, int $postedBy, string $employerPaidApit = '0', string $employerExpenses = '0'): int
+    public function postPayRun(PayrollPayRun $payRun, int $postedBy): int
     {
-        $payoutDate = $payRun->period->payout_date->toDateString();
+        $period = $payRun->period;
+        $payoutDate = $period?->payout_date?->toDateString() ?? now()->toDateString();
         $tenantId = (int) $payRun->tenant_id;
+        $orgUnitId = (int) ($payRun->organization_unit_id ?? 0);
 
         $currencyId = TenantModel::query()->whereKey($tenantId)->value('base_currency_id');
         if ($currencyId === null || (int) $currencyId < 1) {
@@ -46,9 +46,9 @@ final class PayrollJournalPostingService
         $currencyId = (int) $currencyId;
 
         $zero = $this->math->normalize('0', DecimalMath::SCALE);
-        $salaryExpense = $this->math->sub($payRun->total_gross_pay, $employerExpenses);
+        $grossPay = $this->math->normalize((string) $payRun->total_gross_pay, DecimalMath::SCALE);
         $employerStatutory = $this->math->normalize((string) $payRun->total_employer_statutory, DecimalMath::SCALE);
-        $tax = $this->math->add((string) $payRun->total_tax, $employerPaidApit);
+        $tax = $this->math->normalize((string) $payRun->total_tax, DecimalMath::SCALE);
         $employeeStatutory = $this->math->normalize((string) $payRun->total_employee_statutory, DecimalMath::SCALE);
         $deductions = $this->math->normalize((string) $payRun->total_deductions, DecimalMath::SCALE);
         $netPay = $this->math->normalize((string) $payRun->total_net_pay, DecimalMath::SCALE);
@@ -57,33 +57,13 @@ final class PayrollJournalPostingService
 
         $lines = [];
 
-        if ($this->math->isPositive($salaryExpense)) {
+        // 1. Debit: Salaries & Wages Expense (Gross Pay)
+        if ($this->math->compare($grossPay, $zero, DecimalMath::SCALE) > 0) {
             $lines[] = new PostingLine(
                 accountName: 'Salaries and Wages Expense',
-                debit: $salaryExpense,
+                debit: $grossPay,
                 credit: $zero,
                 description: sprintf('Payroll Gross Pay for Run %s', $payRun->pay_run_number),
-                profileKey: FinanceAccountRoleCode::SalariesExpense->value,
-            );
-        }
-
-        if ($this->math->isPositive($employerExpenses)) {
-            $lines[] = new PostingLine(
-                accountName: 'Operating Expense',
-                debit: $employerExpenses,
-                credit: $zero,
-                description: sprintf('Employer expense reimbursements for Run %s', $payRun->pay_run_number),
-                profileKey: FinanceAccountRoleCode::OperatingExpense->value,
-                sourceLineType: 'employer_expense_reimbursement',
-            );
-        }
-
-        if ($this->math->isPositive($employerPaidApit)) {
-            $lines[] = new PostingLine(
-                accountName: 'Salaries and Wages Expense',
-                debit: $employerPaidApit,
-                credit: $zero,
-                description: sprintf('Employer-paid APIT for Run %s', $payRun->pay_run_number),
                 profileKey: FinanceAccountRoleCode::SalariesExpense->value,
             );
         }
@@ -105,9 +85,8 @@ final class PayrollJournalPostingService
                 accountName: 'PAYE Tax Payable',
                 debit: $zero,
                 credit: $tax,
-                description: sprintf('APIT payable for Run %s', $payRun->pay_run_number),
+                description: sprintf('Withholding Tax Deduction for Run %s', $payRun->pay_run_number),
                 profileKey: FinanceAccountRoleCode::WithholdingPayable->value,
-                sourceLineType: self::APIT_PAYABLE_LINE,
             );
         }
 
@@ -148,7 +127,7 @@ final class PayrollJournalPostingService
             sourceType: 'payroll_pay_run',
             sourceId: (int) $payRun->id,
             tenantId: $tenantId,
-            organizationUnitId: $payRun->organization_unit_id,
+            organizationUnitId: $orgUnitId,
             sourceModule: 'payroll',
             sourceNumber: (string) $payRun->pay_run_number,
             sourceDate: $payoutDate,

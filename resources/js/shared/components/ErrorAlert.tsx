@@ -10,11 +10,9 @@ import { useState } from 'react';
 import type { ApiError } from '@/shared/api/apiError';
 import { useErrorToast } from '@/shared/notifications/appToast';
 
-export function ErrorAlert({
-    error, title = 'Request failed', inline = false, showToast = true,
-}: { error: ApiError | null; title?: string; inline?: boolean; showToast?: boolean }) {
+export function ErrorAlert({ error, title = 'Request failed', inline = false }: { error: ApiError | null; title?: string; inline?: boolean }) {
     const [copiedReference, setCopiedReference] = useState<string | null>(null);
-    useErrorToast(showToast ? error : null, title);
+    useErrorToast(error, title);
     if (!error) return null;
     if (!inline) return null;
 

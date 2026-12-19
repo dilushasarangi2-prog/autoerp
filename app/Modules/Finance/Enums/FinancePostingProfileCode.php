@@ -31,5 +31,4 @@ enum FinancePostingProfileCode: string
     case SalesReturn = 'sales_return';
     case PurchaseReturn = 'purchase_return';
     case PayrollPayRun = 'payroll_pay_run';
-    case PayrollTerminalBenefit = 'payroll_terminal_benefit';
 }

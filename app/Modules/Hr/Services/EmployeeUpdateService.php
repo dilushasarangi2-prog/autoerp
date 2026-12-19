@@ -23,20 +23,13 @@ use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 final class EmployeeUpdateService
 {
-    public function __construct(
-        private readonly DecimalMath $math,
-        private readonly EmployeeValidationService $validator,
-        private readonly ShiftRosterService $roster,
-        private readonly AttendancePeriodService $attendancePeriods,
-    ) {}
+    public function __construct(private readonly DecimalMath $math, private readonly EmployeeValidationService $validator) {}
 
     public function update(HrEmployee $employee, UpdateEmployeeData $data): HrEmployee
     {
         return DB::transaction(function () use ($employee, $data): HrEmployee {
-            if ($data->code !== null || in_array('reporting_manager_id', $data->provided, true)) {
-                TenantModel::query()->whereKey($employee->tenant_id)->lockForUpdate()->firstOrFail(['id']);
-            } elseif (array_intersect($data->provided, ['joined_date', 'resigned_date', 'organization_unit_id', 'department_id']) !== []) {
-                $this->attendancePeriods->lockForAttendanceWrite($employee->tenant_id);
+            if (in_array('reporting_manager_id', $data->provided, true)) {
+                TenantModel::query()->whereKey($employee->tenant_id)->lockForUpdate()->firstOrFail();
             }
             $employee = HrEmployee::query()
                 ->whereKey($employee->getKey())
@@ -81,9 +74,9 @@ final class EmployeeUpdateService
             }
             $employee->fill($attributes);
             $employee->setAttribute('row_version', ((int) $employee->row_version) + 1);
-            $this->roster->changeEmploymentRoster($employee, static fn () => $employee->save());
+            $employee->save();
 
             return $employee->refresh()->load(['department', 'designation', 'employmentType', 'reportingManager']);
-        }, attempts: 3);
+        });
     }
 }

@@ -8,7 +8,6 @@
 
 import type { ReactNode } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureBusinessTimeZone } from '@/shared/utils/businessDate';
 import AttendanceManagementPage from './AttendanceManagementPage';
@@ -41,8 +40,6 @@ const hrApiMocks = vi.hoisted(() => ({
     requestAttendanceRegularization: vi.fn(),
     requestShiftSwap: vi.fn(),
     scanAttendanceAnomalies: vi.fn(),
-    searchShiftSwapPeers: vi.fn(),
-    searchShiftSwapRequesters: vi.fn(),
 }));
 
 const payrollApiMocks = vi.hoisted(() => ({
@@ -51,7 +48,7 @@ const payrollApiMocks = vi.hoisted(() => ({
     createLoan: vi.fn(),
     disburseLoan: vi.fn(),
     getLoan: vi.fn(),
-    getLoanPage: vi.fn(),
+    listLoans: vi.fn(),
 }));
 
 vi.mock('@/modules/auth/AuthProvider', () => ({
@@ -106,11 +103,10 @@ describe('HR & Payroll business date defaults near UTC midnight', () => {
         hrApiMocks.listLeaveBalances.mockResolvedValue({ data: [] });
         hrApiMocks.getRoster.mockResolvedValue({ data: [] });
         hrApiMocks.listCompOffClaims.mockResolvedValue({ data: [] });
-        payrollApiMocks.getLoanPage.mockResolvedValue({ data: [
+        payrollApiMocks.listLoans.mockResolvedValue([
             {
                 id: 42,
-                row_version: 3,
-                loan_reference: 'LN-042',
+                loan_number: 'LN-042',
                 employee: { id: 7, employee_number: 'EMP-007', display_name: 'Kasun' },
                 loan_type: 'loan',
                 principal_amount: '50000.00',
@@ -122,7 +118,7 @@ describe('HR & Payroll business date defaults near UTC midnight', () => {
                 disbursed_date: null,
                 notes: null,
             },
-        ], meta: { current_page: 1, last_page: 1 } });
+        ]);
     });
 
     afterEach(() => {
@@ -132,7 +128,7 @@ describe('HR & Payroll business date defaults near UTC midnight', () => {
     });
 
     it('uses Asia/Colombo civil dates for AttendanceManagementPage filters and regularization form', async () => {
-        render(<AttendanceManagementPage />, { wrapper: MemoryRouter });
+        render(<AttendanceManagementPage />);
 
         await waitFor(() => {
             expect(hrApiMocks.listAttendanceRecords).toHaveBeenCalledWith(
@@ -140,7 +136,6 @@ describe('HR & Payroll business date defaults near UTC midnight', () => {
                     start_date: '2026-11-23',
                     end_date: '2026-11-30',
                 }),
-                expect.any(AbortSignal),
             );
         });
 
@@ -155,7 +150,7 @@ describe('HR & Payroll business date defaults near UTC midnight', () => {
     });
 
     it('uses Asia/Colombo civil dates for LeaveManagementPage apply leave and comp-off modals', async () => {
-        render(<LeaveManagementPage />, { wrapper: MemoryRouter });
+        render(<LeaveManagementPage />);
 
         await waitFor(() => {
             expect(hrApiMocks.listLeaveRequests).toHaveBeenCalled();
@@ -188,9 +183,8 @@ describe('HR & Payroll business date defaults near UTC midnight', () => {
         expect(compOffDateInputs).toContain('2026-11-30');
     });
 
-    it.each(['2026-11-29T20:00:00Z', '2026-12-05T20:00:00Z'])('uses the current Asia/Colombo roster week at %s', async (instant) => {
-        vi.setSystemTime(new Date(instant));
-        render(<RosterSchedulerPage />, { wrapper: MemoryRouter });
+    it('uses Asia/Colombo civil Monday-Sunday week for RosterSchedulerPage', async () => {
+        render(<RosterSchedulerPage />);
 
         await waitFor(() => {
             expect(hrApiMocks.getRoster).toHaveBeenCalledWith({
@@ -215,11 +209,5 @@ describe('HR & Payroll business date defaults near UTC midnight', () => {
         const dateInputs = Array.from(document.querySelectorAll('input[type="date"]'))
             .map((el) => (el as HTMLInputElement).value);
         expect(dateInputs).toContain('2026-11-30');
-        expect(screen.getByRole('dialog', { name: 'Disburse LN-042' })).toBeVisible();
-        fireEvent.click(screen.getByRole('button', { name: 'Confirm disbursement' }));
-        await waitFor(() => expect(payrollApiMocks.disburseLoan).toHaveBeenCalledWith(42, expect.objectContaining({
-            disbursed_date: '2026-11-30',
-            expected_version: 3,
-        })));
     });
 });

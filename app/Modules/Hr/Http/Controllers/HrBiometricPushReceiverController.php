@@ -17,7 +17,6 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response as LaravelResponse;
-use Illuminate\Support\Facades\DB;
 use Modules\Core\Contracts\TenantEntitlementReaderInterface;
 use Modules\Core\Contracts\TenantExecutionContextInterface;
 use Modules\Core\Http\Requests\TenantScopedRequest;
@@ -64,7 +63,11 @@ final class HrBiometricPushReceiverController
             /** @var ZkTecoPushAdapter $adapter */
             $adapter = $this->adapterManager->resolve($device);
 
-            $this->recordAdmsHeartbeat($device);
+            // Update heartbeat
+            $device->update([
+                'last_ping_at' => CarbonImmutable::now(),
+                'status' => BiometricDeviceStatus::Active,
+            ]);
 
             if ($request->isMethod('GET')) {
                 return $adapter->generateHandshakeResponse($device);
@@ -74,10 +77,7 @@ final class HrBiometricPushReceiverController
             $syncResult = $adapter->parseIncomingPush($device, $request);
 
             if ($syncResult->isSuccess && count($syncResult->punches) > 0) {
-                $stats = $this->ingestionService->ingest($device, $syncResult->punches);
-                if (($stats['invalid_times'] ?? 0) > 0) {
-                    return new LaravelResponse("ERROR: One or more punch times could not be resolved.\n", 422, ['Content-Type' => 'text/plain']);
-                }
+                $this->ingestionService->ingest($device, $syncResult->punches);
             }
 
             return $adapter->generatePushResponse($device, $request, $syncResult);
@@ -103,30 +103,10 @@ final class HrBiometricPushReceiverController
         $device = $resolution;
         $this->assertTenantAccess($device);
 
-        return $this->tenantContext->runForTenant((int) $device->tenant_id, fn (): Response => DB::transaction(function () use ($device): Response {
-            $current = HrBiometricDevice::query()->whereKey($device->getKey())
-                ->where('is_enabled', true)->where('row_version', $device->row_version)
-                ->lockForUpdate()->first();
-            if ($current === null) {
-                return new LaravelResponse("OK\n", 200, ['Content-Type' => 'text/plain']);
-            }
+        /** @var ZkTecoPushAdapter $adapter */
+        $adapter = $this->adapterManager->resolve($device);
 
-            $this->recordAdmsHeartbeat($current);
-            /** @var ZkTecoPushAdapter $adapter */
-            $adapter = $this->adapterManager->resolve($current);
-
-            return $adapter->generateCommandResponse($current);
-        }, attempts: 3));
-    }
-
-    private function recordAdmsHeartbeat(HrBiometricDevice $device): void
-    {
-        HrBiometricDevice::query()->whereKey($device->getKey())
-            ->where('is_enabled', true)->where('row_version', $device->row_version)
-            ->update([
-                'last_ping_at' => CarbonImmutable::now(),
-                'status' => BiometricDeviceStatus::Active,
-            ]);
+        return $adapter->generateCommandResponse($device);
     }
 
     private function resolveZkTecoDevice(Request $request, string $sn, ?int $tenant): HrBiometricDevice|Response
@@ -299,10 +279,7 @@ final class HrBiometricPushReceiverController
                 return response()->json(['error' => $syncResult->errorMessage], 422);
             }
             if ($syncResult->punches !== []) {
-                $stats = $this->ingestionService->ingest($device, $syncResult->punches);
-                if (($stats['invalid_times'] ?? 0) > 0) {
-                    return response()->json(['error' => 'One or more punch times could not be resolved.', 'stats' => $stats], 422);
-                }
+                $this->ingestionService->ingest($device, $syncResult->punches);
             }
 
             return response()->json([
@@ -362,13 +339,6 @@ final class HrBiometricPushReceiverController
 
             if (count($syncResult->punches) > 0) {
                 $stats = $this->ingestionService->ingest($device, $syncResult->punches);
-                if (($stats['invalid_times'] ?? 0) > 0) {
-                    return response()->json([
-                        'success' => false,
-                        'error' => 'One or more punch times could not be resolved.',
-                        'stats' => $stats,
-                    ], 422);
-                }
 
                 return response()->json([
                     'success' => true,
@@ -388,8 +358,6 @@ final class HrBiometricPushReceiverController
      */
     public function uploadLog(TenantScopedRequest $request, int $id): JsonResponse
     {
-        $request->validate(['file' => ['sometimes', 'required', 'file', 'max:5120']]);
-
         $device = HrBiometricDevice::query()
             ->forTenant($request->tenantId(), $request->organizationUnitId())
             ->where('is_enabled', true)
@@ -400,27 +368,15 @@ final class HrBiometricPushReceiverController
         $syncResult = $adapter->parseIncomingPush($device, $request);
 
         if (! $syncResult->isSuccess) {
-            return response()->json(['message' => $syncResult->errorMessage], 422);
-        }
-        if ($syncResult->punches === []) {
-            return response()->json(['message' => 'The file contains no valid punch records. Check the device export format and timestamps.'], 422);
+            return response()->json(['error' => $syncResult->errorMessage], 422);
         }
 
-        $stats = $this->ingestionService->ingest($device, $syncResult->punches, $request->organizationUnitId());
-        $stats['rejected'] = $syncResult->rejectedCount;
-        $message = "Imported {$stats['processed']} punches ({$stats['duplicates']} duplicates, {$stats['unmapped']} unmapped, {$stats['failed']} not applied).";
-        if ($stats['rejected'] > 0) {
-            $message .= " Skipped {$stats['rejected']} invalid log rows.";
-        }
-        $invalidTimes = $stats['invalid_times'] ?? 0;
-        if ($invalidTimes > 0) {
-            $message .= " Could not resolve {$invalidTimes} punch times. Check the source timezone and include UTC offsets for repeated clock times.";
-        }
+        $stats = $this->ingestionService->ingest($device, $syncResult->punches);
 
         return response()->json([
-            'message' => $message,
+            'message' => "Successfully imported {$stats['processed']} punches from file ({$stats['duplicates']} duplicates ignored, {$stats['unmapped']} unmapped).",
             'stats' => $stats,
-        ], $invalidTimes === $stats['total'] ? 422 : 200);
+        ]);
     }
 
     private function assertTenantAccess(HrBiometricDevice $device): void

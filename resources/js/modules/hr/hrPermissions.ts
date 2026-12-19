@@ -11,7 +11,6 @@ export const hrPermissions = {
     employeesCreate: 'hr.employees.create',
     employeesUpdate: 'hr.employees.update',
     employeesDelete: 'hr.employees.delete',
-    employeeTaxIdentityManage: 'hr.employees.tax-identity.manage',
     masterDataView: 'hr.master-data.view',
     masterDataManage: 'hr.master-data.manage',
     shiftsView: 'hr.shifts.view',

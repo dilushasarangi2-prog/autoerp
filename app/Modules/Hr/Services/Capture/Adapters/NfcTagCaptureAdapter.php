@@ -79,10 +79,9 @@ final class NfcTagCaptureAdapter implements AttendanceCaptureAdapterInterface
             ? CarbonImmutable::parse((string) $payload['punch_time'])
             : CarbonImmutable::now();
 
-        $suppliedHash = isset($payload['idempotency_hash']) && is_string($payload['idempotency_hash']) && $payload['idempotency_hash'] !== ''
+        $idempotencyHash = isset($payload['idempotency_hash']) && is_string($payload['idempotency_hash']) && $payload['idempotency_hash'] !== ''
             ? $payload['idempotency_hash']
-            : null;
-        $idempotencyHash = $suppliedHash ?? hash('sha256', "nfc:{$tenantId}:{$credential->employee_id}:{$punchType->value}:{$now->format('Y-m-d H:i')}");
+            : hash('sha256', "nfc:{$tenantId}:{$credential->employee_id}:{$punchType->value}:{$now->format('Y-m-d H:i')}");
 
         return $this->calculationEngine->recordPunch($tenantId, new PunchData(
             employeeId: (int) $credential->employee_id,
@@ -96,7 +95,6 @@ final class NfcTagCaptureAdapter implements AttendanceCaptureAdapterInterface
             credentialId: (int) $credential->id,
             organizationUnitId: isset($payload['organization_unit_id']) ? (int) $payload['organization_unit_id'] : null,
             idempotencyHash: $idempotencyHash,
-            generatedIdempotencyTimeFormat: $suppliedHash === null ? 'Y-m-d H:i' : null,
         ));
     }
 }

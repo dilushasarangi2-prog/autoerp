@@ -41,7 +41,7 @@ final class HrLeaveCarryover extends TenantOwnedModel
             'row_version' => 'integer',
             'days' => 'decimal:2',
             'expired_days' => 'decimal:2',
-            'expires_on' => 'date:Y-m-d',
+            'expires_on' => 'date',
         ]);
     }
 }

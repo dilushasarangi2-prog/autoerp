@@ -14,7 +14,6 @@ namespace Modules\Hr\Services;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Modules\Core\Contracts\TimezoneResolverInterface;
 use Modules\Hr\DTOs\EmployeeAvailabilityData;
@@ -38,14 +37,13 @@ final class EmployeeAvailabilityService
                 throw new InvalidArgumentException('Availability cannot be changed for a terminated employee.');
             }
 
-            $timezone = $this->timezones->resolve((int) $current->tenant_id, $current->organization_unit_id);
-            $starts = $data->startsAt === null ? null : CarbonImmutable::parse($data->startsAt, $timezone);
-            $ends = $data->endsAt === null ? null : CarbonImmutable::parse($data->endsAt, $timezone);
+            $today = $this->timezones->today((int) $current->tenant_id, $current->organization_unit_id);
+            $starts = $data->startsAt === null ? null : CarbonImmutable::parse($data->startsAt, $today->getTimezone());
+            $ends = $data->endsAt === null ? null : CarbonImmutable::parse($data->endsAt, $today->getTimezone());
             if ($starts !== null && $ends !== null && $starts->greaterThan($ends)) {
-                throw ValidationException::withMessages(['ends_at' => 'End time must be on or after the start time.']);
+                throw new InvalidArgumentException('Availability end time must be on or after the start time.');
             }
             $date = $data->availabilityDate === null ? null : CarbonImmutable::parse($data->availabilityDate)->toDateString();
-            $ongoing = $date === null && $starts === null && $ends === null;
 
             $row = $current->availabilities()->create([
                 'tenant_id' => $current->tenant_id,
@@ -59,12 +57,9 @@ final class EmployeeAvailabilityService
                 'ends_at' => $ends?->setTimezone(date_default_timezone_get()),
             ]);
 
-            if ($ongoing) {
-                $current->availability_status = $data->availabilityStatus;
-            }
-            if ($expectedVersion !== null || $current->isDirty('availability_status')) {
-                $current->row_version++;
-                $current->save();
+            if ($starts === null && $ends === null && ($date === null || $date === $today->toDateString())
+                && $current->availability_status !== $data->availabilityStatus) {
+                $current->update(['availability_status' => $data->availabilityStatus, 'row_version' => $current->row_version + 1]);
             }
 
             return $row;

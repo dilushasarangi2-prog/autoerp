@@ -12,12 +12,10 @@ declare(strict_types=1);
 
 namespace Modules\Hr\Services;
 
-use Carbon\CarbonImmutable;
 use Illuminate\Container\Attributes\Tag;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
-use Modules\Core\Contracts\TimezoneResolverInterface;
 use Modules\Hr\Contracts\EmployeeArchiveBlockerInterface;
 use Modules\Hr\Models\HrEmployee;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
@@ -27,7 +25,6 @@ final class EmployeeQueryService
     /** @param iterable<EmployeeArchiveBlockerInterface> $archiveBlockers */
     public function __construct(
         #[Tag(EmployeeArchiveBlockerInterface::TAG)] private readonly iterable $archiveBlockers,
-        private readonly TimezoneResolverInterface $timezones,
     ) {}
 
     public function paginate(array $criteria, int $tenantId, ?int $organizationUnitId, int $perPage): LengthAwarePaginator
@@ -35,7 +32,6 @@ final class EmployeeQueryService
         return $this->criteria($this->base($tenantId, $organizationUnitId), $criteria)
             ->with(['department', 'designation', 'employmentType'])
             ->orderBy('display_name')
-            ->orderBy('id')
             ->paginate($perPage);
     }
 
@@ -82,11 +78,9 @@ final class EmployeeQueryService
             throw new ConflictHttpException('Employee cannot be deleted while other employees report to them.');
         }
 
-        if ($employee->attendanceRecords()->exists() || $employee->attendancePunches()->exists() || $employee->finalizedRosterDays()->exists()
-            || $employee->leaveBalances()->exists() || $employee->leaveRequests()->exists() || $employee->compOffClaims()->exists()
-            || $employee->shiftAssignments()->exists() || $employee->shiftRotationAssignments()->exists()
-            || $employee->requestedShiftSwaps()->exists() || $employee->receivedShiftSwaps()->exists()
-            || $employee->absentShiftReallocations()->exists() || $employee->coverShiftReallocations()->exists()) {
+        if ($employee->attendanceRecords()->exists() || $employee->attendancePunches()->exists()
+            || $employee->leaveRequests()->exists() || $employee->compOffClaims()->exists()
+            || $employee->shiftAssignments()->exists()) {
             throw new ConflictHttpException('Employee cannot be deleted while referenced by HR operations. Deactivate the employee to retain their history.');
         }
 
@@ -108,40 +102,17 @@ final class EmployeeQueryService
             $query->active();
         }
         if (in_array($kind, ['available', 'service-available'], true)) {
-            $timezone = $this->timezones->resolve($tenantId, $organizationUnitId);
-            $instant = isset($criteria['at'])
-                ? CarbonImmutable::parse($criteria['at'], $timezone)->setTimezone($timezone)
-                : CarbonImmutable::now($timezone);
-            $query->availableForServiceAt($instant);
+            $query->available();
+        }
+        if ($kind === 'service-available') {
+            $query->when(isset($criteria['at']), fn (Builder $q) => $q->whereDoesntHave('availabilities', function (Builder $availability) use ($criteria): void {
+                $availability->whereIn('availability_status', ['assigned', 'on_leave', 'unavailable', 'suspended', 'inactive'])
+                    ->where(fn (Builder $range) => $range->whereNull('starts_at')->orWhere('starts_at', '<=', $criteria['at']))
+                    ->where(fn (Builder $range) => $range->whereNull('ends_at')->orWhere('ends_at', '>=', $criteria['at']));
+            }));
         }
 
-        return $query->with(['department', 'designation'])->orderBy('display_name')->orderBy('id')->paginate(min($perPage, 50));
-    }
-
-    public function lookupActiveIdentity(int $tenantId, ?int $organizationUnitId, string $search, int $perPage, bool $includeShared = true, ?int $userId = null): LengthAwarePaginator
-    {
-        $query = $this->base($tenantId, $organizationUnitId)->active()
-            ->when($userId !== null, fn (Builder $query) => $query->where('user_id', $userId))
-            ->when(! $includeShared && $organizationUnitId !== null, fn (Builder $query) => $query->where('organization_unit_id', $organizationUnitId));
-
-        return $this->paginateIdentity($query, $search, $perPage);
-    }
-
-    public function lookupIdentityByIds(int $tenantId, ?int $organizationUnitId, Builder $visibleEmployeeIds, string $search, int $perPage): LengthAwarePaginator
-    {
-        return $this->paginateIdentity($this->base($tenantId, $organizationUnitId)->whereIn('id', $visibleEmployeeIds), $search, $perPage);
-    }
-
-    public function lookupWorkspaceIdentity(int $tenantId, int $organizationUnitId, string $search, int $perPage): LengthAwarePaginator
-    {
-        return $this->paginateIdentity($this->base($tenantId, $organizationUnitId)->where('organization_unit_id', $organizationUnitId), $search, $perPage);
-    }
-
-    private function paginateIdentity(Builder $query, string $search, int $perPage): LengthAwarePaginator
-    {
-        return $query->matchingIdentity($search)
-            ->orderBy('display_name')->orderBy('id')
-            ->paginate(min($perPage, 50), explode(',', HrEmployee::DISPLAY_COLUMNS));
+        return $query->with(['department', 'designation'])->orderBy('display_name')->paginate(min($perPage, 50));
     }
 
     private function base(int $tenantId, ?int $organizationUnitId): Builder

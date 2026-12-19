@@ -13,33 +13,20 @@ declare(strict_types=1);
 namespace Modules\Payroll\Services;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Validation\ValidationException;
-use Modules\Core\Services\DecimalMath;
-use Modules\Hr\Enums\EmployeeStatus;
 use Modules\Hr\Models\HrEmployee;
 use Modules\Payroll\Models\PayrollPayPeriod;
 
-/**
- * @phpstan-type EmploymentProration array{
- *     is_eligible: bool,
- *     eligible_days: string,
- *     standard_days: string,
- *     proration_factor: string,
- *     proration_reason: ?string,
- *     effective_start?: string,
- *     effective_end?: string
- * }
- */
 final class PayrollProrationService
 {
-    public function __construct(private readonly DecimalMath $math) {}
-
-    public function prorateAmount(string $amount, string $eligibleDays, string $standardDays): string
-    {
-        return $this->math->div($this->math->mul($amount, $eligibleDays, DecimalMath::MAX_SCALE), $standardDays, 4);
-    }
-
-    /** @return EmploymentProration */
+    /**
+     * @return array{
+     *     is_eligible: bool,
+     *     eligible_days: string,
+     *     standard_days: string,
+     *     proration_factor: string,
+     *     proration_reason: ?string
+     * }
+     */
     public function calculateProration(HrEmployee $employee, PayrollPayPeriod $period): array
     {
         $periodStart = CarbonImmutable::parse($period->period_start);
@@ -56,12 +43,6 @@ final class PayrollProrationService
                 'proration_factor' => '0.0000',
                 'proration_reason' => 'Joined after pay period end',
             ];
-        }
-
-        if ($employee->status === EmployeeStatus::Terminated && $resignedDate === null) {
-            throw ValidationException::withMessages([
-                'employment_dates' => "Record the last employment day for employee {$employee->employee_number} in HR before continuing payroll.",
-            ]);
         }
 
         if ($resignedDate !== null && $resignedDate->isBefore($periodStart)) {
@@ -90,8 +71,6 @@ final class PayrollProrationService
                 'standard_days' => sprintf('%.2f', $standardDays),
                 'proration_factor' => '1.0000',
                 'proration_reason' => null,
-                'effective_start' => $effectiveStart->toDateString(),
-                'effective_end' => $effectiveEnd->toDateString(),
             ];
         }
 
@@ -106,7 +85,7 @@ final class PayrollProrationService
         }
 
         $cappedActiveDays = min($activeDays, $standardDays);
-        $factor = $this->math->div((string) $cappedActiveDays, (string) $standardDays, 4);
+        $factor = bcdiv((string) $cappedActiveDays, (string) $standardDays, 4);
 
         $reason = $isMidJoiner && $isMidLeaver
             ? 'Mid-period joiner & leaver'
@@ -118,8 +97,6 @@ final class PayrollProrationService
             'standard_days' => sprintf('%.2f', $standardDays),
             'proration_factor' => $factor,
             'proration_reason' => $reason,
-            'effective_start' => $effectiveStart->toDateString(),
-            'effective_end' => $effectiveEnd->toDateString(),
         ];
     }
 }

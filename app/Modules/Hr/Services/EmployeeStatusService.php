@@ -13,7 +13,6 @@ declare(strict_types=1);
 namespace Modules\Hr\Services;
 
 use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Modules\Hr\DTOs\EmployeeStatusChangeData;
 use Modules\Hr\Enums\EmployeeAvailabilityStatus;
@@ -24,12 +23,6 @@ use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 final class EmployeeStatusService
 {
-    public function __construct(
-        private readonly EmployeeValidationService $validation,
-        private readonly ShiftRosterService $roster,
-        private readonly AttendancePeriodService $attendancePeriods,
-    ) {}
-
     public function recordInitial(HrEmployee $employee, ?int $changedBy = null): void
     {
         $this->history($employee, null, $employee->status, null, $changedBy);
@@ -38,7 +31,6 @@ final class EmployeeStatusService
     public function change(HrEmployee $employee, EmployeeStatusChangeData $data): HrEmployee
     {
         return DB::transaction(function () use ($employee, $data): HrEmployee {
-            $this->attendancePeriods->lockForAttendanceWrite($employee->tenant_id);
             $employee = HrEmployee::query()
                 ->whereKey($employee->getKey())
                 ->where('tenant_id', (int) $employee->tenant_id)
@@ -56,26 +48,11 @@ final class EmployeeStatusService
 
             $from = $employee->status;
             $this->assertTransition($from, $data->newStatus);
-            $reason = $data->reason;
-            if ($data->newStatus === EmployeeStatus::Terminated) {
-                $existingDate = $employee->resigned_date?->toDateString();
-                if ($from === EmployeeStatus::Terminated && $existingDate !== null) {
-                    if ($data->resignedDate !== null && $data->resignedDate !== $existingDate) {
-                        throw ValidationException::withMessages(['resigned_date' => 'The last employment day has already been recorded.']);
-                    }
-
-                    return $employee;
-                }
-                $date = $data->resignedDate ?? $existingDate;
-                $this->validation->assertTerminationDate((int) $employee->tenant_id, $employee->organization_unit_id, $employee->joined_date?->toDateString(), $date);
-                $employee->resigned_date = $date;
-                if ($from === EmployeeStatus::Terminated) {
-                    $reason = trim("Recorded last employment day {$date}. {$reason}");
-                }
-            } elseif ($from === $data->newStatus) {
+            if ($from === $data->newStatus) {
                 return $employee;
             }
 
+            $this->history($employee, $from, $data->newStatus, $data->reason, $data->changedBy);
             $employee->status = $data->newStatus;
             $employee->availability_status = match ($data->newStatus) {
                 EmployeeStatus::Active => in_array($employee->availability_status, [EmployeeAvailabilityStatus::OnLeave, EmployeeAvailabilityStatus::Suspended, EmployeeAvailabilityStatus::Inactive], true)
@@ -90,13 +67,10 @@ final class EmployeeStatusService
                 $employee->approved_at = now();
             }
             $employee->setAttribute('row_version', ((int) $employee->row_version) + 1);
-            $this->roster->changeEmploymentRoster($employee, function () use ($employee, $from, $data, $reason): void {
-                $this->history($employee, $from, $data->newStatus, $reason, $data->changedBy);
-                $employee->save();
-            });
+            $employee->save();
 
             return $employee->refresh();
-        }, attempts: 3);
+        });
     }
 
     public function changeTo(HrEmployee $employee, EmployeeStatus $status, int $rowVersion, ?int $changedBy = null, ?string $reason = null): HrEmployee
@@ -109,7 +83,15 @@ final class EmployeeStatusService
         if ($from === $to) {
             return;
         }
-        if (! in_array($to, $from->allowedTransitions(), true)) {
+        $allowed = [
+            EmployeeStatus::PendingApproval->value => [EmployeeStatus::Active, EmployeeStatus::Inactive],
+            EmployeeStatus::Active->value => [EmployeeStatus::Inactive, EmployeeStatus::OnLeave, EmployeeStatus::Suspended, EmployeeStatus::Terminated],
+            EmployeeStatus::Inactive->value => [EmployeeStatus::Active, EmployeeStatus::Terminated],
+            EmployeeStatus::OnLeave->value => [EmployeeStatus::Active, EmployeeStatus::Inactive, EmployeeStatus::Terminated],
+            EmployeeStatus::Suspended->value => [EmployeeStatus::Active, EmployeeStatus::Inactive, EmployeeStatus::Terminated],
+            EmployeeStatus::Terminated->value => [],
+        ];
+        if (! in_array($to, $allowed[$from->value] ?? [], true)) {
             throw new InvalidArgumentException('Invalid employee status transition.');
         }
     }

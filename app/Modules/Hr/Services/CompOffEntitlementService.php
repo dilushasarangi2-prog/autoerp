@@ -12,14 +12,12 @@ declare(strict_types=1);
 
 namespace Modules\Hr\Services;
 
-use Closure;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Modules\Core\Contracts\TimezoneResolverInterface;
 use Modules\Hr\Enums\CompOffStatus;
 use Modules\Hr\Enums\LeaveRequestStatus;
-use Modules\Hr\Exceptions\LeaveBalanceReconciliationException;
 use Modules\Hr\Models\HrCompOffClaim;
 use Modules\Hr\Models\HrEmployee;
 use Modules\Hr\Models\HrLeaveType;
@@ -84,8 +82,7 @@ final class CompOffEntitlementService
         return $this->reconcileClaims($employee, $type, $this->claims($employee), $this->today($employee));
     }
 
-    /** @param (Closure(int): void)|null $onUnreconciled */
-    public function expireForTenant(int $tenantId, ?Closure $onUnreconciled = null): int
+    public function expireForTenant(int $tenantId): int
     {
         $type = HrLeaveType::query()->forTenant($tenantId)->where('code', self::LEAVE_TYPE_CODE)->where('is_compensatory', true)->first();
         if ($type === null) {
@@ -93,24 +90,17 @@ final class CompOffEntitlementService
         }
 
         $expired = 0;
-        $employees = HrEmployee::query()->forTenant($tenantId)->withTrashed()
+        HrEmployee::query()->forTenant($tenantId)->withTrashed()
             ->whereHas('compOffClaims', static fn ($claims) => $claims->whereIn('status', [CompOffStatus::Approved, CompOffStatus::Used]))
-            ->select('id')->lazyById(100);
+            ->select('id')->chunkById(100, function ($employees) use ($type, &$expired): void {
+                foreach ($employees as $employee) {
+                    $expired += DB::transaction(function () use ($employee, $type): int {
+                        $current = HrEmployee::query()->withTrashed()->whereKey($employee->getKey())->lockForUpdate()->firstOrFail();
 
-        foreach ($employees as $employee) {
-            try {
-                $expired += DB::transaction(function () use ($employee, $type): int {
-                    $current = HrEmployee::query()->withTrashed()->whereKey($employee->getKey())->lockForUpdate()->firstOrFail();
-
-                    return $this->reconcile($current, $type);
-                }, attempts: 3);
-            } catch (LeaveBalanceReconciliationException $exception) {
-                if ($onUnreconciled === null) {
-                    throw $exception;
+                        return $this->reconcile($current, $type);
+                    }, attempts: 3);
                 }
-                $onUnreconciled((int) $employee->id);
-            }
-        }
+            });
 
         return $expired;
     }
@@ -148,10 +138,9 @@ final class CompOffEntitlementService
             $unallocated = bcsub((string) $claim->claimed_days, bcadd($totals['reserved'], $totals['expired'], 2), 2);
             if ($hasExpired && ! $hasUnallocatedLegacyLeave && bccomp($unallocated, '0.00', 2) > 0) {
                 $balance = $employee->leaveBalances()->where('leave_type_id', $type->getKey())
-                    ->where('calendar_year', $claim->worked_date->year)->lockForUpdate()->first();
-                if ($balance === null
-                    || bccomp(bcsub((string) $balance->current_balance, (string) $balance->pending_approval_days, 2), $unallocated, 2) < 0) {
-                    throw new LeaveBalanceReconciliationException('The compensatory off balance must be reconciled before expiring credit.');
+                    ->where('calendar_year', $claim->worked_date->year)->lockForUpdate()->firstOrFail();
+                if (bccomp(bcsub((string) $balance->current_balance, (string) $balance->pending_approval_days, 2), $unallocated, 2) < 0) {
+                    throw new InvalidArgumentException('The compensatory off balance must be reconciled before expiring credit.');
                 }
                 $expiration = $claim->allocations()->create([
                     'tenant_id' => $employee->tenant_id,

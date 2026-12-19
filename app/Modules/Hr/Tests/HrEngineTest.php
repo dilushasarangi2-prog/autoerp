@@ -12,7 +12,6 @@ declare(strict_types=1);
 
 namespace Modules\Hr\Tests;
 
-use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -21,7 +20,6 @@ use Modules\Hr\DTOs\AttendanceAdjustmentData;
 use Modules\Hr\DTOs\AttendanceRegularizationData;
 use Modules\Hr\DTOs\CompOffClaimData;
 use Modules\Hr\DTOs\CreateEmployeeData;
-use Modules\Hr\DTOs\EmployeeAvailabilityData;
 use Modules\Hr\DTOs\EmployeeRateData;
 use Modules\Hr\DTOs\EmployeeStatusChangeData;
 use Modules\Hr\DTOs\HrDepartmentData;
@@ -49,13 +47,10 @@ use Modules\Hr\Enums\ShiftAssignmentType;
 use Modules\Hr\Enums\ShiftSwapStatus;
 use Modules\Hr\Models\HrAttendanceAdjustment;
 use Modules\Hr\Models\HrAttendanceRecord;
-use Modules\Hr\Models\HrDepartment;
 use Modules\Hr\Models\HrEmployee;
 use Modules\Hr\Models\HrLeaveBalance;
-use Modules\Hr\Models\HrShiftReallocation;
 use Modules\Hr\Services\AttendanceCalculationEngine;
 use Modules\Hr\Services\AttendanceRegularizationService;
-use Modules\Hr\Services\EmployeeAvailabilityService;
 use Modules\Hr\Services\EmployeeCreationService;
 use Modules\Hr\Services\EmployeeLookupService;
 use Modules\Hr\Services\EmployeeRateService;
@@ -144,8 +139,7 @@ final class HrEngineTest extends TestCase
         [$department, $designation, $employmentType, $skill] = $this->masters($tenantId, $organizationId);
         $this->actingAsHrUser($tenantId);
 
-        $endpoint = '/api/v1/hr/employees/with-relations';
-        $payload = [
+        $response = $this->tenantPostJson($tenantId, '/api/v1/hr/employees/with-relations', [
             'tenant_id' => $tenantId,
             'organization_unit_id' => $organizationId,
             'employee' => [
@@ -165,16 +159,7 @@ final class HrEngineTest extends TestCase
             'skills' => [['skill_id' => $skill->getKey(), 'proficiency_level' => 'advanced', 'years_of_experience' => '4.500000']],
             'rates' => [['rate_type' => 'service', 'amount' => '50.000000', 'currency_id' => $currencyId, 'effective_from' => '2026-01-01']],
             'availability' => ['availability_status' => 'available', 'availability_date' => '2026-06-07'],
-        ];
-
-        $this->tenantPostJson($tenantId, $endpoint, array_replace($payload, [
-            'skills' => [$payload['skills'][0], $payload['skills'][0]],
-            'certifications' => [['certification_id' => 45], ['certification_id' => 45]],
-            'licenses' => [['license_id' => 86], ['license_id' => 86]],
-        ]))->assertUnprocessable()->assertJsonValidationErrors(['skills.1.skill_id', 'certifications.1.certification_id', 'licenses.1.license_id']);
-        $this->assertFalse($this->withTenantExecutionContext($tenantId, fn () => HrEmployee::query()->where('employee_number', 'EMP-API-1')->exists()));
-
-        $response = $this->tenantPostJson($tenantId, $endpoint, $payload);
+        ]);
 
         $response->assertCreated()
             ->assertJsonPath('data.employee_number', 'EMP-API-1')
@@ -206,7 +191,7 @@ final class HrEngineTest extends TestCase
             ->assertOk()->assertJsonFragment(['name' => 'API Department']);
 
         $employee = $this->tenantPostJson($tenantId, '/api/v1/hr/employees', ['tenant_id' => $tenantId, 'organization_unit_id' => $organizationId, 'employee_number' => 'EMP-CRUD', 'first_name' => 'Amal', 'display_name' => 'Amal', 'department_id' => $department['id'], 'status' => 'pending_approval'])
-            ->assertCreated()->assertJsonPath('data.allowed_status_transitions', ['active', 'inactive'])->json('data');
+            ->assertCreated()->json('data');
         $id = (int) $employee['id'];
         $contact = $this->tenantPostJson($tenantId, "/api/v1/hr/employees/{$id}/contacts", ['tenant_id' => $tenantId, 'organization_unit_id' => $organizationId, 'contact_name' => 'Primary', 'is_primary' => true])
             ->assertCreated()->json('data');
@@ -218,93 +203,13 @@ final class HrEngineTest extends TestCase
             'expected_version' => $contact['row_version'],
         ])->assertOk()->assertJsonPath('data.contact_name', 'Updated Primary')->assertJsonPath('data.row_version', 2);
         $employee = $this->tenantPatchJson($tenantId, "/api/v1/hr/employees/{$id}/status", ['tenant_id' => $tenantId, 'organization_unit_id' => $organizationId, 'row_version' => $employee['row_version'], 'status' => 'active', 'reason' => 'Approved'])
-            ->assertOk()->assertJsonPath('data.status', 'active')
-            ->assertJsonPath('data.allowed_status_transitions', ['inactive', 'on_leave', 'suspended', 'terminated'])
-            ->assertJsonPath('data.department.name', 'API Department')->json('data');
+            ->assertOk()->assertJsonPath('data.status', 'active')->json('data');
         $this->withTenantExecutionContext($tenantId, fn () => $this->putJson("/api/v1/hr/employees/{$id}", ['tenant_id' => $tenantId, 'organization_unit_id' => $organizationId, 'row_version' => $employee['row_version'], 'mobile' => '0771234567']))
             ->assertOk()->assertJsonPath('data.mobile', '0771234567')->assertJsonPath('data.row_version', $employee['row_version'] + 1);
         $this->tenantGetJson($tenantId, "/api/v1/hr/employees/{$id}/status-history?tenant_id={$tenantId}&organization_unit_id={$organizationId}")
             ->assertOk()->assertJsonCount(2, 'data');
         $this->tenantPostJson($tenantId, '/api/v1/hr/employees', ['tenant_id' => $tenantId, 'first_name' => '', 'status' => 'invalid', 'default_hourly_rate' => '-1'])
             ->assertUnprocessable()->assertJsonValidationErrors(['first_name', 'status', 'default_hourly_rate']);
-    }
-
-    public function test_department_reads_include_the_existing_parent(): void
-    {
-        $this->withoutMiddleware();
-        [$tenantId, $organizationId] = $this->scope();
-        $this->actingAsHrUser($tenantId);
-
-        $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $organizationId];
-        $endpoint = '/api/v1/hr/departments';
-        $parent = $this->tenantPostJson($tenantId, $endpoint, $scope + [
-            'code' => 'OPS', 'name' => 'Operations',
-        ])->assertCreated()->json('data');
-        $child = $this->tenantPostJson($tenantId, $endpoint, $scope + [
-            'code' => 'TRAINING', 'name' => 'Training', 'parent_id' => $parent['id'],
-        ])->assertCreated()->json('data');
-
-        $query = "tenant_id={$tenantId}&organization_unit_id={$organizationId}";
-        $this->tenantGetJson($tenantId, "{$endpoint}?{$query}&search=Training")
-            ->assertOk()->assertJsonPath('data.0.parent.name', 'Operations');
-        $this->tenantGetJson($tenantId, "{$endpoint}/{$child['id']}?{$query}")
-            ->assertOk()->assertJsonPath('data.parent.id', $parent['id']);
-
-        // A legacy relationship may still point at another workspace in the same tenant.
-        $otherOrganization = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'code' => 'ORG-OTHER', 'name' => 'Other workspace']);
-        $otherParent = $this->tenantPostJson($tenantId, $endpoint, [
-            'tenant_id' => $tenantId, 'organization_unit_id' => $otherOrganization, 'code' => 'OUTSIDE', 'name' => 'Outside department',
-        ])->assertCreated()->json('data');
-        $this->withTenantExecutionContext($tenantId, fn () => HrDepartment::query()->findOrFail($child['id'])->update(['parent_id' => $otherParent['id']]));
-        $this->tenantGetJson($tenantId, "{$endpoint}/{$child['id']}?{$query}")
-            ->assertOk()->assertJsonPath('data.parent', null);
-    }
-
-    public function test_editing_employee_preserves_existing_inactive_department(): void
-    {
-        $this->withoutMiddleware();
-        [$tenantId, $organizationId] = $this->scope();
-        $this->actingAsHrUser($tenantId);
-
-        $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $organizationId];
-        $department = $this->tenantPostJson($tenantId, '/api/v1/hr/departments', $scope + [
-            'code' => 'DEP-EXISTING',
-            'name' => 'Existing department',
-        ])->assertCreated()->json('data');
-        $original = $this->tenantPostJson($tenantId, '/api/v1/hr/employees', $scope + [
-            'first_name' => 'Assigned',
-            'department_id' => $department['id'],
-        ])->assertCreated()->json('data');
-        $unassigned = $this->tenantPostJson($tenantId, '/api/v1/hr/employees', $scope + ['first_name' => 'Unassigned'])
-            ->assertCreated()->json('data');
-
-        $this->tenantPutJson($tenantId, "/api/v1/hr/departments/{$department['id']}", $scope + [
-            'code' => $department['code'],
-            'name' => $department['name'],
-            'is_active' => false,
-            'expected_version' => $department['row_version'],
-        ])->assertOk();
-
-        $saved = $this->tenantPutJson($tenantId, "/api/v1/hr/employees/{$original['id']}", $scope + [
-            'row_version' => $original['row_version'],
-            'department_id' => $department['id'],
-            'email' => 'assigned@example.test',
-        ])->assertOk()->assertJsonPath('data.department_id', $department['id'])
-            ->assertJsonPath('data.email', 'assigned@example.test')->json('data');
-
-        $this->tenantPatchJson($tenantId, "/api/v1/hr/employees/{$original['id']}", $scope + [
-            'row_version' => $saved['row_version'],
-            'mobile' => '0771234567',
-        ])->assertOk()->assertJsonPath('data.department_id', $department['id'])
-            ->assertJsonPath('data.mobile', '0771234567');
-
-        $this->tenantPutJson($tenantId, "/api/v1/hr/employees/{$unassigned['id']}", $scope + [
-            'row_version' => $unassigned['row_version'],
-            'department_id' => $department['id'],
-        ])->assertUnprocessable();
-        $this->tenantGetJson($tenantId, "/api/v1/hr/employees/{$unassigned['id']}?tenant_id={$tenantId}&organization_unit_id={$organizationId}")
-            ->assertOk()->assertJsonPath('data.department_id', null)
-            ->assertJsonPath('data.row_version', $unassigned['row_version']);
     }
 
     public function test_employee_mutations_reject_stale_row_versions(): void
@@ -337,58 +242,6 @@ final class HrEngineTest extends TestCase
             'row_version' => $employee['row_version'],
             'mobile' => '0770000000',
         ]))->assertConflict();
-    }
-
-    public function test_termination_records_a_valid_last_employment_day_and_can_repair_legacy_employees(): void
-    {
-        $this->withoutMiddleware();
-        [$tenantId, $organizationId] = $this->scope();
-        $this->actingAsHrUser($tenantId);
-        $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $organizationId];
-        $profile = $scope + [
-            'employee_number' => 'EMP-END-DATE',
-            'first_name' => 'Amal',
-            'joined_date' => '2026-06-08',
-        ];
-        $this->tenantPostJson($tenantId, '/api/v1/hr/employees', $profile + ['status' => 'terminated'])
-            ->assertUnprocessable()->assertJsonValidationErrors('resigned_date');
-        $this->tenantPostJson($tenantId, '/api/v1/hr/employees', array_replace($profile, [
-            'employee_number' => 'EMP-IMPORTED-END', 'status' => 'terminated', 'resigned_date' => '2026-06-15', 'availability_status' => 'available',
-        ]))->assertCreated()->assertJsonPath('data.status', 'terminated')->assertJsonPath('data.availability_status', 'inactive');
-
-        $employee = $this->tenantPostJson($tenantId, '/api/v1/hr/employees', $profile + ['status' => 'active'])
-            ->assertCreated()->json('data');
-        $url = "/api/v1/hr/employees/{$employee['id']}/status";
-        $termination = $scope + ['row_version' => $employee['row_version'], 'status' => 'terminated'];
-        foreach ([[], ['resigned_date' => '2026-06-07'], ['resigned_date' => '2099-01-01']] as $invalid) {
-            $this->tenantPatchJson($tenantId, $url, $termination + $invalid)
-                ->assertUnprocessable()->assertJsonValidationErrors('resigned_date');
-        }
-        $this->tenantPatchJson($tenantId, $url, $termination + ['resigned_date' => '2026-06-15', 'reason' => 'Employment ended'])
-            ->assertOk()->assertJsonPath('data.status', 'terminated')->assertJsonPath('data.resigned_date', '2026-06-15')
-            ->assertJsonPath('data.row_version', $employee['row_version'] + 1);
-        $this->tenantGetJson($tenantId, "/api/v1/hr/employees/{$employee['id']}/status-history?tenant_id={$tenantId}&organization_unit_id={$organizationId}")
-            ->assertOk()->assertJsonCount(2, 'data')->assertJsonPath('data.0.reason', 'Employment ended');
-
-        $legacy = $this->tenantPostJson($tenantId, '/api/v1/hr/employees', array_replace($profile, ['employee_number' => 'EMP-LEGACY-END', 'status' => 'active']))
-            ->assertCreated()->json('data');
-        $version = $this->withTenantExecutionContext($tenantId, function () use ($legacy): int {
-            $record = HrEmployee::query()->findOrFail($legacy['id']);
-            $record->update(['status' => EmployeeStatus::Terminated]);
-
-            return $record->row_version;
-        });
-        $url = "/api/v1/hr/employees/{$legacy['id']}/status";
-        $repair = $scope + ['row_version' => $version, 'status' => 'terminated'];
-        $this->tenantPatchJson($tenantId, $url, array_replace($repair, ['row_version' => $version + 1, 'resigned_date' => '2026-06-12']))
-            ->assertConflict();
-        $this->tenantPatchJson($tenantId, $url, $repair + ['resigned_date' => '2026-06-12'])
-            ->assertOk()->assertJsonPath('data.status', 'terminated')->assertJsonPath('data.resigned_date', '2026-06-12')
-            ->assertJsonPath('data.row_version', $version + 1);
-        $this->tenantPatchJson($tenantId, $url, array_replace($repair, ['row_version' => $version + 1, 'resigned_date' => '2026-06-13']))
-            ->assertUnprocessable()->assertJsonValidationErrors('resigned_date');
-        $this->tenantGetJson($tenantId, "/api/v1/hr/employees/{$legacy['id']}/status-history?tenant_id={$tenantId}&organization_unit_id={$organizationId}")
-            ->assertOk()->assertJsonCount(2, 'data')->assertJsonPath('data.0.reason', 'Recorded last employment day 2026-06-12.');
     }
 
     public function test_all_master_and_assignment_endpoints(): void
@@ -435,52 +288,6 @@ final class HrEngineTest extends TestCase
             'row_version' => $employee['row_version'],
             'availability_status' => 'assigned', 'source_type' => 'vehicle_service', 'source_id' => 99,
         ])->assertCreated()->assertJsonPath('data.source_type', 'vehicle_service');
-    }
-
-    public function test_staffing_lookups_honor_dated_and_timed_availability_without_overwriting_ongoing_status(): void
-    {
-        $this->travelTo(CarbonImmutable::parse('2026-12-19 12:00:00', 'UTC'));
-        $this->withoutMiddleware();
-        [$tenantId, $organizationId] = $this->scope();
-        [$department] = $this->masters($tenantId, $organizationId);
-        $this->actingAsHrUser($tenantId);
-        $employee = $this->employee($tenantId, $organizationId, 'EMP-AVAILABILITY', (int) $department->getKey());
-        $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $organizationId];
-        $endpoint = "/api/v1/hr/employees/{$employee->id}/availability";
-        $dailyBlock = $scope + ['row_version' => 1, 'availability_status' => 'unavailable', 'availability_date' => '2026-12-19'];
-
-        $this->tenantPatchJson($tenantId, $endpoint, $dailyBlock)->assertOk()
-            ->assertJsonPath('data.availability_status', 'available')->assertJsonPath('data.row_version', 2);
-        $this->tenantPostJson($tenantId, $endpoint, $dailyBlock)->assertConflict();
-        $this->tenantGetJson($tenantId, $endpoint.'?'.http_build_query($scope))->assertOk()->assertJsonCount(1, 'data');
-
-        foreach (['available', 'service-available'] as $kind) {
-            $lookup = "/api/v1/hr/employees/lookup/{$kind}?";
-            $this->tenantGetJson($tenantId, $lookup.http_build_query($scope + ['at' => '2026-12-19T12:00:00']))
-                ->assertOk()->assertJsonCount(0, 'data');
-            $this->tenantGetJson($tenantId, $lookup.http_build_query($scope + ['at' => '2026-12-20T12:00:00']))
-                ->assertOk()->assertJsonPath('data.0.id', $employee->id);
-        }
-
-        $this->tenantPatchJson($tenantId, $endpoint, $scope + ['row_version' => 2, 'availability_status' => 'unavailable'])
-            ->assertOk()->assertJsonPath('data.availability_status', 'unavailable')->assertJsonPath('data.row_version', 3);
-        $this->tenantPatchJson($tenantId, $endpoint, $scope + ['row_version' => 3, 'availability_status' => 'available', 'availability_date' => '2026-12-19'])
-            ->assertOk()->assertJsonPath('data.availability_status', 'unavailable')->assertJsonPath('data.row_version', 4);
-        $this->tenantPostJson($tenantId, $endpoint, $scope + ['row_version' => 4, 'availability_status' => 'on_leave', 'starts_at' => '2026-12-19T16:00:00', 'ends_at' => '2026-12-19T15:00:00'])
-            ->assertUnprocessable()->assertJsonValidationErrors('ends_at');
-        $this->tenantPostJson($tenantId, $endpoint, $scope + ['row_version' => 4, 'availability_status' => 'on_leave', 'starts_at' => '2026-12-19T15:00:00', 'ends_at' => '2026-12-19T16:00:00'])
-            ->assertCreated();
-        $this->tenantPatchJson($tenantId, $endpoint, $scope + ['row_version' => 4, 'availability_status' => 'available'])->assertConflict();
-
-        $lookup = '/api/v1/hr/employees/lookup/available?';
-        $this->tenantGetJson($tenantId, $lookup.http_build_query($scope + ['at' => '2026-12-19T14:59:59']))
-            ->assertOk()->assertJsonPath('data.0.id', $employee->id);
-        $this->tenantGetJson($tenantId, $lookup.http_build_query($scope + ['at' => '2026-12-19T16:00:00']))
-            ->assertOk()->assertJsonCount(0, 'data');
-        $this->tenantGetJson($tenantId, $lookup.http_build_query($scope + ['at' => '2026-12-19T16:00:01']))
-            ->assertOk()->assertJsonPath('data.0.id', $employee->id);
-        $this->tenantGetJson($tenantId, $lookup.http_build_query($scope + ['at' => '2026-12-20T12:00:00']))
-            ->assertOk()->assertJsonCount(0, 'data');
     }
 
     public function test_tenant_and_organization_isolation_on_reads(): void
@@ -605,45 +412,6 @@ final class HrEngineTest extends TestCase
             $resolvedCover = $rosterService->resolveShift($tenantId, (int) $empC->getKey(), '2026-11-06');
             $this->assertSame('reallocation', $resolvedCover->resolutionSource);
             $this->assertSame('DAY-1', $resolvedCover->shift?->code);
-        });
-    }
-
-    public function test_overnight_cover_uses_availability_on_both_dates_and_through_the_end_time(): void
-    {
-        [$tenantId, $organizationId] = $this->scope();
-        [$department] = $this->masters($tenantId, $organizationId);
-        $this->withTenantExecutionContext($tenantId, function () use ($tenantId, $organizationId, $department): void {
-            $roster = app(ShiftRosterService::class);
-            $availability = app(EmployeeAvailabilityService::class);
-            $shift = $roster->createShift($tenantId, new ShiftData(
-                code: 'AVAILABLE-COVER', name: 'Overnight cover', startTime: '22:00:00', endTime: '06:00:00',
-                organizationUnitId: $organizationId,
-            ));
-            $absent = $this->employee($tenantId, $organizationId, 'EMP-COVER-ABSENT', (int) $department->getKey());
-            $cover = $this->employee($tenantId, $organizationId, 'EMP-COVER-CANDIDATE', (int) $department->getKey());
-            $request = new ShiftReallocationData(absentEmployeeId: $absent->id, coverEmployeeId: $cover->id,
-                shiftId: $shift->id, reallocationDate: '2026-12-19', organizationUnitId: $organizationId);
-
-            $assertUnavailable = function () use ($roster, $tenantId, $request, $cover): void {
-                try {
-                    $roster->reallocateCover($tenantId, $request);
-                    $this->fail('An unavailable employee was assigned as cover.');
-                } catch (InvalidArgumentException $exception) {
-                    $this->assertSame('Cover employee is unavailable during the selected shift.', $exception->getMessage());
-                }
-                $this->assertFalse(HrShiftReallocation::query()->where('cover_employee_id', $cover->id)->exists());
-            };
-
-            $availability->create($cover, new EmployeeAvailabilityData(EmployeeAvailabilityStatus::Unavailable, '2026-12-20'), 1);
-            $assertUnavailable();
-            $availability->create($cover, new EmployeeAvailabilityData(EmployeeAvailabilityStatus::Available, '2026-12-20'), 2);
-            $availability->create($cover, new EmployeeAvailabilityData(EmployeeAvailabilityStatus::Assigned,
-                startsAt: '2026-12-20T06:00:01', endsAt: '2026-12-20T07:00:00'), 3);
-            DB::transaction(fn () => $roster->assertReallocationAllowed($tenantId, $request));
-
-            $availability->create($cover, new EmployeeAvailabilityData(EmployeeAvailabilityStatus::Assigned,
-                startsAt: '2026-12-20T06:00:00', endsAt: '2026-12-20T07:00:00'), 4);
-            $assertUnavailable();
         });
     }
 
@@ -845,7 +613,7 @@ final class HrEngineTest extends TestCase
                     newWorkedMinutes: 500,
                     newOvertimeMinutes: 20,
                     adjustmentReason: 'Late override attempt',
-                ), $record->row_version);
+                ));
                 $this->fail('Expected directAdjust on finalized record to throw InvalidArgumentException');
             } catch (InvalidArgumentException $e) {
                 $this->assertStringContainsString('Cannot adjust a finalized attendance record', $e->getMessage());
@@ -955,8 +723,7 @@ final class HrEngineTest extends TestCase
             $this->assertSame(CompOffStatus::Pending, $claim->status);
 
             // Approver approves comp-off
-            $claim = $leaveService->actionCompOffClaim($claim, $approverId, true, $claim->row_version);
-            $this->assertNotNull($claim);
+            $claim = $leaveService->actionCompOffClaim($claim, $approverId, true);
             $this->assertSame(CompOffStatus::Approved, $claim->status);
 
             // Verify Comp-off leave balance was credited

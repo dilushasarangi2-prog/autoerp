@@ -13,7 +13,6 @@ declare(strict_types=1);
 namespace Modules\Auth\Models;
 
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Modules\Auth\Casts\UtcTimestamp;
 use Modules\Core\Models\CoreModel;
 
 final class AuthPlatformAccessTokenModel extends CoreModel
@@ -37,8 +36,8 @@ final class AuthPlatformAccessTokenModel extends CoreModel
     {
         return array_merge(parent::casts(), [
             'platform_operator_id' => 'integer', 'scopes' => 'array',
-            'issued_at' => UtcTimestamp::class, 'expires_at' => UtcTimestamp::class,
-            'revoked_at' => UtcTimestamp::class,
+            'issued_at' => 'immutable_datetime', 'expires_at' => 'immutable_datetime',
+            'revoked_at' => 'immutable_datetime',
         ]);
     }
 }

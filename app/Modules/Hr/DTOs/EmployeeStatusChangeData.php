@@ -21,6 +21,5 @@ final readonly class EmployeeStatusChangeData
         public int $rowVersion,
         public ?string $reason = null,
         public ?int $changedBy = null,
-        public ?string $resignedDate = null,
     ) {}
 }

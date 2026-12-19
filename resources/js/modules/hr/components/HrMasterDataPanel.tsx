@@ -64,14 +64,11 @@ export function HrMasterDataPanel({ kind }: { kind: HrMasterKind }) {
     const [actionError, setActionError] = useState<ApiError | null>(null);
     const debouncedSearch = useDebounce(search);
     const { confirm, confirmDialog } = useConfirmDialog();
-    const result = useApi(async (signal) => {
-        const response = await listHrMaster(kind, { search: debouncedSearch || undefined, page, per_page: PAGE_SIZE }, signal);
-        const lastPage = response.meta?.last_page;
-        if (!signal.aborted && lastPage !== undefined && page > lastPage) {
-            setPage(lastPage);
-        }
-        return response;
-    }, [debouncedSearch, kind, page]);
+    const result = useApi((signal) => listHrMaster(kind, {
+        search: debouncedSearch || undefined,
+        page,
+        per_page: PAGE_SIZE,
+    }, signal), [debouncedSearch, kind, page]);
 
     const openCreate = () => {
         setEditing(null);
@@ -107,7 +104,7 @@ export function HrMasterDataPanel({ kind }: { kind: HrMasterKind }) {
                 code: draft.code.trim(),
                 name: draft.name.trim(),
                 description: draft.description?.trim() || null,
-                parent_id: kind === 'departments' ? draft.parent_id : undefined,
+                parent_id: kind === 'departments' ? parent?.id ?? null : undefined,
             };
             if (editing) {
                 await updateHrMaster(kind, editing.id, { ...payload, expected_version: editing.row_version });
@@ -159,18 +156,15 @@ export function HrMasterDataPanel({ kind }: { kind: HrMasterKind }) {
     return <>
         <ContentHeader title={config.title} description={config.description} actions={canManage ? <Button onClick={openCreate}>Add {config.singular}</Button> : undefined} />
         <div className="mb-4 max-w-md"><Input label="Search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder={`Search ${config.title.toLowerCase()}`} /></div>
-        <ErrorAlert error={open ? null : actionError ?? result.error} />
+        <ErrorAlert error={actionError ?? result.error} />
         {result.loading ? <LoadingState label={`Loading ${config.title.toLowerCase()}...`} /> : <><DataTable rows={result.data?.data ?? []} columns={columns} rowKey={(row) => row.id} /><Pagination meta={result.data?.meta} onPageChange={setPage} /></>}
         {canManage && <Modal open={open} title={`${editing ? 'Edit' : 'Add'} ${config.singular}`} onClose={() => !submitting && setOpen(false)}>
             <div className="space-y-4">
-                <ErrorAlert error={actionError} inline showToast={false} />
+                <ErrorAlert error={actionError} />
                 <div className="grid gap-3 md:grid-cols-2">
                     <Input label="Code" value={draft.code} onChange={(event) => setDraft({ ...draft, code: event.target.value })} />
                     <Input label="Name" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
-                    {kind === 'departments' && <HrDepartmentSelect label="Parent department" value={parent} onChange={(department) => {
-                        setParent(department);
-                        setDraft((current) => ({ ...current, parent_id: department?.id ?? null }));
-                    }} />}
+                    {kind === 'departments' && <HrDepartmentSelect label="Parent department" value={parent} onChange={setParent} />}
                     <Input label="Sort order" type="number" min={0} value={String(draft.sort_order ?? DEFAULT_SORT_ORDER)} onChange={(event) => setDraft({ ...draft, sort_order: Number(event.target.value) })} />
                 </div>
                 <Textarea label="Description" value={draft.description ?? ''} onChange={(event) => setDraft({ ...draft, description: event.target.value })} />

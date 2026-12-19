@@ -115,7 +115,6 @@ abstract class HrMasterService
         return $this->criteria($this->baseQuery($tenantId, $organizationUnitId), $criteria)
             ->orderBy($this->hasSortOrder ? 'sort_order' : 'name')
             ->orderBy('name')
-            ->orderBy('id')
             ->paginate($perPage);
     }
 

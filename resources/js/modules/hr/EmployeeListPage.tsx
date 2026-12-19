@@ -47,7 +47,8 @@ export default function EmployeeListPage() {
     const requestedView = searchParams.get('view');
     const masterKind = HR_MASTER_VIEWS.find((view) => view === requestedView) ?? null;
     const canViewEmployees = hasPermission(auth, hrPermissions.employeesView);
-    const canViewMasterData = hasPermission(auth, hrPermissions.masterDataView);
+    const canViewMasterData = hasPermission(auth, hrPermissions.masterDataView)
+        || hasPermission(auth, hrPermissions.masterDataManage);
 
     if (masterKind) {
         return canViewMasterData ? <HrMasterDataPanel kind={masterKind} /> : <AccessDeniedPage />;
@@ -70,12 +71,8 @@ function EmployeeListContent() {
     const [designation, setDesignation] = useState<HrDesignation | null>(null);
     const [skill, setSkill] = useState<HrSkill | null>(null);
     const [page, setPage] = useState(1);
-    const [listRevision, setListRevision] = useState(0);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<ApiError | null>(null);
-    const [updatingId, setUpdatingId] = useState<number | null>(null);
-    const [statusError, setStatusError] = useState<ApiError | null>(null);
-    const [statusMessage, setStatusMessage] = useState('');
     const debounced = useDebounce(search);
 
     useEffect(() => {
@@ -95,10 +92,6 @@ function EmployeeListContent() {
         }, controller.signal)
             .then((response) => {
                 if (controller.signal.aborted) return;
-                if (response.meta && page > response.meta.last_page) {
-                    setPage(response.meta.last_page);
-                    return;
-                }
                 setRows(response.data);
                 setMeta(response.meta);
                 setError(null);
@@ -110,31 +103,16 @@ function EmployeeListContent() {
                 if (!controller.signal.aborted) setLoading(false);
             });
         return () => controller.abort();
-    }, [availability, debounced, department, designation, listRevision, page, skill, status]);
+    }, [availability, debounced, department, designation, page, skill, status]);
 
-    function reloadList() {
-        setLoading(true);
-        setListRevision((revision) => revision + 1);
-    }
-
-    async function toggle(row: EmployeeSummary) {
-        if (loading || updatingId !== null) return;
-        const activating = row.status !== 'active';
-        setUpdatingId(row.id);
-        setStatusError(null);
-        setStatusMessage('');
-        try {
-            await setEmployeeActive(row.id, activating, row.row_version);
-            setStatusMessage(`${row.display_name} was ${activating ? 'activated' : 'deactivated'}.`);
-            reloadList();
-        } catch (requestError) {
-            const failure = toApiError(requestError);
-            setStatusError(failure);
-            if (failure.status === 409) reloadList();
-        } finally {
-            setUpdatingId(null);
-        }
-    }
+    const toggle = (row: EmployeeSummary) => setEmployeeActive(row.id, row.status !== 'active', row.row_version)
+        .then((employee) => setRows((current) => current.map((candidate) => candidate.id === row.id ? {
+            ...candidate,
+            status: employee.status,
+            availability_status: employee.availability_status,
+            row_version: employee.row_version,
+        } : candidate)))
+        .catch((requestError) => setError(toApiError(requestError)));
 
     return <div>
         <ContentHeader title="Employees" description="Workforce profiles, qualifications, rates, and assignment availability." actions={canCreate ? <LinkButton to="/hr/employees/create">Create Employee</LinkButton> : undefined} />
@@ -147,24 +125,14 @@ function EmployeeListContent() {
             <HrSkillSelect value={skill} onChange={(value) => { setSkill(value); setPage(1); }} />
         </div>
         <ErrorAlert error={error} />
-        <ErrorAlert error={statusError} inline />
-        <p role="status" className={statusMessage ? 'mb-3 text-sm text-slate-700' : 'sr-only'}>{statusMessage}</p>
         {loading ? <LoadingState label="Loading employees..." /> : <>
             <DataTable rows={rows} rowKey={(row) => row.id} columns={[
-                { key: 'employee', header: 'Employee', render: (row) => <div className="wrap-anywhere"><p className="font-medium">{row.display_name}</p><p className="text-xs text-slate-500">{row.employee_number}{row.code ? ` / ${row.code}` : ''}</p></div> },
+                { key: 'employee', header: 'Employee', render: (row) => <div><p className="font-medium">{row.display_name}</p><p className="text-xs text-slate-500">{row.employee_number}{row.code ? ` / ${row.code}` : ''}</p></div> },
                 { key: 'department', header: 'Department', render: (row) => row.department?.name ?? '-' },
                 { key: 'designation', header: 'Designation', render: (row) => row.designation?.name ?? '-' },
                 { key: 'status', header: 'Status', render: (row) => <StatusBadge status={row.status} /> },
                 { key: 'availability', header: 'Availability', render: (row) => <StatusBadge status={row.availability_status} /> },
-                { key: 'actions', header: <span className="sr-only">Actions</span>, render: (row) => <div className="flex flex-wrap gap-2 md:justify-end">
-                    <LinkButton to={`/hr/employees/${row.id}`} variant="ghost">View</LinkButton>
-                    {canUpdate && row.status !== 'terminated' && <>
-                        <LinkButton to={`/hr/employees/${row.id}/edit`} variant="ghost">Edit</LinkButton>
-                        <Button variant="secondary" disabled={updatingId !== null} loading={updatingId === row.id}
-                            aria-label={`${row.status === 'active' ? 'Deactivate' : 'Activate'} ${row.display_name}`}
-                            onClick={() => void toggle(row)}>{row.status === 'active' ? 'Deactivate' : 'Activate'}</Button>
-                    </>}
-                </div> },
+                { key: 'actions', header: '', render: (row) => <div className="flex justify-end gap-2"><LinkButton to={`/hr/employees/${row.id}`} variant="ghost">View</LinkButton>{canUpdate && <LinkButton to={`/hr/employees/${row.id}/edit`} variant="ghost">Edit</LinkButton>}{canUpdate && row.status !== 'terminated' && <Button variant="secondary" onClick={() => void toggle(row)}>{row.status === 'active' ? 'Deactivate' : 'Activate'}</Button>}</div> },
             ]} />
             <Pagination meta={meta} onPageChange={setPage} />
         </>}

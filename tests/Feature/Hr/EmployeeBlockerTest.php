@@ -17,12 +17,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Modules\Customer\Models\Customer;
 use Modules\Hr\Models\HrEmployee;
-use Modules\Hr\Models\HrLeaveType;
-use Modules\Hr\Models\HrShift;
-use Modules\Hr\Models\HrShiftReallocation;
-use Modules\Hr\Models\HrShiftSwap;
 use Modules\Hr\Services\EmployeeQueryService;
-use Modules\Hr\Services\ShiftRosterService;
 use Modules\Vehicle\Models\Vehicle;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Tests\Support\ActiveTenantSubscriptionFixture;
@@ -179,77 +174,6 @@ final class EmployeeBlockerTest extends TestCase
             $this->expectExceptionMessage('Employee cannot be deleted while assigned to service job lines.');
 
             $service->delete($technician, (int) $technician->row_version);
-        });
-    }
-
-    public function test_employee_cannot_be_deleted_while_assigned_to_a_rotation(): void
-    {
-        $tenantId = $this->tenant();
-        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
-            $orgId = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Roster', 'code' => 'ROSTER']);
-            $employee = $this->createEmployee($tenantId, $orgId, 'Rotation employee', 'ROT-EMP');
-            $roster = app(ShiftRosterService::class);
-            $rotation = $roster->createRotation($tenantId, [
-                'organization_unit_id' => $orgId, 'code' => 'ROTATION', 'name' => 'Standard rotation',
-            ]);
-            $roster->assignRotation($tenantId, $employee->id, $rotation->id, '2026-12-14', organizationUnitId: $orgId);
-
-            $this->expectException(ConflictHttpException::class);
-            $this->expectExceptionMessage('Employee cannot be deleted while referenced by HR operations.');
-            app(EmployeeQueryService::class)->delete($employee, $employee->row_version);
-        });
-    }
-
-    public function test_each_employee_in_a_swap_or_reallocation_retains_their_profile(): void
-    {
-        $tenantId = $this->tenant();
-        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
-            $orgId = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Roster', 'code' => 'ROSTER']);
-            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $orgId];
-            $shift = HrShift::query()->create($scope + ['code' => 'DAY', 'name' => 'Day shift', 'start_time' => '08:00:00', 'end_time' => '16:00:00']);
-            $requester = $this->createEmployee($tenantId, $orgId, 'Requester', 'SWAP-REQ');
-            $peer = $this->createEmployee($tenantId, $orgId, 'Peer', 'SWAP-TAR');
-            $absent = $this->createEmployee($tenantId, $orgId, 'Absent employee', 'REAL-ABS');
-            $cover = $this->createEmployee($tenantId, $orgId, 'Cover employee', 'REAL-COV');
-            HrShiftSwap::query()->create($scope + [
-                'requester_employee_id' => $requester->id, 'target_employee_id' => $peer->id,
-                'requester_shift_id' => $shift->id, 'target_shift_id' => $shift->id,
-                'swap_date' => '2026-11-29', 'target_swap_date' => '2026-11-30',
-                'reason' => 'Archived shift swap',
-            ]);
-            HrShiftReallocation::query()->create($scope + [
-                'absent_employee_id' => $absent->id, 'cover_employee_id' => $cover->id,
-                'shift_id' => $shift->id, 'reallocation_date' => '2026-12-14',
-            ]);
-
-            $service = app(EmployeeQueryService::class);
-            foreach ([$requester, $peer, $absent, $cover] as $employee) {
-                try {
-                    $service->delete($employee, $employee->row_version);
-                    $this->fail('Expected deletion to be blocked for a roster participant.');
-                } catch (ConflictHttpException $exception) {
-                    $this->assertStringContainsString('referenced by HR operations', $exception->getMessage());
-                }
-                $this->assertNotSoftDeleted($employee);
-            }
-        });
-    }
-
-    public function test_accrued_leave_balance_prevents_employee_deletion(): void
-    {
-        $tenantId = $this->tenant();
-        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
-            $office = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Leave office', 'code' => 'LEAVE']);
-            $employee = $this->createEmployee($tenantId, $office, 'Worker with accrued leave', 'BALANCE-EMP');
-            $type = HrLeaveType::query()->create(['tenant_id' => $tenantId, 'name' => 'Annual leave', 'code' => 'ANNUAL']);
-            $employee->leaveBalances()->create([
-                'tenant_id' => $tenantId, 'organization_unit_id' => $office, 'leave_type_id' => $type->id,
-                'calendar_year' => 2026, 'accrued_days' => '3.25', 'current_balance' => '3.25',
-            ]);
-
-            $this->expectException(ConflictHttpException::class);
-            $this->expectExceptionMessage('Employee cannot be deleted while referenced by HR operations.');
-            app(EmployeeQueryService::class)->delete($employee, $employee->row_version);
         });
     }
 
