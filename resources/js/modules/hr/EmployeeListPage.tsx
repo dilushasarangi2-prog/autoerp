@@ -47,8 +47,7 @@ export default function EmployeeListPage() {
     const requestedView = searchParams.get('view');
     const masterKind = HR_MASTER_VIEWS.find((view) => view === requestedView) ?? null;
     const canViewEmployees = hasPermission(auth, hrPermissions.employeesView);
-    const canViewMasterData = hasPermission(auth, hrPermissions.masterDataView)
-        || hasPermission(auth, hrPermissions.masterDataManage);
+    const canViewMasterData = hasPermission(auth, hrPermissions.masterDataView);
 
     if (masterKind) {
         return canViewMasterData ? <HrMasterDataPanel kind={masterKind} /> : <AccessDeniedPage />;

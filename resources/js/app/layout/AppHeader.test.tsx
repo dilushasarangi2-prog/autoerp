@@ -73,8 +73,9 @@ describe('AppHeader', () => {
             </BrowserRouter>,
         );
 
-        const summary = screen.getByLabelText('User account menu');
-        const details = summary.closest('details');
+        const summary = screen.getByText('account menu').closest('summary');
+        expect(summary).toHaveAccessibleName(/^AO\s*Admin Operator\s*account menu$/);
+        const details = summary?.closest('details');
         expect(details).toBeInTheDocument();
 
         // Open the details dropdown

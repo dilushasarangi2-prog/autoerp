@@ -52,6 +52,7 @@ describe('HR frontend access integration', () => {
             'Certifications',
             'Licenses',
         ]);
+        expect(visibleHrChildren([hrPermissions.masterDataManage])).toEqual([]);
     });
 
     it('hides HR navigation when the tenant plan does not enable HR', () => {
@@ -64,11 +65,10 @@ describe('HR frontend access integration', () => {
             modules: [TENANT_MODULE_CODE.HR],
             requiresOrganizationUnit: true,
         });
-        expect(workspace?.permissions).toEqual(expect.arrayContaining([
+        expect(workspace?.permissions).toEqual([
             hrPermissions.employeesView,
             hrPermissions.masterDataView,
-            hrPermissions.masterDataManage,
-        ]));
+        ]);
         expect(resolveTenantRouteEntitlement('/hr/employees/1')).toMatchObject({
             permissions: [hrPermissions.employeesView],
         });

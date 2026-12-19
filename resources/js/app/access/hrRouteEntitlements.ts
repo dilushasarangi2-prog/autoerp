@@ -16,7 +16,6 @@ const HR_MODULES = [TENANT_MODULE_CODE.HR] as const;
 export const hrWorkspaceViewPermissions = [
     hrPermissions.employeesView,
     hrPermissions.masterDataView,
-    hrPermissions.masterDataManage,
 ] as const;
 
 export const payrollSetupPermissions = [

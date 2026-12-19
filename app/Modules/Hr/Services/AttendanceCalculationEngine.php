@@ -105,6 +105,10 @@ final class AttendanceCalculationEngine
     private function storePunch(HrEmployee $employee, PunchData $data, ?string $attendanceDate = null, bool $replacesBoundary = false): HrAttendancePunch
     {
         $tenantId = (int) $employee->tenant_id;
+        if ($data->organizationUnitId !== null && $employee->organization_unit_id !== null
+            && $employee->organization_unit_id !== $data->organizationUnitId) {
+            throw new InvalidArgumentException('The employee is outside the attendance workspace.');
+        }
         $timezone = $this->timezones->resolve($tenantId, $employee->organization_unit_id);
         $now = CarbonImmutable::now($timezone);
         $punchTimestamp = $data->punchTime !== null
@@ -131,10 +135,6 @@ final class AttendanceCalculationEngine
             throw new InvalidArgumentException('Punch time must be in the past or present.');
         }
 
-        if ($data->organizationUnitId !== null && $employee->organization_unit_id !== null
-            && $employee->organization_unit_id !== $data->organizationUnitId) {
-            throw new InvalidArgumentException('The employee is outside the attendance workspace.');
-        }
         $civilDate = $attendanceDate ?? $this->resolvePunchDate($employee, $punchTimestamp, $data->punchType);
         if (! $employee->isEmployedOn($civilDate)
             || ($civilDate >= $this->timezones->todayDateString($tenantId, $employee->organization_unit_id)

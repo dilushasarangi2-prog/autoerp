@@ -8,6 +8,9 @@
 
 import { useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { AccessDeniedPage } from '@/app/errors/AccessDeniedPage';
+import { hasPermission } from '@/modules/auth/accessControl';
+import { useAuth } from '@/modules/auth/AuthProvider';
 import { toApiError, type ApiError } from '@/shared/api/apiError';
 import { Button, LinkButton } from '@/shared/components/Button';
 import { useConfirmDialog } from '@/shared/components/ConfirmDialog';
@@ -18,10 +21,16 @@ import { useApi } from '@/shared/hooks/useApi';
 import { useMutationFormGuard } from '@/shared/hooks/useMutationFormGuard';
 import { getEmployee, updateEmployee } from './hrApi';
 import { EmployeeForm } from './components/EmployeeForm';
+import { hrPermissions } from './hrPermissions';
 import type { EmployeePayload } from './hrTypes';
 
 export default function EmployeeEditPage() {
     const id = Number(useParams().id);
+    const auth = useAuth();
+
+    if (!hasPermission(auth, hrPermissions.employeesView) || !hasPermission(auth, hrPermissions.employeesUpdate)) {
+        return <AccessDeniedPage />;
+    }
 
     return <EmployeeEdit key={id} id={id} />;
 }

@@ -27,7 +27,14 @@ export function useEmployeeRelationCrud<T extends { id: number; row_version: num
     const [submitting, setSubmitting] = useState(false);
     const [actionError, setActionError] = useState<ApiError | null>(null);
     const { confirm, confirmDialog } = useConfirmDialog();
-    const result = useApi((signal) => api.list(employeeId, page, signal), [employeeId, page]);
+    const result = useApi(async (signal) => {
+        const response = await api.list(employeeId, page, signal);
+        const lastPage = response.meta?.last_page;
+        if (!signal.aborted && lastPage !== undefined && page > lastPage) {
+            setPage(lastPage);
+        }
+        return response;
+    }, [employeeId, page]);
     return {
         ...result, page, setPage, editing, open, submitting, actionError, confirmDialog,
         startCreate: () => { setEditing(null); setActionError(null); setOpen(true); },

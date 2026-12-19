@@ -6,7 +6,7 @@
  * Phone: +94713525253
  */
 
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useAuth } from '@/modules/auth/AuthProvider';
 import { hasPermission } from '@/modules/auth/accessControl';
@@ -30,13 +30,13 @@ import { businessDateInputValue, formatBusinessDate, formatBusinessDateTime, shi
 import { humanize } from '@/shared/utils/object';
 import { AttendanceAdjustmentHistory } from './components/attendance/AttendanceAdjustmentHistory';
 import { AttendanceClockInput, clockTimeOnly } from './components/attendance/AttendanceClockInput';
+import { AttendanceImportTab } from './components/attendance/AttendanceImportTab';
 import { GeofencesAndKiosksTab } from './components/attendance/GeofencesAndKiosksTab';
 import { EmployeeLookupSelect } from './components/EmployeeLookupSelect';
 import { KioskPunchForm, kioskTokenFromLocation } from './components/KioskPunchForm';
 import {
     actionAttendanceRegularization,
     cancelAttendanceRegularization,
-    commitAttendanceImport,
     directAdjustAttendanceRecord,
     getKioskQrToken,
     listAttendanceAnomalies,
@@ -44,7 +44,6 @@ import {
     listAttendanceRecords,
     listAttendanceRegularizations,
     lockAttendancePeriod,
-    previewAttendanceImport,
     punchAttendance,
     quickResolveAttendanceAnomaly,
     requestAttendanceRegularization,
@@ -53,7 +52,6 @@ import {
 } from './hrApi';
 import { hrPermissions } from './hrPermissions';
 import type {
-    BatchImportPreview,
     EmployeeIdentity,
     HrAttendanceKiosk,
     HrAttendanceRecord,
@@ -168,14 +166,6 @@ export default function AttendanceManagementPage() {
     const [kioskToken, setKioskToken] = useState<string | null>(null);
     const [kioskExpiresIn, setKioskExpiresIn] = useState<number>(0);
     const [kioskError, setKioskError] = useState<string | null>(null);
-
-    // Batch File Import state
-    const [importFile, setImportFile] = useState<File | null>(null);
-    const [importCsvContent, setImportCsvContent] = useState<string>('');
-    const [importPreview, setImportPreview] = useState<BatchImportPreview | null>(null);
-    const [importLoading, setImportLoading] = useState(false);
-    const [importSuccessMessage, setImportSuccessMessage] = useState<string | null>(null);
-    const importFileInput = useRef<HTMLInputElement>(null);
 
     const attendanceRecords = useApi((signal) => listAttendanceRecords({
         ...range,
@@ -461,55 +451,6 @@ export default function AttendanceManagementPage() {
             setError(toApiError(err).message);
         } finally {
             setScanning(false);
-        }
-    };
-
-    const handlePreviewImport = async () => {
-        setImportLoading(true);
-        setError(null);
-        setImportSuccessMessage(null);
-        setImportPreview(null);
-        try {
-            const preview = await previewAttendanceImport({
-                file: importFile ?? undefined,
-                csv_content: importCsvContent || undefined,
-            });
-            setImportPreview(preview);
-        } catch (err: unknown) {
-            setError(err instanceof Error ? err.message : 'Failed to parse import preview');
-        } finally {
-            setImportLoading(false);
-        }
-    };
-
-    const clearImportFile = () => {
-        setImportFile(null);
-        setImportPreview(null);
-        if (importFileInput.current) importFileInput.current.value = '';
-    };
-
-    const handleCommitImport = async () => {
-        if (!importPreview || importPreview.valid_rows === 0 || importPreview.invalid_rows > 0) return;
-        setImportLoading(true);
-        setError(null);
-        try {
-            const result = await commitAttendanceImport(
-                importFile
-                    ? { file: importFile }
-                    : {
-                        file_name: 'manual_paste.csv',
-                        csv_content: importCsvContent,
-                    },
-            );
-            setImportSuccessMessage(`Imported ${result.processed_rows} punches. Skipped ${result.skipped_rows} duplicates.`);
-            clearImportFile();
-            setImportCsvContent('');
-            fetchRecords();
-            fetchAnomalies();
-        } catch (err: unknown) {
-            setError(err instanceof Error ? err.message : 'Commit failed');
-        } finally {
-            setImportLoading(false);
         }
     };
 
@@ -936,136 +877,7 @@ export default function AttendanceManagementPage() {
 
             {canManage && (
                 <TabPanel tabsId={tabsId} tabId="import" active={activeTab} keepMounted>
-                    <div className="space-y-6">
-                        <div className="rounded-lg border border-gray-200 bg-white p-6 shadow-sm dark:border-gray-700 dark:bg-gray-800">
-                            <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                                Import attendance
-                            </h3>
-                            <p className="mt-1 text-sm text-gray-500">
-                                Upload a CSV or Excel file, or paste CSV rows. Review the validation results before importing.
-                            </p>
-
-                            <div className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-2">
-                                <div>
-                                    <label htmlFor={`${tabsId}-import-file`} className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                                        Upload CSV or Excel file
-                                    </label>
-                                    <input
-                                        ref={importFileInput}
-                                        id={`${tabsId}-import-file`}
-                                        type="file"
-                                        accept=".csv,.txt,.xlsx"
-                                        disabled={importLoading}
-                                        className="mt-1 block w-full text-sm text-gray-500 file:mr-4 file:rounded-md file:border-0 file:bg-indigo-50 file:px-4 file:py-2 file:text-sm file:font-semibold file:text-indigo-700 hover:file:bg-indigo-100 dark:file:bg-indigo-900/50 dark:file:text-indigo-300"
-                                        onChange={(e) => {
-                                            setImportFile(e.target.files?.[0] ?? null);
-                                            setImportPreview(null);
-                                            setImportSuccessMessage(null);
-                                        }}
-                                    />
-                                    {importFile && (
-                                        <Button size="sm" variant="ghost" className="mt-2" disabled={importLoading} onClick={clearImportFile}>
-                                            Remove file
-                                        </Button>
-                                    )}
-                                </div>
-
-                                <div>
-                                    <label htmlFor={`${tabsId}-import-csv`} className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                                        Or paste CSV rows
-                                    </label>
-                                    <textarea
-                                        id={`${tabsId}-import-csv`}
-                                        aria-describedby={`${tabsId}-import-time-help`}
-                                        disabled={importLoading || Boolean(importFile)}
-                                        rows={4}
-                                        className="mt-1 block w-full rounded-md border border-gray-300 font-mono text-xs p-2 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
-                                        placeholder="employee_code,date,time,punch_type,notes&#10;EMP-01,2026-11-25,08:00:00,in,Morning shift"
-                                        value={importCsvContent}
-                                        onChange={(e) => {
-                                            setImportCsvContent(e.target.value);
-                                            setImportPreview(null);
-                                            setImportSuccessMessage(null);
-                                        }}
-                                    />
-                                    <p id={`${tabsId}-import-time-help`} className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                                        Include the UTC offset for a repeated clock time, such as 01:30:00-04:00.
-                                    </p>
-                                </div>
-                            </div>
-
-                            <div className="mt-4 flex gap-2">
-                                <Button
-                                    variant="primary"
-                                    onClick={handlePreviewImport}
-                                    disabled={importLoading || (!importFile && !importCsvContent)}
-                                >
-                                    {importLoading ? 'Validating...' : 'Preview import'}
-                                </Button>
-                            </div>
-                        </div>
-
-                        {importSuccessMessage && (
-                            <div role="status" className="rounded-md bg-emerald-50 p-4 text-sm font-semibold text-emerald-800 border border-emerald-200">
-                                {importSuccessMessage}
-                            </div>
-                        )}
-
-                        {importPreview && (
-                            <div className="space-y-4 rounded-lg border border-gray-200 bg-white p-6 shadow-sm dark:border-gray-700 dark:bg-gray-800">
-                                <div className="flex items-center justify-between">
-                                    <div>
-                                        <h4 className="font-semibold text-gray-900 dark:text-gray-100">Import preview</h4>
-                                        <p className="text-sm text-gray-500">
-                                            Total: {importPreview.total_rows} | Valid:{' '}
-                                            <span className="font-bold text-emerald-600">{importPreview.valid_rows}</span> | Invalid:{' '}
-                                            <span className="font-bold text-rose-600">{importPreview.invalid_rows}</span>
-                                        </p>
-                                    </div>
-                                    <Button
-                                        variant="primary"
-                                        onClick={handleCommitImport}
-                                        disabled={importPreview.invalid_rows > 0 || importPreview.valid_rows === 0 || importLoading}
-                                    >
-                                        {importLoading ? 'Committing...' : 'Import punches'}
-                                    </Button>
-                                </div>
-
-                                <div className="max-h-80 overflow-y-auto rounded border border-gray-200 dark:border-gray-700">
-                                    <table className="min-w-full divide-y divide-gray-200 text-left text-xs dark:divide-gray-700">
-                                        <thead className="bg-gray-50 dark:bg-gray-850">
-                                            <tr>
-                                                <th className="px-3 py-2 font-medium">Row</th>
-                                                <th className="px-3 py-2 font-medium">Emp Code</th>
-                                                <th className="px-3 py-2 font-medium">Name</th>
-                                                <th className="px-3 py-2 font-medium">Date & Time</th>
-                                                <th className="px-3 py-2 font-medium">Type</th>
-                                                <th className="px-3 py-2 font-medium">Status / Errors</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-gray-200 bg-white dark:divide-gray-700 dark:bg-gray-900">
-                                            {importPreview.rows.map((row) => (
-                                                <tr key={row.row_number} className={row.is_valid ? '' : 'bg-rose-50/50 dark:bg-rose-950/20'}>
-                                                    <td className="px-3 py-2 font-mono">{row.row_number}</td>
-                                                    <td className="px-3 py-2 font-medium">{row.employee_code}</td>
-                                                    <td className="px-3 py-2">{row.employee_name ?? '—'}</td>
-                                                    <td className="px-3 py-2 font-mono">{row.date} {row.time}</td>
-                                                    <td className="px-3 py-2 uppercase">{row.punch_type}</td>
-                                                    <td className="px-3 py-2">
-                                                        {row.is_valid ? (
-                                                            <span className="text-emerald-600 font-semibold">VALID</span>
-                                                        ) : (
-                                                            <span className="text-rose-600 font-medium">{row.errors.join('; ')}</span>
-                                                        )}
-                                                    </td>
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
-                        )}
-                    </div>
+                    <AttendanceImportTab onImported={() => { fetchRecords(); fetchAnomalies(); }} />
                 </TabPanel>
             )}
 

@@ -65,15 +65,22 @@ final class EmployeeValidationService
         }
         $organizationUnitId = in_array('organization_unit_id', $data->provided, true) ? $data->organizationUnitId : $employee->organization_unit_id;
         $this->assertOrganization((int) $employee->tenant_id, $organizationUnitId);
+        $workspaceChanged = $organizationUnitId !== $employee->organization_unit_id;
+        $referenceToValidate = static function (string $field, ?int $requestedId) use ($employee, $data, $workspaceChanged): ?int {
+            $currentId = $employee->{$field};
+            $effectiveId = in_array($field, $data->provided, true) ? $requestedId : $currentId;
+
+            return $workspaceChanged || $effectiveId !== $currentId ? $effectiveId : null;
+        };
         $this->assertReferences(
             (int) $employee->tenant_id,
             $organizationUnitId,
-            in_array('department_id', $data->provided, true) ? $data->departmentId : $employee->department_id,
-            in_array('designation_id', $data->provided, true) ? $data->designationId : $employee->designation_id,
-            in_array('employment_type_id', $data->provided, true) ? $data->employmentTypeId : $employee->employment_type_id,
-            in_array('reporting_manager_id', $data->provided, true) ? $data->reportingManagerId : $employee->reporting_manager_id,
+            $referenceToValidate('department_id', $data->departmentId),
+            $referenceToValidate('designation_id', $data->designationId),
+            $referenceToValidate('employment_type_id', $data->employmentTypeId),
+            $referenceToValidate('reporting_manager_id', $data->reportingManagerId),
         );
-        if (in_array('reporting_manager_id', $data->provided, true)) {
+        if (in_array('reporting_manager_id', $data->provided, true) && $data->reportingManagerId !== $employee->reporting_manager_id) {
             $this->assertReportingLineIsAcyclic($employee, $data->reportingManagerId);
         }
         $this->assertDates(

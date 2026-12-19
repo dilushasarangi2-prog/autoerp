@@ -6,7 +6,7 @@
  * Phone: +94713525253
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DASHBOARD_PATH } from '@/app/routePaths';
 import { hasPermission } from '@/modules/auth/accessControl';
@@ -31,7 +31,7 @@ export default function EmployeeCreatePage() {
     const confirmation = useRef<HTMLParagraphElement>(null);
     const formGuard = useMutationFormGuard(submitting);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (createdEmployee) confirmation.current?.focus();
     }, [createdEmployee]);
 

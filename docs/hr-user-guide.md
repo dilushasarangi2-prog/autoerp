@@ -159,11 +159,13 @@ Navigate to **Human Resources → Attendance** (`/hr/attendance`).
 2. The terminal displays a QR code that refreshes at the configured interval.
 3. Employees scan the current QR code and sign in to record an attendance punch. Use a kiosk assigned to the current workspace or shared across the tenant.
 
+Managers set up terminals in **Geofences & Kiosks**. Create a geofence with its coordinates and radius, then use **Linked geofence** on the kiosk form to search by name or code. Both lists have page controls for larger workspaces.
+
 ### 4.6 Two-Phase Batch Import — CSV / Excel `.xlsx` (`Import` Tab)
 
 1. Upload a `.csv`, `.txt`, or `.xlsx` file (or paste CSV content directly).
-   - Expected columns: `employee_code,date,time,punch_type,notes` (Excel 1900-epoch numeric serial dates/times are automatically normalized).
-2. Click **Preview import** and review employee matches, dates, times, and validation errors. Times without an offset use the employee's workspace timezone. For a repeated clock time, include the offset from the source, such as `01:30:00-04:00`. Correct nonexistent and future times and preview the updated file.
+   - Use `employee_number,date,time,punch_type,notes`. The older `employee_code` header also reads the employee number shown on the profile. Excel serial dates and times are normalized automatically.
+2. Click **Preview import** and review the employee matches and times. The preview opens on rows with errors when any are present. Clear **Show errors only** to review all rows. Correct ambiguous employee numbers, nonexistent times, and future punches before previewing the updated file. Times without an offset use the employee's workspace timezone. For a repeated clock time, include the offset from the source, such as `01:30:00-04:00`.
 3. Once all rows pass validation, click **Import punches**. The result shows how many punches were recorded and how many duplicates were skipped.
 
 ### 4.7 Additional Capture Channels (API / Hardware)

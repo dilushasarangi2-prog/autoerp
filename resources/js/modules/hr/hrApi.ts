@@ -560,8 +560,8 @@ export const updateEmployeeCredentialStatus = (employeeId: number, credentialId:
 export const deleteEmployeeCredential = (employeeId: number, credentialId: number, expectedVersion?: number) =>
     apiClient.delete(`${endpoints.hrEmployees}/${employeeId}/credentials/${credentialId}`, expectedVersion !== undefined ? { data: { expected_version: expectedVersion } } : undefined).then((r) => r.data);
 
-export const listAttendanceGeofences = (params?: { page?: number; per_page?: number }) =>
-    apiClient.get<LaravelPaginator<import('./hrTypes').HrAttendanceGeofence>>(endpoints.hrAttendanceGeofences, { params }).then((r) => normalizePaginated(r.data));
+export const listAttendanceGeofences = (params?: { search?: string; page?: number; per_page?: number }, signal?: AbortSignal) =>
+    apiClient.get<LaravelPaginator<import('./hrTypes').HrAttendanceGeofence>>(endpoints.hrAttendanceGeofences, { params, signal }).then((r) => normalizePaginated(r.data));
 
 export const createAttendanceGeofence = (payload: import('./hrTypes').HrAttendanceGeofencePayload) =>
     apiClient.post<ApiResource<import('./hrTypes').HrAttendanceGeofence>>(endpoints.hrAttendanceGeofences, payload).then((r) => r.data.data);
@@ -572,8 +572,8 @@ export const updateAttendanceGeofence = (id: number, payload: Partial<import('./
 export const deleteAttendanceGeofence = (id: number, expectedVersion: number) =>
     apiClient.delete(`${endpoints.hrAttendanceGeofences}/${id}`, { data: { expected_version: expectedVersion } });
 
-export const listAttendanceKiosks = (params?: { page?: number; per_page?: number }) =>
-    apiClient.get<LaravelPaginator<import('./hrTypes').HrAttendanceKiosk>>(endpoints.hrAttendanceKiosks, { params }).then((r) => normalizePaginated(r.data));
+export const listAttendanceKiosks = (params?: { page?: number; per_page?: number }, signal?: AbortSignal) =>
+    apiClient.get<LaravelPaginator<import('./hrTypes').HrAttendanceKiosk>>(endpoints.hrAttendanceKiosks, { params, signal }).then((r) => normalizePaginated(r.data));
 
 export const createAttendanceKiosk = (payload: import('./hrTypes').HrAttendanceKioskPayload) =>
     apiClient.post<ApiResource<import('./hrTypes').HrAttendanceKiosk>>(endpoints.hrAttendanceKiosks, payload).then((r) => r.data.data);

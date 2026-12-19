@@ -66,12 +66,15 @@ final class BatchAttendanceImportService
         $validatedRows = [];
         $errorSummary = [];
 
-        // Preload tenant employees
-        $employeesByNumber = HrEmployee::query()
+        $numbers = array_fill_keys(array_map($this->rowEmployeeNumber(...), $parsed), true);
+        $numberFor = static fn (HrEmployee $employee): string => mb_strtoupper(trim($employee->employee_number));
+        $employeesByNumber = $numbers === [] ? collect() : HrEmployee::query()
             ->forTenant($tenantId, $organizationUnitId)
             ->select(['id', 'employee_number', 'display_name', 'organization_unit_id'])
-            ->get()
-            ->keyBy(static fn (HrEmployee $e) => mb_strtoupper(trim((string) $e->employee_number)));
+            ->lazyById()
+            ->filter(static fn (HrEmployee $employee): bool => isset($numbers[$numberFor($employee)]))
+            ->groupBy($numberFor)
+            ->collect();
         $now = CarbonImmutable::now();
         $workspaceTimezones = [];
 
@@ -79,16 +82,19 @@ final class BatchAttendanceImportService
             $rowNum = $index + 2; // Accounting for 1-based index and header
             $errors = [];
 
-            $empCode = mb_strtoupper(trim((string) ($row['employee_code'] ?? $row['employee_number'] ?? '')));
+            $empCode = $this->rowEmployeeNumber($row);
             $date = $this->normalizeImportDate(trim((string) ($row['date'] ?? '')));
             $time = $this->normalizeImportTime(trim((string) ($row['time'] ?? $row['punch_time'] ?? '')));
             $typeStr = strtolower(trim((string) ($row['punch_type'] ?? 'in')));
             $notes = trim((string) ($row['notes'] ?? ''));
 
+            $matches = $employeesByNumber->get($empCode);
             if ($empCode === '') {
-                $errors[] = "Row {$rowNum}: Missing employee code.";
-            } elseif (! isset($employeesByNumber[$empCode])) {
-                $errors[] = "Row {$rowNum}: Employee code [{$empCode}] not found.";
+                $errors[] = "Row {$rowNum}: Missing employee number.";
+            } elseif ($matches === null) {
+                $errors[] = "Row {$rowNum}: Employee number [{$empCode}] not found.";
+            } elseif ($matches->count() > 1) {
+                $errors[] = "Row {$rowNum}: Employee number [{$empCode}] matches multiple profiles. Correct the employee numbers before importing.";
             }
 
             if ($date === '') {
@@ -113,7 +119,7 @@ final class BatchAttendanceImportService
                 $errors[] = "Row {$rowNum}: Notes must be at most 200 characters.";
             }
 
-            $employee = $employeesByNumber->get($empCode);
+            $employee = $matches?->count() === 1 ? $matches->first() : null;
             $resolved = [];
             if ($errors === [] && $employee !== null) {
                 $workspace = $employee->organization_unit_id;
@@ -192,8 +198,8 @@ final class BatchAttendanceImportService
         $rows = $preview['rows'];
         usort($rows, static fn (array $a, array $b): int => [$a['employee_id'], $a['instant']] <=> [$b['employee_id'], $b['instant']]);
 
-        return DB::transaction(function () use ($tenantId, $userId, $fileName, $rows, $batchNumber): HrAttendanceBatchImport {
-            $batchRecord = HrAttendanceBatchImport::create([
+        return DB::transaction(function () use ($tenantId, $userId, $fileName, $rows, $batchNumber, $organizationUnitId): HrAttendanceBatchImport {
+            $batchRecord = HrAttendanceBatchImport::query()->create([
                 'tenant_id' => $tenantId,
                 'batch_number' => $batchNumber,
                 'imported_by_user_id' => ($userId !== null && $userId > 0) ? $userId : null,
@@ -214,6 +220,7 @@ final class BatchAttendanceImportService
 
                 $punch = $this->adapterManager->capture($tenantId, CaptureMethod::FileUpload, [
                     'employee_id' => (int) $row['employee_id'],
+                    'organization_unit_id' => $organizationUnitId,
                     'punch_type' => $punchType,
                     'punch_time' => $row['instant'],
                     'notes' => "Imported via batch [{$batchNumber}]. ".(string) $row['notes'],
@@ -235,6 +242,11 @@ final class BatchAttendanceImportService
 
             return $batchRecord->refresh();
         }, attempts: 3);
+    }
+
+    private function rowEmployeeNumber(array $row): string
+    {
+        return mb_strtoupper(trim((string) ($row['employee_code'] ?? $row['employee_number'] ?? '')));
     }
 
     private function qualifiedPunchTime(string $date, string $time): string

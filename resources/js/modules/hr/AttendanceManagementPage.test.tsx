@@ -8,6 +8,7 @@
 
 import type { ReactNode } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/shared/api/apiError';
@@ -317,6 +318,34 @@ describe('AttendanceManagementPage & EmployeeCredentialTab (Phase 3)', () => {
         expect(await screen.findByText('Imported 0 punches. Skipped 1 duplicates.')).toBeInTheDocument();
     });
 
+    it('shows invalid import rows first and paginates the full preview', async () => {
+        const rows = Array.from({ length: 27 }, (_, index) => ({
+            row_number: index + 2,
+            employee_code: `EMP-IMPORT-${index + 1}`,
+            employee_name: `Import employee ${index + 1}`,
+            date: '2026-11-20', time: '08:00:00', punch_type: 'in',
+            is_valid: index !== 26,
+            errors: index === 26 ? ['Employee number matches multiple profiles.'] : [],
+        }));
+        hrApiMocks.previewAttendanceImport.mockResolvedValue({ total_rows: 27, valid_rows: 26, invalid_rows: 1, rows });
+        render(<AttendanceManagementPage />, { wrapper: MemoryRouter });
+        fireEvent.click(screen.getByRole('tab', { name: 'Import' }));
+        fireEvent.change(screen.getByLabelText('Or paste CSV rows'), { target: { value: 'employee_number,date,time' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Preview import' }));
+
+        const filter = await screen.findByRole('checkbox', { name: 'Show errors only' });
+        expect(filter).toBeChecked();
+        expect(screen.getAllByText('Employee number matches multiple profiles.').length).toBeGreaterThan(0);
+        expect(screen.queryByText('Import employee 1', { exact: true })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Import punches' })).toBeDisabled();
+
+        fireEvent.click(filter);
+        expect(screen.getAllByText('Import employee 1', { exact: true }).length).toBeGreaterThan(0);
+        expect(screen.queryByText('Import employee 27', { exact: true })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Next, go to page 2' }));
+        expect(screen.getAllByText('Import employee 27', { exact: true }).length).toBeGreaterThan(0);
+    });
+
     it('passes row_version OCC on regularization approve and withdraw', async () => {
         hrApiMocks.listAttendanceRegularizations.mockResolvedValue({
             data: [
@@ -444,6 +473,36 @@ describe('AttendanceManagementPage & EmployeeCredentialTab (Phase 3)', () => {
         }));
     });
 
+    it('paginates geofences and lets kiosk managers select a fence outside the current page', async () => {
+        const user = userEvent.setup();
+        const first = { id: 10, code: 'NORTH', name: 'North gate', radius_meters: 150, is_active: true };
+        const later = { ...first, id: 28, code: 'SOUTH', name: 'South gate' };
+        hrApiMocks.listAttendanceGeofences.mockImplementation(async ({ search, page }) => {
+            if (search) return { data: [later] };
+            return { data: [page === 2 ? later : first], meta: { current_page: page, last_page: 2, per_page: 25, total: 26 } };
+        });
+        hrApiMocks.createAttendanceKiosk.mockResolvedValue({});
+        render(<AttendanceManagementPage />, { wrapper: MemoryRouter });
+        fireEvent.click(screen.getByRole('tab', { name: 'Geofences & Kiosks' }));
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Next, go to page 2' }));
+        expect((await screen.findAllByText('South gate'))[0]).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'Previous, go to page 1' }));
+        expect((await screen.findAllByText('North gate'))[0]).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'New kiosk' }));
+
+        const dialog = within(screen.getByRole('dialog', { name: 'New Kiosk' }));
+        fireEvent.change(dialog.getByRole('textbox', { name: 'Kiosk code' }), { target: { value: 'LOBBY' } });
+        fireEvent.change(dialog.getByRole('textbox', { name: 'Kiosk name' }), { target: { value: 'Lobby kiosk' } });
+        await user.type(dialog.getByRole('combobox', { name: 'Linked geofence' }), 'South');
+        const option = await dialog.findByRole('option', { name: /South gate/ });
+        fireEvent.click(option);
+        fireEvent.click(dialog.getByRole('button', { name: 'Save Kiosk' }));
+
+        await waitFor(() => expect(hrApiMocks.createAttendanceKiosk).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ geofence_id: 28 })));
+        expect(hrApiMocks.listAttendanceGeofences).toHaveBeenCalledWith(expect.objectContaining({ search: 'South' }), expect.any(AbortSignal));
+    });
+
     it('submits geofence edit with expected_version and skips kiosk QR polling when not manager', async () => {
         hrApiMocks.listAttendanceGeofences.mockResolvedValue({
             data: [
@@ -480,12 +539,14 @@ describe('AttendanceManagementPage & EmployeeCredentialTab (Phase 3)', () => {
         fireEvent.click(screen.getByRole('tab', { name: 'Geofences & Kiosks' }));
 
         await waitFor(() => {
-            expect(screen.getByText('HQ Gate')).toBeInTheDocument();
+            expect(screen.getAllByText('HQ Gate').length).toBeGreaterThan(0);
         });
 
         const editButtons = screen.getAllByRole('button', { name: 'Edit' });
         fireEvent.click(editButtons[0]);
-        fireEvent.click(screen.getByRole('button', { name: 'Save Geofence' }));
+        const geofenceDialog = screen.getByRole('dialog', { name: 'Edit Geofence' });
+        expect(within(geofenceDialog).getByRole('textbox', { name: /^Name$/ })).toHaveValue('HQ Gate');
+        fireEvent.click(within(geofenceDialog).getByRole('button', { name: 'Save Geofence' }));
 
         await waitFor(() => {
             expect(hrApiMocks.updateAttendanceGeofence).toHaveBeenCalledWith(10, expect.objectContaining({

@@ -273,6 +273,61 @@ final class AttendanceCaptureAndAnomalyTest extends TestCase
         });
     }
 
+    public function test_attendance_import_rejects_ambiguous_employee_numbers_in_the_selected_scope(): void
+    {
+        $tenantId = $this->tenant();
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $branch = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Import branch', 'code' => 'IMP-A']);
+            $other = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Other branch', 'code' => 'IMP-B']);
+            $employee = $this->createEmployee($tenantId, $branch, 'Import employee', 'EMP-HR-IMPORT');
+            $otherEmployee = $this->createEmployee($tenantId, $other, 'Other employee', ' EMP-HR-IMPORT');
+            $source = "employee_number,date,time,punch_type\nemp-hr-import,2026-11-20,08:00:00,in\n";
+            $imports = app(BatchAttendanceImportService::class);
+
+            $preview = $imports->preview($tenantId, $source, organizationUnitId: $branch);
+            self::assertSame(1, $preview['valid_rows']);
+            self::assertSame($employee->id, $preview['rows'][0]['employee_id']);
+            $ambiguous = $imports->preview($tenantId, $source);
+            self::assertSame(1, $ambiguous['invalid_rows']);
+            self::assertNull($ambiguous['rows'][0]['employee_id']);
+            self::assertStringContainsString('matches multiple profiles', $ambiguous['rows'][0]['errors'][0]);
+
+            try {
+                $imports->commit($tenantId, null, 'ambiguous.csv', $source);
+                self::fail('The import should reject ambiguous employee numbers.');
+            } catch (\InvalidArgumentException $failure) {
+                self::assertStringContainsString('validation errors', $failure->getMessage());
+            }
+            self::assertFalse($employee->attendancePunches()->exists());
+            self::assertFalse($otherEmployee->attendancePunches()->exists());
+
+            $batch = $imports->commit($tenantId, null, 'branch.csv', $source, organizationUnitId: $branch);
+            self::assertSame(1, $batch->processed_rows);
+            self::assertSame($branch, $employee->attendancePunches()->sole()->organization_unit_id);
+            self::assertFalse($otherEmployee->attendancePunches()->exists());
+        });
+    }
+
+    public function test_geofence_search_matches_code_and_name_within_the_workspace(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $tenantId = $this->tenant();
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $this->actingAs(UserModel::query()->findOrFail($this->createUser($tenantId)));
+            $branch = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'code' => 'FENCE-A', 'name' => 'Fence branch']);
+            $outside = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'code' => 'FENCE-B', 'name' => 'Other branch']);
+            $location = ['tenant_id' => $tenantId, 'latitude' => '6.9', 'longitude' => '79.8', 'radius_meters' => 150];
+            HrAttendanceGeofence::query()->create($location + ['organization_unit_id' => $branch, 'name' => 'East gate', 'code' => 'EAST']);
+            HrAttendanceGeofence::query()->create($location + ['organization_unit_id' => null, 'name' => 'West lobby', 'code' => 'WEST-GATE']);
+            HrAttendanceGeofence::query()->create($location + ['organization_unit_id' => $outside, 'name' => 'Other lobby', 'code' => 'OTHER-GATE']);
+            HrAttendanceGeofence::query()->create($location + ['organization_unit_id' => $branch, 'name' => 'Nonmatching lobby', 'code' => 'NO-MATCH']);
+
+            $this->getJson("/api/v1/hr/attendance/geofences?tenant_id={$tenantId}&organization_unit_id={$branch}&search=gate&per_page=1&page=2")
+                ->assertOk()->assertJsonPath('total', 2)->assertJsonPath('data.0.name', 'West lobby');
+        });
+    }
+
     public function test_scheduled_attendance_reports_a_tenant_failure_and_continues_the_next_tenant(): void
     {
         $failedTenant = $this->tenant();

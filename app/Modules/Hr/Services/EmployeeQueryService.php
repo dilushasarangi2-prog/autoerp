@@ -35,6 +35,7 @@ final class EmployeeQueryService
         return $this->criteria($this->base($tenantId, $organizationUnitId), $criteria)
             ->with(['department', 'designation', 'employmentType'])
             ->orderBy('display_name')
+            ->orderBy('id')
             ->paginate($perPage);
     }
 

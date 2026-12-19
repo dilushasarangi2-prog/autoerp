@@ -13,6 +13,7 @@ import { ErrorAlert } from '@/shared/components/ErrorAlert';
 import { LoadingState } from '@/shared/components/LoadingState';
 import { FormDrawer } from '@/shared/components/Drawer';
 import { Pagination } from '@/shared/components/Pagination';
+import { StatusBadge } from '@/shared/components/StatusBadge';
 import type { ApiError } from '@/shared/api/apiError';
 import type { ApiCollection } from '@/shared/types/api';
 import { humanize, readableRelation } from '@/shared/utils/object';
@@ -24,18 +25,29 @@ export function EmployeeRelationTab<T extends { id: number }>({ title, fields, r
     const columns: DataColumn<T>[] = fields.map((field) => ({
         key: field,
         header: humanize(field),
-        render: (row: T) => renderRelationValue((row as Record<string, unknown>)[field]),
+        render: (row: T) => {
+            const value = (row as Record<string, unknown>)[field];
+            return field === 'status' && typeof value === 'string'
+                ? <StatusBadge status={value} />
+                : <span className="wrap-anywhere">{renderRelationValue(value)}</span>;
+        },
     }));
 
-    if (rowAction || (canManage && (onEdit || onDelete))) {
+    const actions = rowAction || (canManage && (onEdit || onDelete))
+        ? (row: T) => <div className="flex flex-wrap items-center gap-2 md:justify-end">
+            {rowAction?.(row)}
+            {canManage && onEdit && <Button size="sm" variant="ghost" onClick={() => onEdit(row)}>Edit</Button>}
+            {canManage && onDelete && <Button size="sm" variant="secondary" onClick={() => onDelete(row)}>Delete</Button>}
+        </div>
+        : undefined;
+
+    if (actions) {
         columns.push({
             key: 'actions',
             header: 'Actions',
             className: 'text-right',
-            render: (row: T) => <div className="flex flex-wrap items-center justify-end gap-2">
-                {rowAction?.(row)}
-                {canManage && <RelationActions edit={onEdit ? () => onEdit(row) : undefined} remove={onDelete ? () => onDelete(row) : undefined} />}
-            </div>,
+            mobile: false,
+            render: actions,
         });
     }
 
@@ -43,10 +55,19 @@ export function EmployeeRelationTab<T extends { id: number }>({ title, fields, r
         {canManage && <div className="flex justify-end"><Button onClick={onCreate}>Add {title}</Button></div>}
         <ErrorAlert error={result.error ?? (!open ? actionError : null)} inline />
         {result.loading ? <LoadingState label={`Loading ${title.toLowerCase()}...`} /> : <>
-            <DataTable rows={result.data?.data ?? []} columns={columns} rowKey={(row) => row.id} emptyMessage={`No ${title.toLowerCase()} records yet.`} />
+            <DataTable rows={result.data?.data ?? []} columns={columns} rowKey={(row) => row.id} mobileActions={actions} emptyMessage={`No ${title.toLowerCase()} records yet.`} />
             <Pagination meta={result.data?.meta} onPageChange={result.setPage} />
         </>}
-        {canManage && <FormDrawer open={open} title={`${editing ? 'Edit' : 'Add'} ${title}`} onClose={onClose}><div className="space-y-4"><ErrorAlert error={actionError} inline showToast={false} />{children}<div className="flex justify-end"><Button loading={submitting} onClick={onSubmit}>Save {title.toLowerCase()}</Button></div></div></FormDrawer>}
+        {canManage && <FormDrawer open={open} title={`${editing ? 'Edit' : 'Add'} ${title}`} onClose={onClose} closeDisabled={submitting}>
+            <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (!submitting) onSubmit(); }}>
+                <ErrorAlert error={actionError} inline showToast={false} />
+                <fieldset disabled={submitting} className="min-w-0 space-y-4">{children}</fieldset>
+                <div className="flex flex-wrap justify-end gap-2">
+                    <Button variant="secondary" onClick={onClose} disabled={submitting}>Cancel</Button>
+                    <Button type="submit" loading={submitting}>Save {title.toLowerCase()}</Button>
+                </div>
+            </form>
+        </FormDrawer>}
         {result.confirmDialog}
     </div>;
 }
@@ -56,8 +77,4 @@ function renderRelationValue(value: unknown): string {
     if (typeof value === 'boolean') return value ? 'Yes' : 'No';
     if (typeof value === 'object') return readableRelation(value);
     return String(value);
-}
-
-function RelationActions({ edit, remove }: { edit?: () => void; remove?: () => void }) {
-    return <div className="flex items-center justify-end gap-2">{edit && <button type="button" className="rounded-md px-2.5 py-1 text-xs font-semibold text-blue-600 transition hover:bg-blue-50 hover:text-blue-700 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-500" onClick={edit}>Edit</button>}{remove && <button type="button" className="rounded-md px-2.5 py-1 text-xs font-semibold text-rose-600 transition hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-rose-500" onClick={remove}>Delete</button>}</div>;
 }

@@ -41,6 +41,8 @@ export function AppHeader({
     const navigate = useNavigate();
     const [loggingOut, setLoggingOut] = useState(false);
     const profileRef = useRef<HTMLDetailsElement>(null);
+    const accountName = auth.user?.name || auth.user?.email || 'User';
+    const accountInitials = userInitials(auth.user?.name || auth.user?.email);
 
     useEffect(() => {
         const handlePointerDown = (event: PointerEvent) => {
@@ -122,11 +124,12 @@ export function AppHeader({
                     }
                 }}
             >
-                <summary className="flex min-h-10 cursor-pointer list-none [&::-webkit-details-marker]:hidden items-center gap-2 rounded-lg px-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500" aria-label="User account menu" aria-haspopup="true">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white shadow-2xs" aria-hidden="true">
-                        {userInitials(auth.user?.name ?? auth.user?.email)}
+                <summary className="flex min-h-10 cursor-pointer list-none [&::-webkit-details-marker]:hidden items-center gap-2 rounded-lg px-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500" aria-haspopup="true">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white shadow-2xs">
+                        {accountInitials}
                     </span>
-                    <span className="hidden max-w-36 truncate sm:block">{auth.user?.name ?? auth.user?.email ?? 'User'}</span>
+                    <span className="sr-only sm:not-sr-only sm:block sm:max-w-36 sm:truncate">{accountName}</span>
+                    <span className="sr-only">account menu</span>
                     <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                         <path d="m6 8 4 4 4-4" />
                     </svg>

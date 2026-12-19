@@ -49,6 +49,7 @@ use Modules\Hr\Enums\ShiftAssignmentType;
 use Modules\Hr\Enums\ShiftSwapStatus;
 use Modules\Hr\Models\HrAttendanceAdjustment;
 use Modules\Hr\Models\HrAttendanceRecord;
+use Modules\Hr\Models\HrDepartment;
 use Modules\Hr\Models\HrEmployee;
 use Modules\Hr\Models\HrLeaveBalance;
 use Modules\Hr\Models\HrShiftReallocation;
@@ -226,6 +227,84 @@ final class HrEngineTest extends TestCase
             ->assertOk()->assertJsonCount(2, 'data');
         $this->tenantPostJson($tenantId, '/api/v1/hr/employees', ['tenant_id' => $tenantId, 'first_name' => '', 'status' => 'invalid', 'default_hourly_rate' => '-1'])
             ->assertUnprocessable()->assertJsonValidationErrors(['first_name', 'status', 'default_hourly_rate']);
+    }
+
+    public function test_department_reads_include_the_existing_parent(): void
+    {
+        $this->withoutMiddleware();
+        [$tenantId, $organizationId] = $this->scope();
+        $this->actingAsHrUser($tenantId);
+
+        $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $organizationId];
+        $endpoint = '/api/v1/hr/departments';
+        $parent = $this->tenantPostJson($tenantId, $endpoint, $scope + [
+            'code' => 'OPS', 'name' => 'Operations',
+        ])->assertCreated()->json('data');
+        $child = $this->tenantPostJson($tenantId, $endpoint, $scope + [
+            'code' => 'TRAINING', 'name' => 'Training', 'parent_id' => $parent['id'],
+        ])->assertCreated()->json('data');
+
+        $query = "tenant_id={$tenantId}&organization_unit_id={$organizationId}";
+        $this->tenantGetJson($tenantId, "{$endpoint}?{$query}&search=Training")
+            ->assertOk()->assertJsonPath('data.0.parent.name', 'Operations');
+        $this->tenantGetJson($tenantId, "{$endpoint}/{$child['id']}?{$query}")
+            ->assertOk()->assertJsonPath('data.parent.id', $parent['id']);
+
+        // A legacy relationship may still point at another workspace in the same tenant.
+        $otherOrganization = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'code' => 'ORG-OTHER', 'name' => 'Other workspace']);
+        $otherParent = $this->tenantPostJson($tenantId, $endpoint, [
+            'tenant_id' => $tenantId, 'organization_unit_id' => $otherOrganization, 'code' => 'OUTSIDE', 'name' => 'Outside department',
+        ])->assertCreated()->json('data');
+        $this->withTenantExecutionContext($tenantId, fn () => HrDepartment::query()->findOrFail($child['id'])->update(['parent_id' => $otherParent['id']]));
+        $this->tenantGetJson($tenantId, "{$endpoint}/{$child['id']}?{$query}")
+            ->assertOk()->assertJsonPath('data.parent', null);
+    }
+
+    public function test_editing_employee_preserves_existing_inactive_department(): void
+    {
+        $this->withoutMiddleware();
+        [$tenantId, $organizationId] = $this->scope();
+        $this->actingAsHrUser($tenantId);
+
+        $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $organizationId];
+        $department = $this->tenantPostJson($tenantId, '/api/v1/hr/departments', $scope + [
+            'code' => 'DEP-EXISTING',
+            'name' => 'Existing department',
+        ])->assertCreated()->json('data');
+        $original = $this->tenantPostJson($tenantId, '/api/v1/hr/employees', $scope + [
+            'first_name' => 'Assigned',
+            'department_id' => $department['id'],
+        ])->assertCreated()->json('data');
+        $unassigned = $this->tenantPostJson($tenantId, '/api/v1/hr/employees', $scope + ['first_name' => 'Unassigned'])
+            ->assertCreated()->json('data');
+
+        $this->tenantPutJson($tenantId, "/api/v1/hr/departments/{$department['id']}", $scope + [
+            'code' => $department['code'],
+            'name' => $department['name'],
+            'is_active' => false,
+            'expected_version' => $department['row_version'],
+        ])->assertOk();
+
+        $saved = $this->tenantPutJson($tenantId, "/api/v1/hr/employees/{$original['id']}", $scope + [
+            'row_version' => $original['row_version'],
+            'department_id' => $department['id'],
+            'email' => 'assigned@example.test',
+        ])->assertOk()->assertJsonPath('data.department_id', $department['id'])
+            ->assertJsonPath('data.email', 'assigned@example.test')->json('data');
+
+        $this->tenantPatchJson($tenantId, "/api/v1/hr/employees/{$original['id']}", $scope + [
+            'row_version' => $saved['row_version'],
+            'mobile' => '0771234567',
+        ])->assertOk()->assertJsonPath('data.department_id', $department['id'])
+            ->assertJsonPath('data.mobile', '0771234567');
+
+        $this->tenantPutJson($tenantId, "/api/v1/hr/employees/{$unassigned['id']}", $scope + [
+            'row_version' => $unassigned['row_version'],
+            'department_id' => $department['id'],
+        ])->assertUnprocessable();
+        $this->tenantGetJson($tenantId, "/api/v1/hr/employees/{$unassigned['id']}?tenant_id={$tenantId}&organization_unit_id={$organizationId}")
+            ->assertOk()->assertJsonPath('data.department_id', null)
+            ->assertJsonPath('data.row_version', $unassigned['row_version']);
     }
 
     public function test_employee_mutations_reject_stale_row_versions(): void
