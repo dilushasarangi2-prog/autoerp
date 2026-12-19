@@ -13,7 +13,7 @@ declare(strict_types=1);
 namespace Modules\Auth\Models;
 
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Modules\Auth\Casts\UtcImmutableDateTime;
+use Modules\Core\Casts\UtcImmutableDateTime;
 use Modules\Core\Models\TenantOwnedModel;
 
 final class AuthAccessTokenModel extends TenantOwnedModel

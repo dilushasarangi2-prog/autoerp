@@ -181,7 +181,7 @@ final class PromotionCardService
                     throw new InvalidArgumentException('Select an active card template.');
                 }
                 $this->offers->assertBranch($template->organization_unit_id, $organizationUnitId);
-                $today = now()->toDateString();
+                $today = $this->offers->today($tenantId, $organizationUnitId);
                 if ($today < $template->starts_on || $today > $template->ends_on) {
                     throw new InvalidArgumentException('The card template is outside its valid period.');
                 }
@@ -255,7 +255,8 @@ final class PromotionCardService
             $card = $this->lockedCard($tenantId, $cardId, $expectedVersion);
             $template = DB::table('promotion_card_templates')->where('tenant_id', $tenantId)->find($card->template_id);
             $this->offers->assertBranch($template->organization_unit_id, $organizationUnitId);
-            if ($card->status !== PromotionStatus::Active->value || $card->expires_on < now()->toDateString()) {
+            $today = $this->offers->today($tenantId, $organizationUnitId);
+            if ($card->status !== PromotionStatus::Active->value || $card->expires_on < $today) {
                 throw new ConflictHttpException('Only an active, unexpired card can be transferred.');
             }
             $this->offers->customerVehicle($tenantId, $organizationUnitId, (int) $card->customer_id, $newVehicleId);
@@ -273,7 +274,7 @@ final class PromotionCardService
                     ->lockForUpdate()->find($assignment->offer_id);
                 $this->offers->assertNoOverlappingAssignment(
                     $tenantId, (int) $offer->id, (int) $card->customer_id,
-                    $newVehicleId, now()->toDateString(), $assignment->ends_on,
+                    $newVehicleId, $today, $assignment->ends_on,
                 );
                 DB::table('promotion_offer_assignments')->where('id', $assignment->id)->update([
                     'status' => PromotionStatus::Transferred->value,
@@ -286,7 +287,7 @@ final class PromotionCardService
                     'customer_id' => $card->customer_id,
                     'vehicle_id' => $newVehicleId,
                     'card_id' => $cardId,
-                    'starts_on' => now()->toDateString(),
+                    'starts_on' => $today,
                     'ends_on' => $assignment->ends_on,
                     'status' => PromotionStatus::Active->value,
                     'row_version' => 1,
@@ -315,7 +316,8 @@ final class PromotionCardService
             if (in_array($card->status, [PromotionStatus::Ended->value, PromotionStatus::Exhausted->value], true)) {
                 throw new ConflictHttpException('An ended card cannot be reactivated.');
             }
-            if ($status === PromotionStatus::Active->value && $card->expires_on < now()->toDateString()) {
+            $today = $this->offers->today($tenantId, $organizationUnitId);
+            if ($status === PromotionStatus::Active->value && $card->expires_on < $today) {
                 throw new ConflictHttpException('An expired card cannot be reactivated.');
             }
             if ($status === PromotionStatus::Active->value) {
@@ -330,7 +332,7 @@ final class PromotionCardService
                         (int) $assignment->offer_id,
                         (int) $assignment->customer_id,
                         $assignment->vehicle_id === null ? null : (int) $assignment->vehicle_id,
-                        now()->toDateString(),
+                        $today,
                         $assignment->ends_on,
                         (int) $assignment->id,
                     );

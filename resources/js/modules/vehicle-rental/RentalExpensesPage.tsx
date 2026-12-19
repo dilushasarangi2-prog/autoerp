@@ -292,6 +292,9 @@ export default function RentalExpensesPage() {
                     {selected.allocations && selected.allocations.length > 0 && (
                         <div className="space-y-2">
                             <h3 className="text-sm font-semibold text-slate-900">Expense Allocations</h3>
+                            <p className="text-xs text-slate-600">
+                                Confirmed customer recoveries and owner deductions automatically consolidate into the agreement&apos;s next Billing Cycle Invoice or Owner Settlement Bill. Use &quot;Bill Customer&quot; only if a standalone document is required outside a cycle.
+                            </p>
                             <div className="overflow-x-auto rounded-lg border border-slate-200">
                                 <table className="w-full text-left text-xs">
                                     <thead>

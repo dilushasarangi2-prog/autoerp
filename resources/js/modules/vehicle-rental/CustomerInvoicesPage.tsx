@@ -74,6 +74,7 @@ export default function CustomerInvoicesPage() {
     const [invoiceCreateOpen, setInvoiceCreateOpen] = useState(false);
     const [quotationPreviewOpen, setQuotationPreviewOpen] = useState(false);
     const [prefilledAgreementId, setPrefilledAgreementId] = useState<number | undefined>(undefined);
+    const [prefilledPeriod, setPrefilledPeriod] = useState<{ from?: string; until?: string }>({});
 
     // Draft Editing
     const [editingDoc, setEditingDoc] = useState<RentalBillingDocument | null>(null);
@@ -197,8 +198,10 @@ export default function CustomerInvoicesPage() {
         }
     };
 
-    const handleCreateFromQuotation = (agreementId: number, _periodFrom: string, _periodUntil: string) => {
+    const handleCreateFromQuotation = (agreementId: number, periodFrom: string, periodUntil: string) => {
         setPrefilledAgreementId(agreementId);
+        setPrefilledPeriod({ from: periodFrom || undefined, until: periodUntil || undefined });
+        setQuotationPreviewOpen(false);
         setInvoiceCreateOpen(true);
     };
 
@@ -224,6 +227,7 @@ export default function CustomerInvoicesPage() {
                                 variant="primary"
                                 onClick={() => {
                                     setPrefilledAgreementId(undefined);
+                                    setPrefilledPeriod({});
                                     setInvoiceCreateOpen(true);
                                 }}
                             >
@@ -532,9 +536,12 @@ export default function CustomerInvoicesPage() {
             <RentalInvoiceCreateModal
                 open={invoiceCreateOpen}
                 initialAgreementId={prefilledAgreementId}
+                initialPeriodFrom={prefilledPeriod.from}
+                initialPeriodUntil={prefilledPeriod.until}
                 onClose={() => {
                     setInvoiceCreateOpen(false);
                     setPrefilledAgreementId(undefined);
+                    setPrefilledPeriod({});
                 }}
                 onInvoiceCreated={() => {
                     loadDocuments();

@@ -49,7 +49,7 @@ final class PromotionRuntimeService implements JobPromotionHandlerInterface
     public function available(int $tenantId, ?int $organizationUnitId, int $customerId, int $vehicleId): array
     {
         $this->offers->customerVehicle($tenantId, $organizationUnitId, $customerId, $vehicleId);
-        $today = now()->toDateString();
+        $today = $this->offers->today($tenantId, $organizationUnitId);
         $cards = DB::table('promotion_cards as card')
             ->join('promotion_card_templates as template', 'template.id', '=', 'card.template_id')
             ->where('card.tenant_id', $tenantId)->where('card.customer_id', $customerId)
@@ -393,14 +393,15 @@ final class PromotionRuntimeService implements JobPromotionHandlerInterface
                 || $this->math->compare($serviceBase, $wholeJobDiscount) <= 0) {
                 continue;
             }
+            $today = $this->offers->today($tenantId, $job->organization_unit_id !== null ? (int) $job->organization_unit_id : null);
             $assignments = DB::table('promotion_offer_assignments as assignment')
                 ->join('promotion_offers as offer', 'offer.id', '=', 'assignment.offer_id')
                 ->where('assignment.tenant_id', $tenantId)->where('assignment.customer_id', $job->customer_id)
                 ->where('offer.qualifying_item_id', $line->item_id)
                 ->where('assignment.status', PromotionStatus::Active->value)
                 ->where('offer.status', PromotionStatus::Active->value)
-                ->where('assignment.starts_on', '<=', now()->toDateString())
-                ->where(fn ($query) => $query->whereNull('assignment.ends_on')->orWhere('assignment.ends_on', '>=', now()->toDateString()))
+                ->where('assignment.starts_on', '<=', $today)
+                ->where(fn ($query) => $query->whereNull('assignment.ends_on')->orWhere('assignment.ends_on', '>=', $today))
                 ->where(function ($query) use ($job): void {
                     $query->whereNull('assignment.vehicle_id')->orWhere('assignment.vehicle_id', $job->vehicle_id);
                 })->orderBy('assignment.id')->lockForUpdate()->get(['assignment.*']);
@@ -452,7 +453,10 @@ final class PromotionRuntimeService implements JobPromotionHandlerInterface
             ->where('event.tenant_id', $tenantId)->where('line.invoice_id', $invoiceId)
             ->where('event.event_type', PromotionEventType::Qualification->value)->get(['event.*']);
         foreach ($qualifications as $event) {
-            if (DB::table('promotion_qualification_events')->where('reverses_event_id', $event->id)->exists()) {
+            if (DB::table('promotion_qualification_events')
+                ->where('tenant_id', $tenantId)
+                ->where('reverses_event_id', $event->id)
+                ->exists()) {
                 continue;
             }
             DB::table('promotion_qualification_events')->insert([
@@ -469,7 +473,10 @@ final class PromotionRuntimeService implements JobPromotionHandlerInterface
             ->where('event.tenant_id', $tenantId)->where('line.invoice_id', $invoiceId)
             ->where('event.event_type', PromotionEventType::Redemption->value)->get(['event.*']);
         foreach ($redemptions as $event) {
-            if (DB::table('promotion_redemption_events')->where('reverses_event_id', $event->id)->exists()) {
+            if (DB::table('promotion_redemption_events')
+                ->where('tenant_id', $tenantId)
+                ->where('reverses_event_id', $event->id)
+                ->exists()) {
                 continue;
             }
             DB::table('promotion_redemption_events')->insert([
@@ -503,7 +510,7 @@ final class PromotionRuntimeService implements JobPromotionHandlerInterface
 
     private function resolveChoice(int $tenantId, VehicleServiceJob $job, VehicleServiceJobLine $line, array $input): array
     {
-        $today = now()->toDateString();
+        $today = $this->offers->today($tenantId, $job->organization_unit_id !== null ? (int) $job->organization_unit_id : null);
         $base = $this->math->sub($this->math->mul((string) $line->quantity, (string) $line->unit_price), (string) $line->discount_amount);
         if ($this->math->compare($base, self::ZERO) <= 0) {
             throw new InvalidArgumentException('This line has no remaining amount for an automatic offer.');
@@ -615,13 +622,14 @@ final class PromotionRuntimeService implements JobPromotionHandlerInterface
             && $this->math->compare($progress['redeemed_rewards'], (string) $offer->reward_quantity) >= 0;
         $nextStatus = $completed ? PromotionStatus::Exhausted->value : PromotionStatus::Active->value;
         if ($nextStatus === PromotionStatus::Active->value && $assignment->status === PromotionStatus::Exhausted->value) {
+            $today = $this->offers->today($tenantId);
             $successorExists = DB::table('promotion_offer_assignments')->where('tenant_id', $tenantId)
                 ->where('offer_id', $assignment->offer_id)
                 ->where('customer_id', $assignment->customer_id)
                 ->where('vehicle_id', $assignment->vehicle_id)
                 ->where('id', '!=', $assignmentId)
                 ->where('status', PromotionStatus::Active->value)
-                ->where(fn ($query) => $query->whereNull('ends_on')->orWhere('ends_on', '>=', now()->toDateString()))
+                ->where(fn ($query) => $query->whereNull('ends_on')->orWhere('ends_on', '>=', $today))
                 ->exists();
             if ($successorExists) {
                 return;

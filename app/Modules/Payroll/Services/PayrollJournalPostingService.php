@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace Modules\Payroll\Services;
 
 use InvalidArgumentException;
+use Modules\Core\Contracts\TimezoneResolverInterface;
 use Modules\Core\Services\DecimalMath;
 use Modules\Finance\Contracts\FinancePostingInterface;
 use Modules\Finance\Contracts\FinanceSourceReversalInterface;
@@ -30,13 +31,16 @@ final class PayrollJournalPostingService
         private readonly FinancePostingInterface $financePostings,
         private readonly FinanceSourceReversalInterface $financeReversals,
         private readonly DecimalMath $math,
+        private readonly ?TimezoneResolverInterface $timezoneResolver = null,
     ) {}
 
     public function postPayRun(PayrollPayRun $payRun, int $postedBy): int
     {
         $period = $payRun->period;
-        $payoutDate = $period?->payout_date?->toDateString() ?? now()->toDateString();
         $tenantId = (int) $payRun->tenant_id;
+        $payoutDate = $period?->payout_date?->toDateString()
+            ?? ($this->timezoneResolver?->todayDateString($tenantId, $payRun->organization_unit_id !== null ? (int) $payRun->organization_unit_id : null)
+                ?? now()->toDateString());
         $orgUnitId = (int) ($payRun->organization_unit_id ?? 0);
 
         $currencyId = TenantModel::query()->whereKey($tenantId)->value('base_currency_id');

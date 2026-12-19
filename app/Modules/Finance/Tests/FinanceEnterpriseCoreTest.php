@@ -58,6 +58,50 @@ final class FinanceEnterpriseCoreTest extends TestCase
         $this->assertSame('300.000000', $ap['total']);
     }
 
+    public function test_aging_report_excludes_deleted_invoices_avoids_credit_source_collisions_and_converts_currency(): void
+    {
+        [$tenantId] = $this->context();
+        $usdId = CurrencyFixture::create(['code' => 'USD']);
+
+        $this->invoice($tenantId, 'AR-LIVE-FX', 'outbound', '2026-06-20', '2026-07-05', '100.000000', $usdId, '300.000000');
+        $deletedId = (int) DB::table('invoices')->insertGetId([
+            'tenant_id' => $tenantId,
+            'invoice_number' => 'AR-DELETED',
+            'invoice_type' => 'sales',
+            'direction' => 'outbound',
+            'invoice_date' => '2026-06-20',
+            'due_date' => '2026-07-05',
+            'status' => 'posted',
+            'grand_total' => '500.000000',
+            'balance_due' => '500.000000',
+            'exchange_rate' => '1.000000',
+            'deleted_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('invoice_balances')->insert([
+            'tenant_id' => $tenantId,
+            'invoice_id' => $deletedId,
+            'invoice_total' => '500.000000',
+            'paid_amount' => '0.000000',
+            'credit_allocated_amount' => '0.000000',
+            'debit_allocated_amount' => '0.000000',
+            'refunded_amount' => '0.000000',
+            'remaining_amount' => '500.000000',
+            'status' => 'unpaid',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $ar = app(AgingReportService::class)->receivables($tenantId, null, '2026-06-30');
+        $this->assertSame('30000.000000', $ar['total']);
+        $this->assertCount(1, $ar['rows']);
+        $this->assertSame('100.000000', $ar['rows'][0]['remaining_amount']);
+        $this->assertSame('30000.000000', $ar['rows'][0]['base_remaining_amount']);
+        $this->assertSame('USD', $ar['rows'][0]['currency_code']);
+        $this->assertSame('100.000000', $ar['by_currency'][0]['total']);
+    }
+
     public function test_currency_revaluation_posts_through_profile_mappings(): void
     {
         [$tenantId, $bank, , , $gain, $loss] = $this->context();
@@ -308,12 +352,16 @@ final class FinanceEnterpriseCoreTest extends TestCase
         string $invoiceDate,
         string $dueDate,
         string $remaining,
+        ?int $currencyId = null,
+        string $exchangeRate = '1.000000',
     ): void {
         $invoiceId = (int) DB::table('invoices')->insertGetId([
             'tenant_id' => $tenantId,
             'invoice_number' => $number,
             'invoice_type' => $direction === 'outbound' ? 'sales' : 'purchase',
             'direction' => $direction,
+            'currency_id' => $currencyId,
+            'exchange_rate' => $exchangeRate,
             'invoice_date' => $invoiceDate,
             'due_date' => $dueDate,
             'status' => 'posted',

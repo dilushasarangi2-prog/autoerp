@@ -22,6 +22,7 @@ import { Tabs } from '@/shared/components/Tabs';
 import { isPositiveDecimal } from '@/shared/utils/decimal';
 import { businessDateInputValue, formatBusinessDate } from '@/shared/utils/businessDate';
 import { AgreementKind, type Agreement } from './agreements';
+import * as agreementApi from './agreementApi';
 import {
     createBillingCycle,
     getBillingCycle,
@@ -32,6 +33,7 @@ import {
     finalizeBillingCycle,
     getEligibleCycleCharts,
     getBillingCycleExportUrl,
+    type AgreementAdjustmentItem,
     type BillingCycle,
     type BillingCycleItem,
     type BillingCyclePreview,
@@ -47,6 +49,8 @@ interface Props {
     kind: AgreementKind;
     agreement: Agreement;
     cycle?: BillingCycle | null;
+    initialPeriodFrom?: string;
+    initialPeriodUntil?: string;
     startWithCompleteInvoice?: boolean;
     onCycleUpdated?: (cycle: BillingCycle) => void;
 }
@@ -67,6 +71,8 @@ export function BillingCycleWizardModal({
     kind,
     agreement,
     cycle: initialCycle,
+    initialPeriodFrom,
+    initialPeriodUntil,
     startWithCompleteInvoice = false,
     onCycleUpdated,
 }: Props) {
@@ -76,11 +82,12 @@ export function BillingCycleWizardModal({
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<ApiError | null>(null);
     const [feedback, setFeedback] = useState<string | null>(null);
+    const [queuedAdjustments, setQueuedAdjustments] = useState<AgreementAdjustmentItem[]>([]);
 
     // Create Cycle Form State
     const today = businessDateInputValue();
-    const [periodFrom, setPeriodFrom] = useState(agreement.starts_on ?? today);
-    const [periodUntil, setPeriodUntil] = useState(agreement.ends_on ?? today);
+    const [periodFrom, setPeriodFrom] = useState(initialPeriodFrom || agreement.starts_on || today);
+    const [periodUntil, setPeriodUntil] = useState(initialPeriodUntil || agreement.ends_on || today);
     const [billingMode, setBillingMode] = useState(startWithCompleteInvoice ? 'with_running_chart' : 'without_running_chart');
     const [finalizationMode, setFinalizationMode] = useState(startWithCompleteInvoice ? 'consolidated_revision' : 'supplementary_invoice');
     const [issueInitialInvoice, setIssueInitialInvoice] = useState(!startWithCompleteInvoice);
@@ -141,11 +148,29 @@ export function BillingCycleWizardModal({
                     setSelectedChartIds(new Set(initialCycle.charts.map(c => c.running_chart_id)));
                 }
             } else {
-                setPeriodFrom(agreement.starts_on ?? today);
-                setPeriodUntil(agreement.ends_on ?? today);
+                setPeriodFrom(initialPeriodFrom || agreement.starts_on || today);
+                setPeriodUntil(initialPeriodUntil || agreement.ends_on || today);
             }
         });
-    }, [initialCycle, agreement, today]);
+    }, [initialCycle, agreement, today, initialPeriodFrom, initialPeriodUntil]);
+
+    useEffect(() => {
+        if (!open || !Object.hasOwn(agreementApi, 'listAgreementAdjustments') || typeof agreementApi.listAgreementAdjustments !== 'function') return;
+        let cancelled = false;
+        agreementApi.listAgreementAdjustments({
+            agreement_id: agreement.id,
+            kind: kind === AgreementKind.Customer ? 'customer' : 'owner',
+            status: 'authorized',
+            per_page: 50,
+        })
+            .then(res => {
+                if (!cancelled) setQueuedAdjustments(res.data ?? []);
+            })
+            .catch(() => {
+                if (!cancelled) setQueuedAdjustments([]);
+            });
+        return () => { cancelled = true; };
+    }, [open, agreement.id, kind, currentCycle?.id]);
 
     const cur = agreement.currency.code;
 
@@ -420,88 +445,192 @@ export function BillingCycleWizardModal({
                             />
                         </div>
 
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                            <Select
-                                label="Billing Mode"
-                                value={billingMode}
-                                onChange={e => setBillingMode(e.target.value)}
-                                options={[
-                                    { value: 'without_running_chart', label: 'Agreement charges without running charts' },
-                                    { value: 'with_running_chart', label: 'Agreement charges and finalized running charts' },
-                                ]}
-                                required
-                            />
-                            <Select
-                                label="Finalization Mode Strategy"
-                                value={finalizationMode}
-                                onChange={e => setFinalizationMode(e.target.value)}
-                                disabled={useExistingBase}
-                                options={[
-                                    { value: 'supplementary_invoice', label: 'Mode A: Supplementary Usage Invoice' },
-                                    { value: 'consolidated_revision', label: 'Mode B: Consolidated Revision & Credit Note' },
-                                ]}
-                                required
-                            />
-                        </div>
-
-                        <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 space-y-3">
-                            {kind === AgreementKind.Customer && (
-                                <label className="flex items-start gap-2 text-sm text-slate-900">
-                                    <input
-                                        type="checkbox"
-                                        checked={useExistingBase}
-                                        onChange={event => {
-                                            setUseExistingBase(event.target.checked);
-                                            if (event.target.checked) setFinalizationMode('supplementary_invoice');
-                                        }}
-                                        className="mt-1 rounded border-slate-300"
-                                    />
-                                    <span>
-                                        <span className="font-semibold">Use an existing base rent invoice</span>
-                                        <span className="block text-xs text-slate-600">Enter its exact coverage dates to keep the existing invoice and bill the difference separately.</span>
-                                    </span>
-                                </label>
-                            )}
-                            {!useExistingBase && <>
-                            <label className="flex items-center gap-2 cursor-pointer text-sm font-semibold text-slate-900">
-                                <input
-                                    type="checkbox"
-                                    checked={issueInitialInvoice}
-                                    onChange={e => setIssueInitialInvoice(e.target.checked)}
-                                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                                />
-                                Issue Initial Base Rent Invoice (Stage 1) Immediately
-                            </label>
-                            <p className="text-xs text-slate-600">
-                                Create a draft for base rent now and review usage, charges, and allowances before you finalize the cycle.
-                            </p>
-
-                            {issueInitialInvoice && (
-                                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 pt-2 border-t border-blue-100">
+                        {startWithCompleteInvoice ? (
+                            <div className="space-y-3">
+                                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs text-emerald-950 space-y-1">
+                                    <p className="font-semibold text-emerald-900">Single Consolidated Invoice Workflow</p>
+                                    <p>
+                                        Consolidates base rent, finalized running charts (excess KM, OT, night-outs), expense recoveries, queued adjustments, and taxes into one detailed invoice for this agreement period.
+                                    </p>
+                                    {queuedAdjustments.length > 0 && (
+                                        <p className="font-semibold text-emerald-800 pt-1">
+                                            {queuedAdjustments.length} pending queued adjustment{queuedAdjustments.length === 1 ? '' : 's'} will be included automatically.
+                                        </p>
+                                    )}
+                                </div>
+                                {!useExistingBase && (
                                     <Input
-                                        label="Invoice Date"
-                                        type="date"
-                                        value={invoiceDate}
-                                        onChange={e => setInvoiceDate(e.target.value)}
+                                        label="Exchange rate to base currency"
+                                        inputMode="decimal"
+                                        value={exchangeRate}
+                                        onChange={event => setExchangeRate(event.target.value)}
                                         required
                                     />
-                                    <Input
-                                        label="Due Date (Optional)"
-                                        type="date"
-                                        value={dueDate}
-                                        onChange={e => setDueDate(e.target.value)}
+                                )}
+                                <details className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                                    <summary className="cursor-pointer text-xs font-semibold text-slate-700">
+                                        Advanced Strategy (Two-Stage Billing or Existing Base Invoice)
+                                    </summary>
+                                    <div className="mt-3 space-y-3">
+                                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                            <Select
+                                                label="Billing Mode"
+                                                value={billingMode}
+                                                onChange={e => setBillingMode(e.target.value)}
+                                                options={[
+                                                    { value: 'without_running_chart', label: 'Agreement charges without running charts' },
+                                                    { value: 'with_running_chart', label: 'Agreement charges and finalized running charts' },
+                                                ]}
+                                                required
+                                            />
+                                            <Select
+                                                label="Finalization Mode Strategy"
+                                                value={finalizationMode}
+                                                onChange={e => setFinalizationMode(e.target.value)}
+                                                disabled={useExistingBase}
+                                                options={[
+                                                    { value: 'supplementary_invoice', label: 'Mode A: Supplementary Usage Invoice' },
+                                                    { value: 'consolidated_revision', label: 'Mode B: Consolidated Revision & Credit Note' },
+                                                ]}
+                                                required
+                                            />
+                                        </div>
+                                        {kind === AgreementKind.Customer && (
+                                            <label className="flex items-start gap-2 text-sm text-slate-900">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={useExistingBase}
+                                                    onChange={event => {
+                                                        setUseExistingBase(event.target.checked);
+                                                        if (event.target.checked) setFinalizationMode('supplementary_invoice');
+                                                    }}
+                                                    className="mt-1 rounded border-slate-300"
+                                                />
+                                                <span>
+                                                    <span className="font-semibold">Use an existing base rent invoice</span>
+                                                    <span className="block text-xs text-slate-600">Enter its exact coverage dates to keep the existing invoice and bill the difference separately.</span>
+                                                </span>
+                                            </label>
+                                        )}
+                                        {!useExistingBase && (
+                                            <>
+                                                <label className="flex items-center gap-2 cursor-pointer text-sm font-semibold text-slate-900">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={issueInitialInvoice}
+                                                        onChange={e => setIssueInitialInvoice(e.target.checked)}
+                                                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                                    />
+                                                    Issue Initial Base Rent Invoice (Stage 1) Immediately
+                                                </label>
+                                                {issueInitialInvoice && (
+                                                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 pt-2 border-t border-slate-200">
+                                                        <Input
+                                                            label="Invoice Date"
+                                                            type="date"
+                                                            value={invoiceDate}
+                                                            onChange={e => setInvoiceDate(e.target.value)}
+                                                            required
+                                                        />
+                                                        <Input
+                                                            label="Due Date (Optional)"
+                                                            type="date"
+                                                            value={dueDate}
+                                                            onChange={e => setDueDate(e.target.value)}
+                                                        />
+                                                    </div>
+                                                )}
+                                            </>
+                                        )}
+                                    </div>
+                                </details>
+                            </div>
+                        ) : (
+                            <>
+                                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                    <Select
+                                        label="Billing Mode"
+                                        value={billingMode}
+                                        onChange={e => setBillingMode(e.target.value)}
+                                        options={[
+                                            { value: 'without_running_chart', label: 'Agreement charges without running charts' },
+                                            { value: 'with_running_chart', label: 'Agreement charges and finalized running charts' },
+                                        ]}
+                                        required
+                                    />
+                                    <Select
+                                        label="Finalization Mode Strategy"
+                                        value={finalizationMode}
+                                        onChange={e => setFinalizationMode(e.target.value)}
+                                        disabled={useExistingBase}
+                                        options={[
+                                            { value: 'supplementary_invoice', label: 'Mode A: Supplementary Usage Invoice' },
+                                            { value: 'consolidated_revision', label: 'Mode B: Consolidated Revision & Credit Note' },
+                                        ]}
+                                        required
                                     />
                                 </div>
-                            )}
-                            <Input
-                                label="Exchange rate to base currency"
-                                inputMode="decimal"
-                                value={exchangeRate}
-                                onChange={event => setExchangeRate(event.target.value)}
-                                required
-                            />
-                            </>}
-                        </div>
+
+                                <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 space-y-3">
+                                    {kind === AgreementKind.Customer && (
+                                        <label className="flex items-start gap-2 text-sm text-slate-900">
+                                            <input
+                                                type="checkbox"
+                                                checked={useExistingBase}
+                                                onChange={event => {
+                                                    setUseExistingBase(event.target.checked);
+                                                    if (event.target.checked) setFinalizationMode('supplementary_invoice');
+                                                }}
+                                                className="mt-1 rounded border-slate-300"
+                                            />
+                                            <span>
+                                                <span className="font-semibold">Use an existing base rent invoice</span>
+                                                <span className="block text-xs text-slate-600">Enter its exact coverage dates to keep the existing invoice and bill the difference separately.</span>
+                                            </span>
+                                        </label>
+                                    )}
+                                    {!useExistingBase && <>
+                                    <label className="flex items-center gap-2 cursor-pointer text-sm font-semibold text-slate-900">
+                                        <input
+                                            type="checkbox"
+                                            checked={issueInitialInvoice}
+                                            onChange={e => setIssueInitialInvoice(e.target.checked)}
+                                            className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                        />
+                                        Issue Initial Base Rent Invoice (Stage 1) Immediately
+                                    </label>
+                                    <p className="text-xs text-slate-600">
+                                        Create a draft for base rent now and review usage, charges, and allowances before you finalize the cycle.
+                                    </p>
+
+                                    {issueInitialInvoice && (
+                                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 pt-2 border-t border-blue-100">
+                                            <Input
+                                                label="Invoice Date"
+                                                type="date"
+                                                value={invoiceDate}
+                                                onChange={e => setInvoiceDate(e.target.value)}
+                                                required
+                                            />
+                                            <Input
+                                                label="Due Date (Optional)"
+                                                type="date"
+                                                value={dueDate}
+                                                onChange={e => setDueDate(e.target.value)}
+                                            />
+                                        </div>
+                                    )}
+                                    <Input
+                                        label="Exchange rate to base currency"
+                                        inputMode="decimal"
+                                        value={exchangeRate}
+                                        onChange={event => setExchangeRate(event.target.value)}
+                                        required
+                                    />
+                                    </>}
+                                </div>
+                            </>
+                        )}
 
                         <Textarea
                             label="Cycle Notes / Instructions"
@@ -676,6 +805,12 @@ export function BillingCycleWizardModal({
                                     <LoadingState label="Loading eligible running charts for period..." />
                                 )}
 
+                                {!isFinalized && !candidateLoading && candidateCharts.length === 0 && currentCycle.billing_mode === 'with_running_chart' && (
+                                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900" role="status">
+                                        No finalized running charts were found for this period. Finalize at least one running chart before attaching, or cancel this draft cycle and choose &quot;Agreement charges without running charts&quot; under Advanced Strategy to bill base rent and queued adjustments without trips.
+                                    </div>
+                                )}
+
                                 {!isFinalized && !candidateLoading && candidateCharts.length > 0 && (
                                     <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-4">
                                         <span className="text-xs font-bold text-slate-700 block">
@@ -816,6 +951,23 @@ export function BillingCycleWizardModal({
                         {/* Tab 3: Additions & Deductions */}
                         {activeTab === 'items' && !loading && (
                             <div className="space-y-4">
+                                {queuedAdjustments.length > 0 && (
+                                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 text-xs text-emerald-950 space-y-1">
+                                        <p className="font-semibold text-emerald-900">
+                                            Queued Agreement Adjustments ({queuedAdjustments.length} pending)
+                                        </p>
+                                        <p className="text-emerald-800">
+                                            Pending adjustments automatically sync into this cycle when charts are saved or upon preview/finalization:
+                                        </p>
+                                        <ul className="list-disc pl-4 space-y-0.5 text-emerald-900">
+                                            {queuedAdjustments.map(adj => (
+                                                <li key={adj.id}>
+                                                    <span className="font-semibold">{adj.reference}</span> · {adj.adjustment_type === 'debit_note' ? '+' : '-'} <MoneyDisplay value={adj.amount} currency={cur} preservePrecision /> · {adj.reason}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
                                 {!isFinalized && (
                                     <form onSubmit={handleAddItem} className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
                                         <h4 className="text-sm font-bold text-slate-900">Add Line Item Adjustment</h4>

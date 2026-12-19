@@ -13,12 +13,16 @@ declare(strict_types=1);
 namespace Modules\Inventory\Services;
 
 use Illuminate\Support\Facades\DB;
+use Modules\Core\Contracts\TimezoneResolverInterface;
 use Modules\Core\Services\DecimalMath;
 use Modules\Inventory\Enums\BatchStatus;
 
 final class WarehouseItemAvailabilityLookup
 {
-    public function __construct(private readonly DecimalMath $math) {}
+    public function __construct(
+        private readonly DecimalMath $math,
+        private readonly ?TimezoneResolverInterface $timezoneResolver = null,
+    ) {}
 
     /** @param list<int> $itemIds
      * @return array<int, string>
@@ -75,6 +79,10 @@ final class WarehouseItemAvailabilityLookup
             return [];
         }
 
+        $today = $this->timezoneResolver !== null
+            ? $this->timezoneResolver->todayDateString($tenantId, $organizationUnitId)
+            : now()->toDateString();
+
         $query = DB::table('inventory_batches as batches')
             ->join('inventory_stock_balances as balances', 'balances.batch_id', '=', 'batches.id')
             ->select('batches.id', 'batches.item_id', 'batches.batch_number', 'batches.lot_number')
@@ -85,9 +93,9 @@ final class WarehouseItemAvailabilityLookup
             ->whereIn('batches.item_id', $itemIds)
             ->where('batches.status', BatchStatus::Active->value)
             ->whereNull('batches.deleted_at')
-            ->where(static function ($expiry): void {
+            ->where(static function ($expiry) use ($today): void {
                 $expiry->whereNull('batches.expiry_date')
-                    ->orWhereDate('batches.expiry_date', '>=', now()->toDateString());
+                    ->orWhereDate('batches.expiry_date', '>=', $today);
             })
             ->groupBy('batches.id', 'batches.item_id', 'batches.batch_number', 'batches.lot_number')
             ->havingRaw('SUM(balances.quantity_available) > 0')

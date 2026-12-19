@@ -131,9 +131,9 @@ final class PurchaseAdjustmentAllocationService
         return $this->ledger->effectiveRecognizedForInvoiceAdjustment($source, $invoiceAdjustment);
     }
 
-    public function releaseForTarget(string $targetType, int $targetId, string $eventType): void
+    public function releaseForTarget(string $targetType, int $targetId, string $eventType, ?int $tenantId = null): void
     {
-        $this->ledger->reverseForTarget($targetType, $targetId, $eventType);
+        $this->ledger->reverseForTarget($targetType, $targetId, $eventType, $tenantId);
     }
 
     public function recordManualPlanForOrder(PurchaseHeaderAdjustment $origin, PurchaseOrder $order, string $fieldPrefix): void

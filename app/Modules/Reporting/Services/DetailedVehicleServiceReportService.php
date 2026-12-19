@@ -130,18 +130,25 @@ final class DetailedVehicleServiceReportService
         $this->organizationScope($employeeTotals, 'assignment_jobs.organization_unit_id', $organizationUnitId);
 
         $invoiceTotals = DB::table('vehicle_service_invoice_links as links')
-            ->join('invoices', 'invoices.id', '=', 'links.invoice_id')
-            ->leftJoin('invoice_balances as balances', 'balances.invoice_id', '=', 'invoices.id')
+            ->join('invoices', function ($join): void {
+                $join->on('invoices.id', '=', 'links.invoice_id')
+                    ->on('invoices.tenant_id', '=', 'links.tenant_id');
+            })
+            ->leftJoin('invoice_balances as balances', function ($join): void {
+                $join->on('balances.invoice_id', '=', 'invoices.id')
+                    ->on('balances.tenant_id', '=', 'invoices.tenant_id');
+            })
             ->where('links.tenant_id', $tenantId)
             ->where('links.status', 'active')
             ->whereNull('invoices.deleted_at')
+            ->whereNotIn('invoices.status', ['cancelled', 'void', 'reversed'])
             ->selectRaw(
                 'links.vehicle_service_job_id, COUNT(DISTINCT invoices.id) as invoice_count, '
                 ."SUM(CASE WHEN invoices.status IN ('draft', 'approved') THEN 1 ELSE 0 END) as draft_invoice_count, "
                 ."SUM(CASE WHEN invoices.status IN ('posted', 'partially_paid', 'paid') THEN 1 ELSE 0 END) as posted_invoice_count, "
-                .'COALESCE(SUM(links.invoice_total), 0) as invoice_total, '
-                .'COALESCE(SUM(balances.paid_amount), 0) as paid_total, '
-                .'COALESCE(SUM(balances.remaining_amount), 0) as balance_due'
+                ."COALESCE(SUM(CASE WHEN invoices.status IN ('posted', 'partially_paid', 'paid') THEN links.invoice_total ELSE 0 END), 0) as invoice_total, "
+                ."COALESCE(SUM(CASE WHEN invoices.status IN ('posted', 'partially_paid', 'paid') THEN balances.paid_amount ELSE 0 END), 0) as paid_total, "
+                ."COALESCE(SUM(CASE WHEN invoices.status IN ('posted', 'partially_paid', 'paid') THEN balances.remaining_amount ELSE 0 END), 0) as balance_due"
             )
             ->groupBy('links.vehicle_service_job_id');
         $this->organizationScope($invoiceTotals, 'links.organization_unit_id', $organizationUnitId);

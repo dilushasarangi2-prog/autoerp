@@ -62,7 +62,6 @@ final class PurchaseAdjustmentAllocationLedger
         }
 
         $order->loadMissing('lines');
-        $linesByClientKey = [];
         $linesById = [];
         foreach ($order->lines as $line) {
             if (! $line instanceof PurchaseOrderLine) {
@@ -87,10 +86,8 @@ final class PurchaseAdjustmentAllocationLedger
                 $line = $linesById[(int) $row['purchase_order_line_id']] ?? null;
             } else {
                 $clientKey = (string) $row['client_line_key'];
-                if (! isset($linesByClientKey[$clientKey])) {
-                    $lineNumber = $this->lineNumberFromClientKey($clientKey);
-                    $line = $lineNumber === null ? null : $order->lines->firstWhere('line_number', $lineNumber);
-                }
+                $lineNumber = $this->lineNumberFromClientKey($clientKey);
+                $line = $lineNumber === null ? null : $order->lines->firstWhere('line_number', $lineNumber);
             }
 
             if (! $line instanceof PurchaseOrderLine) {
@@ -223,9 +220,10 @@ final class PurchaseAdjustmentAllocationLedger
         return $this->math->sub($this->math->normalize((string) $allocated), $this->math->normalize((string) $reversed));
     }
 
-    public function reverseForTarget(string $targetType, int $targetId, string $eventType): void
+    public function reverseForTarget(string $targetType, int $targetId, string $eventType, ?int $tenantId = null): void
     {
         $rows = PurchaseAdjustmentAllocation::query()
+            ->when($tenantId !== null, fn ($q) => $q->where('tenant_id', $tenantId))
             ->where('target_type', $targetType)
             ->where('target_id', $targetId)
             ->where('entry_type', 'allocation')
@@ -239,6 +237,7 @@ final class PurchaseAdjustmentAllocationLedger
                 continue;
             }
             $alreadyReversed = PurchaseAdjustmentAllocation::query()
+                ->where('tenant_id', (int) $row->tenant_id)
                 ->where('reversal_of_id', (int) $row->getKey())
                 ->where('entry_type', 'reversal')
                 ->lockForUpdate()

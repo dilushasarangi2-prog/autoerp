@@ -265,6 +265,10 @@ final class PayrollApiTest extends TestCase
         $payRunVersion = (int) $payRunResp->json('data.row_version');
         $this->withHeaders($headers)->postJson("/api/v1/payroll/pay-runs/{$payRunId}/calculate", [
             'tenant_id' => $tenantId,
+        ])->assertUnprocessable()->assertJsonValidationErrors(['expected_version']);
+
+        $this->withHeaders($headers)->postJson("/api/v1/payroll/pay-runs/{$payRunId}/calculate", [
+            'tenant_id' => $tenantId,
             'expected_version' => $payRunVersion + 99,
         ])->assertStatus(409);
 
@@ -288,6 +292,10 @@ final class PayrollApiTest extends TestCase
         $payRunVersion = (int) $recalcResp->json('data.row_version');
 
         // 8. Approve Pay Run
+        $this->withHeaders($headers)->postJson("/api/v1/payroll/pay-runs/{$payRunId}/approve", [
+            'tenant_id' => $tenantId,
+        ])->assertUnprocessable()->assertJsonValidationErrors(['expected_version']);
+
         $appResp = $this->withHeaders($headers)->postJson("/api/v1/payroll/pay-runs/{$payRunId}/approve", [
             'tenant_id' => $tenantId,
             'expected_version' => $payRunVersion,
@@ -297,6 +305,10 @@ final class PayrollApiTest extends TestCase
         $payRunVersion = (int) $appResp->json('data.row_version');
 
         // 9. Pay and Post to GL
+        $this->withHeaders($headers)->postJson("/api/v1/payroll/pay-runs/{$payRunId}/pay", [
+            'tenant_id' => $tenantId,
+        ])->assertUnprocessable()->assertJsonValidationErrors(['expected_version']);
+
         $payResp = $this->withHeaders($headers)->postJson("/api/v1/payroll/pay-runs/{$payRunId}/pay", [
             'tenant_id' => $tenantId,
             'expected_version' => $payRunVersion,
@@ -317,6 +329,11 @@ final class PayrollApiTest extends TestCase
         $this->assertNotEmpty($showSlip->json('data.items'));
 
         // 12. Reverse Pay Run
+        $this->withHeaders($headers)->postJson("/api/v1/payroll/pay-runs/{$payRunId}/reverse", [
+            'tenant_id' => $tenantId,
+            'reason' => 'Missing version check',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['expected_version']);
+
         $revResp = $this->withHeaders($headers)->postJson("/api/v1/payroll/pay-runs/{$payRunId}/reverse", [
             'tenant_id' => $tenantId,
             'expected_version' => $payRunVersion,

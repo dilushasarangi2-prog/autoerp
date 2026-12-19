@@ -100,16 +100,20 @@ final class VehicleRentalInvoiceRestorationHandler implements InvoiceSourceResto
                     $cycle->total_paid_amount = '0.000000';
                 }
                 $cycle->notes = trim(($cycle->notes ?? '')."\n[Supplementary {$action}]: Invoice #{$context->invoiceId} {$action}: {$reason}");
-            } elseif ($cycle->owner_agreement_id !== null && $cycle->initial_invoice_id === null && $cycle->final_invoice_id === $context->invoiceId) {
+            } elseif ($cycle->initial_invoice_id === null && $cycle->final_invoice_id === $context->invoiceId) {
                 $cycle->final_invoice_id = null;
                 $cycle->total_billed_amount = '0.000000';
                 $cycle->total_paid_amount = '0.000000';
                 $cycle->tax_amount = '0.000000';
-                $cycle->finalization_mode = BillingFinalizationMode::SupplementaryInvoice;
+                if ($cycle->owner_agreement_id !== null) {
+                    $cycle->finalization_mode = BillingFinalizationMode::SupplementaryInvoice;
+                }
                 $cycle->finalized_at = null;
                 $cycle->finalized_by = null;
                 $cycle->status = $cycle->charts()->exists() ? BillingCycleStatus::Stage2Attached : BillingCycleStatus::Draft;
-                $cycle->notes = trim(($cycle->notes ?? '')."\n[Owner Settlement {$action}]: Settlement bill #{$context->invoiceId} {$action}: {$reason}");
+                $label = $cycle->owner_agreement_id !== null ? "Owner Settlement {$action}" : "Consolidated {$action}";
+                $docLabel = $cycle->owner_agreement_id !== null ? 'Settlement bill' : 'Consolidated invoice';
+                $cycle->notes = trim(($cycle->notes ?? '')."\n[{$label}]: {$docLabel} #{$context->invoiceId} {$action}: {$reason}");
             } else {
                 $cycle->status = BillingCycleStatus::Cancelled;
                 $cycle->notes = trim(($cycle->notes ?? '')."\n[{$action}]: Invoice #{$context->invoiceId} {$action}: {$reason}");

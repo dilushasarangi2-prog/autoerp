@@ -165,4 +165,46 @@ describe('OwnerSettlementModal', () => {
             line_choices: [{ key: 'b'.repeat(64), amount: '4500', reason: 'Agreed rent correction' }],
         }));
     });
+
+    it('defers excess deductions to a future bill on click and unlocks draft creation', async () => {
+        const excessPreview: RentalOwnerBillPreview = {
+            ...billReview('500.000000'),
+            review_lines: [
+                {
+                    key: 'b'.repeat(64), label: 'Owner lease rent', formula: null,
+                    generated_amount: '5000', amount: '5000', reason: null, can_exclude: true, can_override: true, deduction: false,
+                },
+                {
+                    key: 'd'.repeat(64), label: 'Large maintenance deduction', formula: null,
+                    generated_amount: '5500', amount: '5500', reason: null, can_exclude: true, can_override: true, deduction: true,
+                },
+            ],
+        };
+        const deferredPreview: RentalOwnerBillPreview = {
+            ...billReview('0.000000'),
+            preview_token: 'e'.repeat(64),
+            review_lines: [
+                excessPreview.review_lines[0],
+                { ...excessPreview.review_lines[1], amount: null, reason: 'Deferred to future owner bill due to insufficient earnings' },
+            ],
+        };
+        vi.mocked(previewRentalOwnerBill).mockResolvedValueOnce(excessPreview).mockResolvedValueOnce(deferredPreview);
+
+        render(<OwnerSettlementModal open onClose={vi.fn()} ownerAgreementId={4} />);
+        fireEvent.click(screen.getByRole('button', { name: /Review owner bill/i }));
+        const deferBtn = await screen.findByRole('button', { name: 'Defer Excess Deductions to Future Bill' });
+        fireEvent.click(deferBtn);
+
+        await waitFor(() => {
+            expect(previewRentalOwnerBill).toHaveBeenLastCalledWith(expect.objectContaining({
+                owner_agreement_id: 4,
+                line_choices: [{
+                    key: 'd'.repeat(64),
+                    amount: null,
+                    reason: 'Deferred to future owner bill due to insufficient earnings',
+                }],
+            }));
+        });
+        expect(await screen.findByRole('button', { name: /Create owner bill draft/i })).toBeEnabled();
+    });
 });

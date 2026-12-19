@@ -21,6 +21,7 @@ vi.mock('./agreementApi', () => ({
     removeCycleItem: vi.fn(),
     previewCycleFinal: vi.fn(),
     finalizeBillingCycle: vi.fn(),
+    listAgreementAdjustments: vi.fn().mockResolvedValue({ data: [] }),
 }));
 
 const mockAgreement: Agreement = {
@@ -240,5 +241,47 @@ describe('BillingCycleWizardModal', () => {
         expect(agreementApi.finalizeBillingCycle).toHaveBeenCalledWith(25, expect.objectContaining({
             preview_token: 'c'.repeat(64), document_preview_token: 'd'.repeat(64), line_choices: choices,
         }), 1);
+    });
+
+    it('loads authorized queued adjustments for the agreement and displays them in the consolidated wizard', async () => {
+        vi.mocked(agreementApi.listAgreementAdjustments).mockResolvedValueOnce({
+            data: [{
+                id: 71,
+                row_version: 1,
+                reference: 'ADJ-00071',
+                customer_agreement_id: 10,
+                adjustment_type: 'credit_note',
+                adjustment_type_label: 'Credit Note',
+                category: 'downtime_compensation',
+                category_label: 'Downtime Compensation',
+                status: 'authorized',
+                amount: '2500.000000',
+                original_amount: '2500.000000',
+                tax_amount: '0.000000',
+                reason: 'Workshop downtime credit',
+            }],
+            meta: { current_page: 1, last_page: 1, per_page: 50, total: 1, from: 1, to: 1 },
+        });
+
+        render(
+            <BillingCycleWizardModal
+                open={true}
+                onClose={vi.fn()}
+                kind={AgreementKind.Customer}
+                agreement={mockAgreement}
+                startWithCompleteInvoice
+            />,
+        );
+
+        await waitFor(() => {
+            expect(agreementApi.listAgreementAdjustments).toHaveBeenCalledWith({
+                agreement_id: 10,
+                kind: 'customer',
+                status: 'authorized',
+                per_page: 50,
+            });
+        });
+
+        expect(await screen.findByText(/1 pending queued adjustment will be included automatically/i)).toBeInTheDocument();
     });
 });

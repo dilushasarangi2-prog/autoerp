@@ -17,6 +17,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use LogicException;
+use Modules\Core\Casts\UtcImmutableDateTime;
 use Modules\Core\Models\TenantOwnedModel;
 use Modules\Hr\Models\HrEmployee;
 use Modules\VehicleRental\Constants\AgreementFields;
@@ -37,8 +38,8 @@ final class RunningChart extends TenantOwnedModel
             'row_version' => 'integer',
             'vehicle_use_version' => 'integer',
             'driver_employee_id' => 'integer',
-            'starts_at' => 'immutable_datetime',
-            'ends_at' => 'immutable_datetime',
+            'starts_at' => UtcImmutableDateTime::class,
+            'ends_at' => UtcImmutableDateTime::class,
             'finalized_at' => 'immutable_datetime',
             'reversed_at' => 'immutable_datetime',
             'start_odometer' => 'decimal:'.AgreementFields::DECIMAL_SCALE,

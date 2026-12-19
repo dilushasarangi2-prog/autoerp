@@ -28,7 +28,7 @@ final class BaseRentBillingController
     public function store(AgreementRequest $request, string $kind, int $agreement): JsonResponse
     {
         try {
-            $invoice = $this->billing->create(AgreementKind::from($kind), $request->context(), $agreement, $request->all());
+            $invoice = $this->billing->create(AgreementKind::from($kind), $request->context(), $agreement, $request->validated());
         } catch (OverlappingBaseRentCharge $exception) {
             return $this->errors->forStatus($exception->getStatusCode(), $exception->getMessage(), ['overlapping_charges' => $exception->charges]);
         }
@@ -38,13 +38,13 @@ final class BaseRentBillingController
 
     public function reissue(AgreementRequest $request, string $kind, int $agreement, int $charge): JsonResponse
     {
-        return (new InvoiceResource($this->billing->reissue(AgreementKind::from($kind), $request->context(), $agreement, $charge, $request->all())))
+        return (new InvoiceResource($this->billing->reissue(AgreementKind::from($kind), $request->context(), $agreement, $charge, $request->validated())))
             ->response()->setStatusCode(Response::HTTP_CREATED);
     }
 
     public function void(AgreementRequest $request, string $kind, int $agreement, int $charge): JsonResponse
     {
-        $this->billing->void(AgreementKind::from($kind), $request->context(), $agreement, $charge, $request->all());
+        $this->billing->void(AgreementKind::from($kind), $request->context(), $agreement, $charge, $request->validated());
 
         return response()->json(null, Response::HTTP_NO_CONTENT);
     }

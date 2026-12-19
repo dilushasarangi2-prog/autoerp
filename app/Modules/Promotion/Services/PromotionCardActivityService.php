@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace Modules\Promotion\Services;
 
 use Illuminate\Support\Facades\DB;
+use Modules\Core\Contracts\TimezoneResolverInterface;
 use Modules\Core\Services\DecimalMath;
 use Modules\Promotion\Enums\PromotionStatus;
 
@@ -22,11 +23,12 @@ final class PromotionCardActivityService
         private readonly PromotionCardService $cards,
         private readonly PromotionRuntimeService $runtime,
         private readonly DecimalMath $math,
+        private readonly ?TimezoneResolverInterface $timezoneResolver = null,
     ) {}
 
     public function list(int $tenantId, ?int $organizationUnitId, ?int $customerId): array
     {
-        $today = now()->toDateString();
+        $today = $this->timezoneResolver?->todayDateString($tenantId, $organizationUnitId) ?? now()->toDateString();
 
         return array_map(function (array $card) use ($tenantId, $today): array {
             $assignments = DB::table('promotion_offer_assignments as assignment')

@@ -15,6 +15,7 @@ namespace Modules\VehicleRental\Http\Requests;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Modules\Core\Http\Requests\TenantScopedRequest;
+use Modules\VehicleRental\Constants\AgreementFields;
 use Modules\VehicleRental\Data\AgreementContext;
 use Modules\VehicleRental\Enums\AgreementAdjustmentCategory;
 use Modules\VehicleRental\Enums\AgreementAdjustmentStatus;
@@ -60,10 +61,10 @@ final class AgreementAdjustmentRequest extends TenantScopedRequest
             'expected_version' => ['sometimes', 'integer', 'min:1'],
             'customer_agreement_id' => ['required_without:owner_agreement_id', 'nullable', 'integer', 'min:1', 'prohibits:owner_agreement_id'],
             'owner_agreement_id' => ['required_without:customer_agreement_id', 'nullable', 'integer', 'min:1', 'prohibits:customer_agreement_id'],
-            'invoice_id' => ['nullable', 'integer', 'min:1'],
+            'invoice_id' => ['prohibited'],
             'adjustment_type' => ['required', Rule::enum(AgreementAdjustmentType::class)],
             'category' => ['required', Rule::enum(AgreementAdjustmentCategory::class)],
-            'amount' => ['required', 'numeric', 'gt:0'],
+            'amount' => ['required', 'numeric', 'regex:'.AgreementFields::DECIMAL_PATTERN, 'gt:0'],
             'reason' => ['required', 'string', 'min:3', 'max:1000'],
         ];
     }

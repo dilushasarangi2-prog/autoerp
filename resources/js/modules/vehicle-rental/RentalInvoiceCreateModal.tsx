@@ -27,6 +27,8 @@ interface Props {
     onClose: () => void;
     initialMode?: 'cycle' | 'base';
     initialAgreementId?: number;
+    initialPeriodFrom?: string;
+    initialPeriodUntil?: string;
     onInvoiceCreated?: () => void;
 }
 
@@ -35,6 +37,8 @@ export function RentalInvoiceCreateModal({
     onClose,
     initialMode = 'cycle',
     initialAgreementId,
+    initialPeriodFrom,
+    initialPeriodUntil,
     onInvoiceCreated,
 }: Props) {
     const today = businessDateInputValue();
@@ -69,6 +73,15 @@ export function RentalInvoiceCreateModal({
     }, [open, initialAgreementId]);
 
     useEffect(() => {
+        if (open && (initialPeriodFrom || initialPeriodUntil)) {
+            queueMicrotask(() => {
+                if (initialPeriodFrom) setPeriodFrom(initialPeriodFrom);
+                if (initialPeriodUntil) setPeriodUntil(initialPeriodUntil);
+            });
+        }
+    }, [open, initialPeriodFrom, initialPeriodUntil]);
+
+    useEffect(() => {
         if (!selectedLookup?.id) {
             queueMicrotask(() => setAgreement(null));
             return;
@@ -86,7 +99,7 @@ export function RentalInvoiceCreateModal({
                 if (active) {
                     setSelectedLookup({ id: ag.id, name: `${ag.reference} — ${ag.party.name}` });
                     setAgreement(ag);
-                    if (ag.starts_on) {
+                    if (ag.starts_on && !initialPeriodFrom) {
                         setPeriodFrom(ag.starts_on);
                     }
                 }
@@ -105,7 +118,7 @@ export function RentalInvoiceCreateModal({
         return () => {
             active = false;
         };
-    }, [selectedLookup?.id]);
+    }, [selectedLookup?.id, initialPeriodFrom]);
 
     async function handleBaseRentSubmit(e: React.FormEvent) {
         e.preventDefault();
@@ -154,6 +167,8 @@ export function RentalInvoiceCreateModal({
                 }}
                 kind={AgreementKind.Customer}
                 agreement={agreement}
+                initialPeriodFrom={initialPeriodFrom ?? periodFrom}
+                initialPeriodUntil={initialPeriodUntil ?? periodUntil}
                 startWithCompleteInvoice
                 onCycleUpdated={() => {
                     if (onInvoiceCreated) {

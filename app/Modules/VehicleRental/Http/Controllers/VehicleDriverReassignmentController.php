@@ -14,12 +14,16 @@ namespace Modules\VehicleRental\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
 use Modules\VehicleRental\Http\Requests\VehicleDriverReassignmentRequest;
+use Modules\VehicleRental\Services\RentalCalendar;
 use Modules\VehicleRental\Services\VehicleDriverReassignmentService;
 use Symfony\Component\HttpFoundation\Response;
 
 final class VehicleDriverReassignmentController
 {
-    public function __construct(private readonly VehicleDriverReassignmentService $service) {}
+    public function __construct(
+        private readonly VehicleDriverReassignmentService $service,
+        private readonly RentalCalendar $calendar,
+    ) {}
 
     public function index(VehicleDriverReassignmentRequest $request): JsonResponse
     {
@@ -62,13 +66,14 @@ final class VehicleDriverReassignmentController
 
     public function reassignUseDriver(VehicleDriverReassignmentRequest $request, int $use): JsonResponse
     {
-        $driverId = (int) $request->input('driver_employee_id');
-        $effectiveAt = (string) ($request->input('effective_at') ?? now()->toDateTimeString());
-        $reason = (string) $request->input('reason');
+        $context = $request->context();
+        $driverId = (int) $request->validated('driver_employee_id');
+        $effectiveAt = (string) ($request->validated('effective_at') ?? $this->calendar->now($context)->toIso8601String());
+        $reason = (string) $request->validated('reason');
         $expectedVersion = $request->expectedVersion();
 
         $reassignment = $this->service->reassignVehicleUseDriver(
-            $request->context(),
+            $context,
             $use,
             $driverId,
             $effectiveAt,

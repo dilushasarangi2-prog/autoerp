@@ -390,7 +390,12 @@ final class GoodsReceiptNoteService
                 'goods_receipt_note_reversal',
                 'goods_receipt_note_reversal',
             );
-            $this->adjustmentAllocations->releaseForTarget('goods_receipt_note', (int) $locked->getKey(), 'goods_receipt_reverse');
+            $this->adjustmentAllocations->releaseForTarget(
+                'goods_receipt_note',
+                (int) $locked->getKey(),
+                'goods_receipt_reverse',
+                (int) $locked->tenant_id,
+            );
 
             $locked->status = GoodsReceiptNoteStatus::Reversed;
             $locked->reversed_by = $reversedBy;

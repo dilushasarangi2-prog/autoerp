@@ -14,6 +14,8 @@ namespace Modules\VehicleRental\Tests;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Validation\ValidationException;
+use Modules\Configuration\Contracts\ConfigurationResolverInterface;
+use Modules\VehicleRental\Constants\RentalConfiguration;
 use Modules\VehicleRental\Data\AgreementContext;
 use Modules\VehicleRental\Enums\AgreementAction;
 use Modules\VehicleRental\Enums\AgreementKind;
@@ -39,6 +41,10 @@ final class OwnerSourceTest extends TestCase
 
     public function test_sources_cover_the_full_planned_period_with_half_open_midnight_end(): void
     {
+        $this->mock(ConfigurationResolverInterface::class, fn ($mock) => $mock->shouldReceive('value')
+            ->with(RentalConfiguration::WORKSPACE_TIMEZONE, \Mockery::type('int'), \Mockery::type('int'))
+            ->zeroOrMoreTimes()->andReturn('UTC'));
+
         [$context, , $input] = $this->fixture();
         $this->withTenantExecutionContext($context->tenantId, function () use ($context, $input): void {
             $agreements = app(AgreementService::class);

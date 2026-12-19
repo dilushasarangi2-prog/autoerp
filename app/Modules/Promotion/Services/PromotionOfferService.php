@@ -17,6 +17,7 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Modules\Core\Contracts\TimezoneResolverInterface;
 use Modules\Item\Models\Item;
 use Modules\Promotion\Enums\PromotionCountScope;
 use Modules\Promotion\Enums\PromotionStatus;
@@ -30,7 +31,10 @@ final class PromotionOfferService
 
     private const ACTION_DELETED = 'deleted';
 
-    public function __construct(private readonly VehicleServiceLineItemLookupService $jobItems) {}
+    public function __construct(
+        private readonly VehicleServiceLineItemLookupService $jobItems,
+        private readonly ?TimezoneResolverInterface $timezoneResolver = null,
+    ) {}
 
     public function list(int $tenantId, ?int $organizationUnitId): array
     {
@@ -106,7 +110,8 @@ final class PromotionOfferService
                     throw new InvalidArgumentException('Select an active offer.');
                 }
                 $this->assertBranch($offer->organization_unit_id, $organizationUnitId);
-                if ($offer->ends_on !== null && (string) $offer->ends_on < now()->toDateString()) {
+                $today = $this->today($tenantId, $organizationUnitId);
+                if ($offer->ends_on !== null && (string) $offer->ends_on < $today) {
                     throw new InvalidArgumentException('This offer has expired.');
                 }
                 $customerId = (int) $input['customer_id'];
@@ -120,7 +125,7 @@ final class PromotionOfferService
                 } else {
                     $vehicleId = null;
                 }
-                $startsOn = max((string) $offer->starts_on, now()->toDateString());
+                $startsOn = max((string) $offer->starts_on, $today);
                 $this->assertNoOverlappingAssignment(
                     $tenantId, $offerId, $customerId, $vehicleId, $startsOn, $offer->ends_on,
                 );
@@ -144,6 +149,11 @@ final class PromotionOfferService
         } catch (UniqueConstraintViolationException) {
             throw new ConflictHttpException('This offer is already assigned.');
         }
+    }
+
+    public function today(int $tenantId, ?int $organizationUnitId = null): string
+    {
+        return $this->timezoneResolver?->todayDateString($tenantId, $organizationUnitId) ?? now()->toDateString();
     }
 
     public function find(int $tenantId, int $offerId): array
@@ -170,7 +180,8 @@ final class PromotionOfferService
             if ($offer->status === $status) {
                 throw new ConflictHttpException('The offer already has this status.');
             }
-            if ($status === PromotionStatus::Active->value && $offer->ends_on !== null && $offer->ends_on < now()->toDateString()) {
+            $today = $this->today($tenantId, $organizationUnitId);
+            if ($status === PromotionStatus::Active->value && $offer->ends_on !== null && $offer->ends_on < $today) {
                 throw new ConflictHttpException('An expired offer cannot be reactivated.');
             }
             DB::table('promotion_offers')->where('id', $offerId)->where('tenant_id', $tenantId)->update([

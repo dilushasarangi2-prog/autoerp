@@ -80,7 +80,7 @@ export function UsageChargeForm({ kind, chart }: { kind: AgreementKind; chart: R
     const quote = result?.components.find(value => value.component === component);
     return <div className="space-y-3">
         <p className="font-semibold text-slate-900">{kind === AgreementKind.Customer ? 'Customer charges' : 'Owner payables'} · {chart.reference}</p>
-        <p className="text-sm text-slate-600">Prepare a recorded OT or night-out component using this side’s assigned agreement. OT uses minutes × the category’s hourly rate ÷ 60, without another multiplier. Night-outs use count × agreed rate. Blank values cannot be billed. {billing.reviewDraftText}</p>
+        <p className="text-sm text-slate-600">Prepare a recorded OT or night-out component using this side’s assigned agreement. OT uses minutes × the category’s hourly rate ÷ 60, without another multiplier. Night-outs use count × agreed rate. Blank values cannot be billed. (Tip: {kind === AgreementKind.Customer ? 'Consolidated Billing Cycles' : 'Owner Settlement Bills'} automatically bundle all finalized charts.) {billing.reviewDraftText}</p>
         <ErrorAlert error={error ?? charges.error} inline />
         {charges.loading ? <LoadingState label={kind === AgreementKind.Customer ? 'Loading customer charges…' : 'Loading owner payables…'} /> : result && <><p className="text-sm text-slate-600">Agreement {result.agreement.reference}</p>
         {chart.status === RunningChartStatus.Finalized && <Button variant="secondary" disabled={busy} onClick={() => { setMileage(!mileage); setSelected(null); setAction(ChargeAction.Create); setAccepted(false); setError(null); }}>{mileage ? 'OT and night-outs' : 'Assess mileage'}</Button>}

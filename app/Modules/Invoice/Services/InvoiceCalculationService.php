@@ -61,13 +61,17 @@ final class InvoiceCalculationService
                 || $adjustment->adjustmentType === AdjustmentType::CreditNote
                 || $adjustment->adjustmentType === AdjustmentType::Withholding
             ) {
-                $discountTotal = $this->math->add($discountTotal, $amount);
+                $discountTotal = $adjustment->effect === AdjustmentEffect::Decrease
+                    ? $this->math->add($discountTotal, $amount)
+                    : $this->math->sub($discountTotal, $amount);
 
                 continue;
             }
 
             if ($adjustment->adjustmentType === AdjustmentType::Tax) {
-                $taxTotal = $this->math->add($taxTotal, $amount);
+                $taxTotal = $adjustment->effect === AdjustmentEffect::Increase
+                    ? $this->math->add($taxTotal, $amount)
+                    : $this->math->sub($taxTotal, $amount);
 
                 continue;
             }
@@ -76,7 +80,9 @@ final class InvoiceCalculationService
                 || $adjustment->adjustmentType === AdjustmentType::Charge
                 || $adjustment->adjustmentType === AdjustmentType::DebitNote
             ) {
-                $chargeTotal = $this->math->add($chargeTotal, $amount);
+                $chargeTotal = $adjustment->effect === AdjustmentEffect::Increase
+                    ? $this->math->add($chargeTotal, $amount)
+                    : $this->math->sub($chargeTotal, $amount);
 
                 continue;
             }

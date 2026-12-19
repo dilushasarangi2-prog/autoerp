@@ -14,6 +14,7 @@ namespace Modules\VehicleRental\Models;
 
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use LogicException;
+use Modules\Core\Casts\UtcImmutableDateTime;
 use Modules\Core\Models\TenantOwnedModel;
 use Modules\Vehicle\Models\Vehicle;
 use Modules\VehicleRental\Constants\AgreementFields;
@@ -26,8 +27,8 @@ final class BillingCycleChart extends TenantOwnedModel
     protected function casts(): array
     {
         return array_merge(parent::casts(), [
-            'starts_at' => 'immutable_datetime',
-            'ends_at' => 'immutable_datetime',
+            'starts_at' => UtcImmutableDateTime::class,
+            'ends_at' => UtcImmutableDateTime::class,
             'commercial_km' => 'decimal:'.AgreementFields::DECIMAL_SCALE,
             'normal_ot_minutes' => 'integer',
             'double_ot_minutes' => 'integer',
@@ -55,14 +56,24 @@ final class BillingCycleChart extends TenantOwnedModel
 
     protected static function booted(): void
     {
-        self::deleting(static function (self $chart): void {
-            if ($chart->billingCycle && $chart->billingCycle->status === BillingCycleStatus::Finalized) {
+        parent::booted();
+
+        $isFinalized = static function (self $chart): bool {
+            $status = $chart->relationLoaded('billingCycle')
+                ? $chart->billingCycle?->status
+                : BillingCycle::query()->whereKey($chart->billing_cycle_id)->value('status');
+
+            return in_array($status, [BillingCycleStatus::Finalized, BillingCycleStatus::Finalized->value], true);
+        };
+
+        self::deleting(static function (self $chart) use ($isFinalized): void {
+            if ($isFinalized($chart)) {
                 throw new LogicException('Charts attached to finalized billing cycles cannot be deleted.');
             }
         });
 
-        self::updating(static function (self $chart): void {
-            if ($chart->billingCycle && $chart->billingCycle->status === BillingCycleStatus::Finalized) {
+        self::updating(static function (self $chart) use ($isFinalized): void {
+            if ($isFinalized($chart)) {
                 throw new LogicException('Charts attached to finalized billing cycles cannot be modified.');
             }
         });

@@ -77,6 +77,7 @@ final class PurchaseInvoiceRestorationHandler implements InvoiceSourceRestoratio
             $context->isReversal()
                 ? self::REVERSAL_RELEASE_SOURCE
                 : self::CANCELLATION_RELEASE_SOURCE,
+            $context->tenantId,
         );
 
         PurchaseInvoiceLink::query()

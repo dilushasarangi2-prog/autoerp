@@ -31,14 +31,18 @@ import {
     AgreementStatus,
     type Agreement,
 } from './agreements';
+import * as agreementApi from './agreementApi';
 import {
     getAgreementFinancialSummary,
     createAgreementFinancialAdjustment,
+    createAgreementAdjustment,
+    voidAgreementAdjustment,
     listBillingCycles,
     getBillingCycleExportUrl,
     reverseAgreementPayment,
     refundAgreementPayment,
     getPaymentReceiptPrintUrl,
+    type AgreementAdjustmentItem,
     type AgreementFinancialSummary,
     type BillingCycle,
     type AgreementPayment,
@@ -93,6 +97,18 @@ export function AgreementFinancialSummaryPanel({ kind, agreement, canManageAdjus
     const [selectedCycle, setSelectedCycle] = useState<BillingCycle | 'new' | null>(null);
     const [showCycleModal, setShowCycleModal] = useState(false);
     const [showOwnerSettlementModal, setShowOwnerSettlementModal] = useState(false);
+
+    // Queued Agreement Adjustments (consolidates into next Customer Invoice / Owner Bill)
+    const [queuedAdjustments, setQueuedAdjustments] = useState<AgreementAdjustmentItem[]>([]);
+    const [showQueueAdjustmentDialog, setShowQueueAdjustmentDialog] = useState(false);
+    const [queueType, setQueueType] = useState<'credit_note' | 'debit_note'>('credit_note');
+    const [queueCategory, setQueueCategory] = useState('downtime_compensation');
+    const [queueAmount, setQueueAmount] = useState('');
+    const [queueReason, setQueueReason] = useState('');
+    const [queueSubmitting, setQueueSubmitting] = useState(false);
+    const [voidingAdjustment, setVoidingAdjustment] = useState<AgreementAdjustmentItem | null>(null);
+    const [voidAdjReason, setVoidAdjReason] = useState('');
+    const [voidAdjSubmitting, setVoidAdjSubmitting] = useState(false);
 
     // Payment Modal state
     const [showPaymentModal, setShowPaymentModal] = useState(false);
@@ -167,8 +183,69 @@ export function AgreementFinancialSummaryPanel({ kind, agreement, canManageAdjus
             })
             .catch(() => {});
 
+        if (Object.hasOwn(agreementApi, 'listAgreementAdjustments') && typeof agreementApi.listAgreementAdjustments === 'function') {
+            agreementApi.listAgreementAdjustments({
+                agreement_id: agreement.id,
+                kind: kind === AgreementKind.Customer ? 'customer' : 'owner',
+                per_page: 50,
+            })
+                .then(res => {
+                    if (!controller.signal.aborted) {
+                        setQueuedAdjustments(res.data ?? []);
+                    }
+                })
+                .catch(() => {});
+        }
+
         return () => controller.abort();
     }, [kind, agreement.id, agreement.row_version, revision]);
+
+    async function handleQueueAdjustment(e: React.FormEvent) {
+        e.preventDefault();
+        if (!isPositiveDecimal(queueAmount) || !queueReason.trim() || queueSubmitting) return;
+        setQueueSubmitting(true);
+        setError(null);
+        setFeedback(null);
+        try {
+            const created = await createAgreementAdjustment({
+                ...(kind === AgreementKind.Customer
+                    ? { customer_agreement_id: agreement.id }
+                    : { owner_agreement_id: agreement.id }),
+                adjustment_type: queueType,
+                category: queueCategory,
+                amount: queueAmount,
+                reason: queueReason.trim(),
+            });
+            setFeedback(`Queued ${created.reference} for next consolidated ${kind === AgreementKind.Customer ? 'invoice' : 'owner bill'}.`);
+            setShowQueueAdjustmentDialog(false);
+            setQueueAmount('');
+            setQueueReason('');
+            reloadSummary();
+        } catch (err) {
+            setError(toApiError(err));
+        } finally {
+            setQueueSubmitting(false);
+        }
+    }
+
+    async function handleVoidQueuedAdjustment(e: React.FormEvent) {
+        e.preventDefault();
+        if (!voidingAdjustment || !voidAdjReason.trim() || voidAdjSubmitting) return;
+        setVoidAdjSubmitting(true);
+        setError(null);
+        setFeedback(null);
+        try {
+            await voidAgreementAdjustment(voidingAdjustment.id, voidingAdjustment.row_version, voidAdjReason.trim());
+            setFeedback(`Voided queued adjustment ${voidingAdjustment.reference}.`);
+            setVoidingAdjustment(null);
+            setVoidAdjReason('');
+            reloadSummary();
+        } catch (err) {
+            setError(toApiError(err));
+        } finally {
+            setVoidAdjSubmitting(false);
+        }
+    }
 
     function reloadSummary() {
         setLoading(true);
@@ -463,12 +540,20 @@ export function AgreementFinancialSummaryPanel({ kind, agreement, canManageAdjus
                                 </Button>
                             )}
                             {canManageAdjustments && agreement.status !== AgreementStatus.Draft && (
-                                <Button
-                                    variant="secondary"
-                                    onClick={() => setShowAdjustmentDialog(true)}
-                                >
-                                    + Issue Credit / Debit Note
-                                </Button>
+                                <>
+                                    <Button
+                                        variant="secondary"
+                                        onClick={() => setShowQueueAdjustmentDialog(v => !v)}
+                                    >
+                                        + Queue Addition / Deduction
+                                    </Button>
+                                    <Button
+                                        variant="secondary"
+                                        onClick={() => setShowAdjustmentDialog(true)}
+                                    >
+                                        + Issue Credit / Debit Note
+                                    </Button>
+                                </>
                             )}
                         </div>
                     </div>
@@ -549,13 +634,87 @@ export function AgreementFinancialSummaryPanel({ kind, agreement, canManageAdjus
                         </form>
                     )}
 
+                    {/* Queued Adjustment Form (consolidates into next Customer Invoice / Owner Bill) */}
+                    {showQueueAdjustmentDialog && (
+                        <form onSubmit={handleQueueAdjustment} className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-5 space-y-4 shadow-sm">
+                            <div className="flex items-center justify-between border-b border-emerald-100 pb-2">
+                                <div>
+                                    <h4 className="text-sm font-semibold text-slate-900">
+                                        Queue Addition or Deduction for {agreement.reference}
+                                    </h4>
+                                    <p className="text-xs text-slate-600">
+                                        Automatically consolidates as an itemized line in the next {isCustomer ? 'Consolidated Billing Cycle Invoice' : 'Owner Settlement Bill'} instead of creating a separate note.
+                                    </p>
+                                </div>
+                                <Button type="button" variant="ghost" onClick={() => setShowQueueAdjustmentDialog(false)}>
+                                    Cancel
+                                </Button>
+                            </div>
+                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                                <Select
+                                    label="Queue Adjustment Effect"
+                                    value={queueType}
+                                    onChange={e => setQueueType(e.target.value as 'credit_note' | 'debit_note')}
+                                    options={[
+                                        { value: 'credit_note', label: isCustomer ? 'Deduction / Credit Rebate' : 'Deduction from Owner Payout' },
+                                        { value: 'debit_note', label: isCustomer ? 'Addition / Extra Charge' : 'Addition / Extra Allowance' },
+                                    ]}
+                                    required
+                                />
+                                <Select
+                                    label="Adjustment Category"
+                                    value={queueCategory}
+                                    onChange={e => setQueueCategory(e.target.value)}
+                                    options={[
+                                        { value: 'commercial_rebate', label: 'Commercial Rebate' },
+                                        { value: 'downtime_compensation', label: 'Downtime Compensation' },
+                                        { value: 'damage_chargeback', label: 'Damage Chargeback' },
+                                        { value: 'traffic_fine', label: 'Traffic Fine' },
+                                        { value: 'other', label: 'Other Adjustment' },
+                                    ]}
+                                    required
+                                />
+                                <Input
+                                    label={`Queued Amount (${cur})`}
+                                    type="number"
+                                    step="0.000001"
+                                    min="0.000001"
+                                    value={queueAmount}
+                                    onChange={e => setQueueAmount(e.target.value)}
+                                    placeholder="0.000000"
+                                    required
+                                />
+                            </div>
+                            <Textarea
+                                label="Justification / Line Description"
+                                value={queueReason}
+                                onChange={e => setQueueReason(e.target.value)}
+                                placeholder="Describe the addition or deduction to display on the consolidated invoice/bill..."
+                                required
+                            />
+                            <div className="flex justify-end gap-2 pt-2">
+                                <Button type="button" variant="secondary" onClick={() => setShowQueueAdjustmentDialog(false)} disabled={queueSubmitting}>
+                                    Cancel
+                                </Button>
+                                <Button type="submit" variant="primary" loading={queueSubmitting} disabled={!isPositiveDecimal(queueAmount) || !queueReason.trim()}>
+                                    Queue for Next Consolidated {isCustomer ? 'Invoice' : 'Bill'}
+                                </Button>
+                            </div>
+                        </form>
+                    )}
+
                     {/* Adjustment Dialog */}
                     {showAdjustmentDialog && (
                         <form onSubmit={handleIssueAdjustment} className="rounded-xl border border-blue-200 bg-blue-50/40 p-5 space-y-4 shadow-sm">
                             <div className="flex items-center justify-between border-b border-blue-100 pb-2">
-                                <h4 className="text-sm font-semibold text-slate-900">
-                                    Issue Financial Adjustment for {agreement.reference}
-                                </h4>
+                                <div>
+                                    <h4 className="text-sm font-semibold text-slate-900">
+                                        Issue Financial Adjustment for {agreement.reference}
+                                    </h4>
+                                    <p className="text-xs text-slate-600">
+                                        For post-posting corrections to already issued invoices/bills. To include an addition or deduction inside the next consolidated invoice/bill, use &quot;+ Queue Addition / Deduction&quot;.
+                                    </p>
+                                </div>
                                 <Button type="button" variant="ghost" onClick={() => setShowAdjustmentDialog(false)}>
                                     Cancel
                                 </Button>
@@ -948,15 +1107,105 @@ export function AgreementFinancialSummaryPanel({ kind, agreement, canManageAdjus
                             </div>
                         </div>
                     )}
+                    {/* Queued Agreement Adjustments Section */}
+                    {(queuedAdjustments.length > 0 || canManageAdjustments) && (
+                        <div className="space-y-3">
+                            <div className="flex items-center justify-between">
+                                <div>
+                                    <h3 className="text-base font-semibold text-slate-900">
+                                        Queued Additions &amp; Deductions
+                                    </h3>
+                                    <p className="text-xs text-slate-500">
+                                        Pending adjustments automatically consolidate into the next {isCustomer ? 'Customer Billing Cycle Invoice' : 'Owner Settlement Bill'} as itemized lines.
+                                    </p>
+                                </div>
+                            </div>
+                            {queuedAdjustments.length > 0 && (
+                                <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+                                    <table className="w-full text-left text-xs">
+                                        <thead>
+                                            <tr className="border-b border-slate-200 bg-slate-50 font-semibold uppercase tracking-wider text-slate-500">
+                                                <th className="px-4 py-3">Ref #</th>
+                                                <th className="px-4 py-3">Effect</th>
+                                                <th className="px-4 py-3">Category</th>
+                                                <th className="px-4 py-3">Reason</th>
+                                                <th className="px-4 py-3">Status</th>
+                                                <th className="px-4 py-3 text-right">Amount</th>
+                                                <th className="px-4 py-3 text-right">Action</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {queuedAdjustments.map(adj => (
+                                                <tr key={adj.id}>
+                                                    <td className="px-4 py-3 font-semibold text-slate-900">{adj.reference}</td>
+                                                    <td className="px-4 py-3">
+                                                        <span className={`inline-flex px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                                            adj.adjustment_type === 'debit_note'
+                                                                ? 'bg-emerald-100 text-emerald-800'
+                                                                : 'bg-rose-100 text-rose-800'
+                                                        }`}>
+                                                            {adj.adjustment_type === 'debit_note' ? '+ Addition' : '- Deduction'}
+                                                        </span>
+                                                    </td>
+                                                    <td className="px-4 py-3 text-slate-700">{adj.category_label || adj.category}</td>
+                                                    <td className="px-4 py-3 text-slate-700">{adj.reason}</td>
+                                                    <td className="px-4 py-3"><StatusBadge status={adj.status} /></td>
+                                                    <td className="px-4 py-3 text-right font-semibold text-slate-900">
+                                                        <MoneyDisplay value={adj.amount} currency={cur} preservePrecision />
+                                                    </td>
+                                                    <td className="px-4 py-3 text-right">
+                                                        {canManageAdjustments && (adj.status === 'authorized' || adj.status === 'draft') && (
+                                                            <Button
+                                                                variant="ghost"
+                                                                className="text-xs py-1 px-2 text-rose-600 hover:text-rose-800"
+                                                                onClick={() => {
+                                                                    setVoidingAdjustment(adj);
+                                                                    setVoidAdjReason('');
+                                                                }}
+                                                            >
+                                                                Void
+                                                            </Button>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+                            {voidingAdjustment && (
+                                <form onSubmit={handleVoidQueuedAdjustment} className="rounded-lg border border-rose-200 bg-rose-50/40 p-4 flex flex-wrap items-end gap-3">
+                                    <div className="flex-1 min-w-[220px]">
+                                        <Input
+                                            label={`Void Reason for ${voidingAdjustment.reference}`}
+                                            value={voidAdjReason}
+                                            onChange={e => setVoidAdjReason(e.target.value)}
+                                            placeholder="Specify why this queued adjustment is cancelled..."
+                                            required
+                                        />
+                                    </div>
+                                    <div className="flex gap-2">
+                                        <Button type="button" variant="secondary" onClick={() => setVoidingAdjustment(null)} disabled={voidAdjSubmitting}>
+                                            Cancel
+                                        </Button>
+                                        <Button type="submit" variant="danger" loading={voidAdjSubmitting} disabled={!voidAdjReason.trim()}>
+                                            Confirm Void
+                                        </Button>
+                                    </div>
+                                </form>
+                            )}
+                        </div>
+                    )}
+
                     {/* Billing Cycles Section */}
                     <div className="space-y-3">
                         <div className="flex items-center justify-between">
                             <div>
                                 <h3 className="text-base font-semibold text-slate-900">
-                                    Billing Cycles & Two-Stage Invoicing
+                                    Consolidated Billing Cycles
                                 </h3>
                                 <p className="text-xs text-slate-500">
-                                    Manage flexible periodic billing: Stage 1 base rent invoicing, running chart attachment, ad-hoc additions/deductions, and Stage 2 finalization.
+                                    Generate one consolidated itemized invoice per period combining base rent, running charts, expense recoveries, queued adjustments, and taxes (two-stage billing optional).
                                 </p>
                             </div>
                             {canManageAdjustments && agreement.status === AgreementStatus.Active && (
@@ -1084,6 +1333,7 @@ export function AgreementFinancialSummaryPanel({ kind, agreement, canManageAdjus
                     kind={kind}
                     agreement={agreement}
                     cycle={selectedCycle === 'new' ? null : selectedCycle}
+                    startWithCompleteInvoice={isCustomer && selectedCycle === 'new'}
                     onCycleUpdated={() => reloadSummary()}
                 />
             )}

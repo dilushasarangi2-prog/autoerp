@@ -12,7 +12,7 @@ declare(strict_types=1);
 
 namespace Modules\Auth\Models;
 
-use Modules\Auth\Casts\UtcImmutableDateTime;
+use Modules\Core\Casts\UtcImmutableDateTime;
 use Modules\Core\Models\TenantOwnedModel;
 
 final class AuthAuthorizationCodeModel extends TenantOwnedModel

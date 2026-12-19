@@ -76,15 +76,17 @@ final class VoucherQueryService
     {
         $query = DB::table('payments')
             ->where('payments.tenant_id', $tenantId)
+            ->whereNull('payments.deleted_at')
             ->when($organizationUnitId === null, fn ($scope) => $scope->whereNull('payments.organization_unit_id'))
             ->when($organizationUnitId !== null, fn ($scope) => $scope->where('payments.organization_unit_id', $organizationUnitId));
 
         if (($filters['payment_method'] ?? null) !== null && trim((string) $filters['payment_method']) !== '') {
             $method = trim((string) $filters['payment_method']);
-            $query->whereExists(function ($exists) use ($method): void {
+            $query->whereExists(function ($exists) use ($tenantId, $method): void {
                 $exists->selectRaw('1')
                     ->from('payment_lines')
                     ->whereColumn('payment_lines.payment_id', 'payments.id')
+                    ->where('payment_lines.tenant_id', $tenantId)
                     ->where(function ($scope) use ($method): void {
                         $scope->where('payment_lines.payment_method_type_snapshot', $method)
                             ->orWhere('payment_lines.payment_method_code_snapshot', $method);

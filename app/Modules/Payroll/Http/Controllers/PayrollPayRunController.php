@@ -79,12 +79,12 @@ final class PayrollPayRunController
     public function calculate(PayrollRequest $request, int $id): JsonResponse
     {
         $validated = $request->validate([
-            'expected_version' => ['sometimes', 'integer', 'min:1'],
+            'expected_version' => ['required', 'integer', 'min:1'],
         ]);
 
         $payRun = PayrollPayRun::query()->where('tenant_id', $request->tenantId())->findOrFail($id);
         $userId = (int) $request->currentUserId();
-        $expectedVersion = isset($validated['expected_version']) ? (int) $validated['expected_version'] : null;
+        $expectedVersion = (int) $validated['expected_version'];
 
         $updated = $this->executionService->calculatePayRun((int) $payRun->id, $userId, $expectedVersion);
 
@@ -97,12 +97,12 @@ final class PayrollPayRunController
     public function approve(PayrollRequest $request, int $id): JsonResponse
     {
         $validated = $request->validate([
-            'expected_version' => ['sometimes', 'integer', 'min:1'],
+            'expected_version' => ['required', 'integer', 'min:1'],
         ]);
 
         $payRun = PayrollPayRun::query()->where('tenant_id', $request->tenantId())->findOrFail($id);
         $userId = (int) $request->currentUserId();
-        $expectedVersion = isset($validated['expected_version']) ? (int) $validated['expected_version'] : null;
+        $expectedVersion = (int) $validated['expected_version'];
 
         $updated = $this->executionService->approvePayRun((int) $payRun->id, $userId, $expectedVersion);
 
@@ -115,12 +115,12 @@ final class PayrollPayRunController
     public function pay(PayrollRequest $request, int $id): JsonResponse
     {
         $validated = $request->validate([
-            'expected_version' => ['sometimes', 'integer', 'min:1'],
+            'expected_version' => ['required', 'integer', 'min:1'],
         ]);
 
         $payRun = PayrollPayRun::query()->where('tenant_id', $request->tenantId())->findOrFail($id);
         $userId = (int) $request->currentUserId();
-        $expectedVersion = isset($validated['expected_version']) ? (int) $validated['expected_version'] : null;
+        $expectedVersion = (int) $validated['expected_version'];
 
         $updated = $this->executionService->payPayRun((int) $payRun->id, $userId, $expectedVersion);
 
@@ -134,12 +134,12 @@ final class PayrollPayRunController
     {
         $validated = $request->validate([
             'reason' => ['required', 'string', 'max:500'],
-            'expected_version' => ['sometimes', 'integer', 'min:1'],
+            'expected_version' => ['required', 'integer', 'min:1'],
         ]);
 
         $payRun = PayrollPayRun::query()->where('tenant_id', $request->tenantId())->findOrFail($id);
         $userId = (int) $request->currentUserId();
-        $expectedVersion = isset($validated['expected_version']) ? (int) $validated['expected_version'] : null;
+        $expectedVersion = (int) $validated['expected_version'];
 
         $updated = $this->executionService->reversePayRun((int) $payRun->id, $userId, $validated['reason'], $expectedVersion);
 

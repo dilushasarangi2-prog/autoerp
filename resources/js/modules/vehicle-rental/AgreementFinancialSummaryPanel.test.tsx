@@ -14,6 +14,9 @@ import { allocateDeposit } from './depositApi';
 import {
     getAgreementFinancialSummary,
     createAgreementFinancialAdjustment,
+    createAgreementAdjustment,
+    listAgreementAdjustments,
+    voidAgreementAdjustment,
     refundAgreementPayment,
     type AgreementFinancialSummary,
 } from './agreementApi';
@@ -36,6 +39,9 @@ vi.mock('@/modules/payment/paymentApi', () => ({
 vi.mock('./agreementApi', () => ({
     getAgreementFinancialSummary: vi.fn(),
     createAgreementFinancialAdjustment: vi.fn(),
+    listAgreementAdjustments: vi.fn().mockResolvedValue({ data: [] }),
+    createAgreementAdjustment: vi.fn(),
+    voidAgreementAdjustment: vi.fn(),
     refundAgreementPayment: vi.fn().mockResolvedValue({ id: 999 }),
     listBillingCycles: vi.fn().mockResolvedValue({ data: [] }),
     listReassignments: vi.fn().mockResolvedValue({ data: [] }),
@@ -432,4 +438,88 @@ it('opens refund modal for payment with unapplied credit and submits refund with
     });
 
     expect(await screen.findByText(/Refund for PAY-201 processed successfully/)).toBeInTheDocument();
+});
+
+it('queues and voids consolidated agreement adjustments from the agreement panel', async () => {
+    vi.mocked(createAgreementAdjustment).mockResolvedValue({
+        id: 501,
+        row_version: 1,
+        reference: 'ADJ-00501',
+        customer_agreement_id: 12,
+        adjustment_type: 'credit_note',
+        adjustment_type_label: 'Credit Note',
+        category: 'downtime_compensation',
+        category_label: 'Downtime Compensation',
+        status: 'authorized',
+        amount: '1500.000000',
+        original_amount: '1500.000000',
+        tax_amount: '0.000000',
+        reason: '2-day workshop downtime',
+    });
+    vi.mocked(listAgreementAdjustments).mockResolvedValue({
+        data: [{
+            id: 501,
+            row_version: 1,
+            reference: 'ADJ-00501',
+            customer_agreement_id: 12,
+            adjustment_type: 'credit_note',
+            adjustment_type_label: 'Credit Note',
+            category: 'downtime_compensation',
+            category_label: 'Downtime Compensation',
+            status: 'authorized',
+            amount: '1500.000000',
+            original_amount: '1500.000000',
+            tax_amount: '0.000000',
+            reason: '2-day workshop downtime',
+        }],
+        meta: { current_page: 1, last_page: 1, per_page: 50, total: 1, from: 1, to: 1 },
+    });
+    vi.mocked(voidAgreementAdjustment).mockResolvedValue({
+        id: 501,
+        row_version: 2,
+        reference: 'ADJ-00501',
+        adjustment_type: 'credit_note',
+        adjustment_type_label: 'Credit Note',
+        category: 'downtime_compensation',
+        category_label: 'Downtime Compensation',
+        status: 'voided',
+        amount: '1500.000000',
+        original_amount: '1500.000000',
+        tax_amount: '0.000000',
+        reason: 'Entered twice',
+    });
+
+    render(
+        <MemoryRouter>
+            <AgreementFinancialSummaryPanel
+                kind={AgreementKind.Customer}
+                agreement={mockAgreement}
+                canManageAdjustments={true}
+            />
+        </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: '+ Queue Addition / Deduction' }));
+    fireEvent.change(screen.getByLabelText(/Queued Amount/), { target: { value: '1500.00' } });
+    fireEvent.change(screen.getByLabelText(/Justification \/ Line Description/), { target: { value: '2-day workshop downtime' } });
+    fireEvent.click(screen.getByRole('button', { name: /Queue for Next Consolidated Invoice/ }));
+
+    await waitFor(() => {
+        expect(createAgreementAdjustment).toHaveBeenCalledWith({
+            customer_agreement_id: 12,
+            adjustment_type: 'credit_note',
+            category: 'downtime_compensation',
+            amount: '1500.00',
+            reason: '2-day workshop downtime',
+        });
+    });
+
+    expect(await screen.findByText('ADJ-00501')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Void' }));
+    fireEvent.change(screen.getByLabelText('Void Reason for ADJ-00501'), { target: { value: 'Entered twice' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Void' }));
+
+    await waitFor(() => {
+        expect(voidAgreementAdjustment).toHaveBeenCalledWith(501, 1, 'Entered twice');
+    });
 });

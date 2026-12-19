@@ -16,6 +16,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use LogicException;
+use Modules\Core\Casts\UtcImmutableDateTime;
 use Modules\Core\Models\TenantOwnedModel;
 use Modules\Customer\Models\Customer;
 use Modules\OrganizationUnit\Models\OrganizationUnitModel;
@@ -44,8 +45,8 @@ final class RentalReservation extends TenantOwnedModel
             'requested_vehicle_category_id' => 'integer',
             'rental_mode' => DriverMode::class,
             'billing_cycle' => RentalBasis::class,
-            'requested_start_at' => 'datetime',
-            'requested_end_at' => 'datetime',
+            'requested_start_at' => UtcImmutableDateTime::class,
+            'requested_end_at' => UtcImmutableDateTime::class,
             'currency_id' => 'integer',
             'estimated_amount' => 'decimal:6',
             'estimated_deposit_amount' => 'decimal:6',

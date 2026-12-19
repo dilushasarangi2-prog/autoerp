@@ -78,7 +78,7 @@ export default function RentalInvoicesAndBillsPage() {
     const [selectedDetailId, setSelectedDetailId] = useState<number | null>(null);
     const [invoiceCreateOpen, setInvoiceCreateOpen] = useState(false);
     const [invoiceCreateMode, setInvoiceCreateMode] = useState<'cycle' | 'base'>('cycle');
-    const [invoiceCreatePrefill, setInvoiceCreatePrefill] = useState<{ agreementId?: number }>({});
+    const [invoiceCreatePrefill, setInvoiceCreatePrefill] = useState<{ agreementId?: number; periodFrom?: string; periodUntil?: string }>({});
     const [ownerSettlementOpen, setOwnerSettlementOpen] = useState(false);
     const [settlePrefill, setSettlePrefill] = useState<{ agreementId?: number; startDate?: string; endDate?: string; whtRate?: string }>({});
     const [quotationPreviewOpen, setQuotationPreviewOpen] = useState(false);
@@ -554,6 +554,8 @@ export default function RentalInvoicesAndBillsPage() {
                 }}
                 initialMode={invoiceCreateMode}
                 initialAgreementId={invoiceCreatePrefill.agreementId}
+                initialPeriodFrom={invoiceCreatePrefill.periodFrom}
+                initialPeriodUntil={invoiceCreatePrefill.periodUntil}
                 onInvoiceCreated={handleRefreshAll}
             />
 
@@ -577,9 +579,10 @@ export default function RentalInvoicesAndBillsPage() {
             <RentalQuotationPreviewModal
                 open={quotationPreviewOpen}
                 onClose={() => setQuotationPreviewOpen(false)}
-                onProceedToCreateInvoice={(agreementId) => {
-                    setInvoiceCreatePrefill({ agreementId });
+                onCreateInvoice={(agreementId, periodFrom, periodUntil) => {
+                    setInvoiceCreatePrefill({ agreementId, periodFrom, periodUntil });
                     setInvoiceCreateMode('cycle');
+                    setQuotationPreviewOpen(false);
                     setInvoiceCreateOpen(true);
                 }}
             />

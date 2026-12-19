@@ -48,6 +48,7 @@ use Modules\Payment\Models\PaymentMethod;
 use Modules\Payment\Services\PaymentCreationService;
 use Modules\Supplier\Models\Supplier;
 use Modules\User\Services\UserAccessResolver;
+use Modules\Vehicle\Models\Vehicle;
 use Modules\VehicleRental\Enums\AgreementAction;
 use Modules\VehicleRental\Enums\AgreementAdjustmentCategory;
 use Modules\VehicleRental\Enums\AgreementAdjustmentStatus;
@@ -68,6 +69,7 @@ use Modules\VehicleRental\Models\AgreementAdjustment;
 use Modules\VehicleRental\Models\BillingCycle;
 use Modules\VehicleRental\Models\CustomerAgreement;
 use Modules\VehicleRental\Models\CustomerBaseCharge;
+use Modules\VehicleRental\Models\CustomerUsageCharge;
 use Modules\VehicleRental\Models\OwnerBaseCharge;
 use Modules\VehicleRental\Models\RentalExpense;
 use Modules\VehicleRental\Models\RentalExpenseAllocation;
@@ -79,6 +81,8 @@ use Modules\VehicleRental\Services\RentalChargeDocuments;
 use Modules\VehicleRental\Services\RentalPaymentService;
 use Modules\VehicleRental\Services\RunningChartService;
 use Modules\VehicleRental\Services\TwoStageInvoicingService;
+use Modules\VehicleRental\Services\UsageChargeBilling;
+use Modules\VehicleRental\Services\VehicleDriverReassignmentService;
 use Modules\VehicleRental\Services\VehicleUseService;
 use Tests\Support\CurrencyFixture;
 use Tests\Support\FinancePostingFixture;
@@ -2062,5 +2066,494 @@ final class RentalBillingDocumentTest extends TestCase
         $stmtFinancials = $stmtRes->json('data.financials');
         $this->assertEqualsWithDelta(20000.0, (float) $stmtFinancials['driver_amount'], 0.01);
         $this->assertEqualsWithDelta(5000.0, (float) $stmtFinancials['additions_amount'], 0.01);
+    }
+
+    public function test_cancelling_single_stage_customer_consolidated_invoice_reopens_cycle_and_hydrates_statement(): void
+    {
+        [$context, $customerData, $ownerData] = $this->loginFixture(null, [
+            TenantFeature::VEHICLE_RENTAL,
+            TenantFeature::INVOICE,
+        ]);
+
+        $finalInvoiceId = 0;
+        $finalInvoiceVersion = 1;
+        $cycleId = 0;
+        $this->withTenantExecutionContext($context->tenantId, function () use ($context, $customerData, $ownerData, &$finalInvoiceId, &$finalInvoiceVersion, &$cycleId): void {
+            $customerData['starts_on'] = '2026-09-01';
+            $customerData['ends_on'] = '2026-09-30';
+            $customerData['agreed_on'] = '2026-09-01';
+            $customerData['terms'] = [
+                'base_rate' => '45000.000000',
+                'included_km' => '100.000000',
+                'excess_km_rate' => '50.000000',
+            ];
+            $agreements = app(AgreementService::class);
+            $custAg = $agreements->create(AgreementKind::Customer, $context, $customerData);
+            $custAg = $agreements->change(AgreementKind::Customer, $context, $custAg->id, (int) $custAg->row_version, AgreementAction::Activate);
+
+            $ownerData['starts_on'] = '2026-09-01';
+            $ownerData['ends_on'] = '2026-09-30';
+            $ownerData['agreed_on'] = '2026-09-01';
+            $ownerAg = $agreements->create(AgreementKind::Owner, $context, $ownerData);
+            $ownerAg = $agreements->change(AgreementKind::Owner, $context, $ownerAg->id, (int) $ownerAg->row_version, AgreementAction::Activate);
+
+            $uses = app(VehicleUseService::class);
+            $use = $uses->plan($context, $custAg->id, (int) $custAg->row_version, [
+                'vehicle_id' => $ownerAg->vehicle_id,
+                'owner_agreement_id' => $ownerAg->id,
+                'starts_at' => '2026-09-01T08:00:00+00:00',
+                'ends_at' => '2026-09-30T18:00:00+00:00',
+            ]);
+            $use = $uses->transition($context, $use->id, (int) $use->row_version, VehicleUseAction::Handover, [
+                'occurred_at' => '2026-09-01T08:00:00+00:00',
+                'odometer' => '1000.000000',
+                'reason' => 'Dispatch',
+            ]);
+
+            $charts = app(RunningChartService::class);
+            $chart = $charts->create($context, $use->id, (int) $use->row_version, [
+                'reference' => 'RC-C2-H10',
+                'starts_at' => '2026-09-02T08:00:00+00:00',
+                'ends_at' => '2026-09-02T17:00:00+00:00',
+                'start_odometer' => '1000.000000',
+                'end_odometer' => '1140.000000',
+                'commercial_km' => '140.000000',
+            ]);
+            $chart = $charts->change($context, $chart->id, (int) $chart->row_version, RunningChartAction::Finalize, ['reason' => 'Done']);
+
+            $invoicing = app(TwoStageInvoicingService::class);
+            $cycle = $invoicing->createCycle(AgreementKind::Customer, $context, $custAg->id, [
+                'period_from' => '2026-09-01',
+                'period_until' => '2026-09-30',
+                'billing_mode' => 'with_running_chart',
+                'finalization_mode' => 'consolidated_revision',
+                'issue_initial_invoice' => false,
+            ]);
+            $cycle = $invoicing->attachRunningCharts($context, $cycle->id, [$chart->id], (int) $cycle->row_version);
+            $finalized = $invoicing->finalize($context, $cycle->id, [
+                'finalization_mode' => 'consolidated',
+                'invoice_date' => '2026-09-30',
+            ], (int) $cycle->row_version);
+
+            $cycleId = $finalized->id;
+            $finalInvoiceId = (int) $finalized->final_invoice_id;
+            $finalInvoiceVersion = (int) Invoice::query()->findOrFail($finalInvoiceId)->row_version;
+        });
+
+        // H10: Single-document statement hydrates vehicle_attributions and charts
+        $stmt = $this->getJson("/api/v1/vehicle-rental/billing/documents/{$finalInvoiceId}/statement?format=json");
+        $stmt->assertOk();
+        $this->assertNotEmpty($stmt->json('data.charts'));
+        $this->assertNotEmpty($stmt->json('data.vehicle_attributions'));
+
+        // C2: Cancelling the draft final invoice must reopen the cycle, not mark it cancelled
+        $this->postJson("/api/v1/vehicle-rental/billing/documents/{$finalInvoiceId}/cancel", [
+            'expected_version' => $finalInvoiceVersion,
+            'reason' => 'Reopen consolidated cycle',
+        ])->assertOk();
+
+        $this->withTenantExecutionContext($context->tenantId, function () use ($cycleId, $context): void {
+            $reopened = BillingCycle::query()->findOrFail($cycleId);
+            $this->assertSame(BillingCycleStatus::Stage2Attached, $reopened->status);
+            $this->assertNull($reopened->final_invoice_id);
+
+            $refinalized = app(TwoStageInvoicingService::class)->finalize($context, $reopened->id, [
+                'finalization_mode' => 'consolidated',
+                'invoice_date' => '2026-09-30',
+            ], (int) $reopened->row_version);
+            $this->assertSame(BillingCycleStatus::Finalized, $refinalized->status);
+            $this->assertNotNull($refinalized->final_invoice_id);
+        });
+    }
+
+    public function test_cancelling_usage_charge_invoice_voids_charge_and_rejects_unbacked_credit_supplementary_cycle(): void
+    {
+        [$context, $customerData, $ownerData] = $this->loginFixture(null, [
+            TenantFeature::VEHICLE_RENTAL,
+            TenantFeature::INVOICE,
+        ]);
+
+        $usageInvoiceId = 0;
+        $usageInvoiceVersion = 1;
+        $usageChargeId = 0;
+        $customerAgreementId = 0;
+        $this->withTenantExecutionContext($context->tenantId, function () use ($context, $customerData, $ownerData, &$usageInvoiceId, &$usageInvoiceVersion, &$usageChargeId, &$customerAgreementId): void {
+            $customerData['starts_on'] = '2026-09-01';
+            $customerData['ends_on'] = '2026-09-30';
+            $customerData['agreed_on'] = '2026-09-01';
+            $customerData['terms'] = [
+                'base_rate' => '1000.000000',
+                'normal_ot_rate' => '500.000000',
+            ];
+            $agreements = app(AgreementService::class);
+            $custAg = $agreements->create(AgreementKind::Customer, $context, $customerData);
+            $custAg = $agreements->change(AgreementKind::Customer, $context, $custAg->id, (int) $custAg->row_version, AgreementAction::Activate);
+            $customerAgreementId = $custAg->id;
+
+            $ownerData['starts_on'] = '2026-09-01';
+            $ownerData['ends_on'] = '2026-09-30';
+            $ownerData['agreed_on'] = '2026-09-01';
+            $ownerAg = $agreements->create(AgreementKind::Owner, $context, $ownerData);
+            $ownerAg = $agreements->change(AgreementKind::Owner, $context, $ownerAg->id, (int) $ownerAg->row_version, AgreementAction::Activate);
+
+            $uses = app(VehicleUseService::class);
+            $use = $uses->plan($context, $custAg->id, (int) $custAg->row_version, [
+                'vehicle_id' => $ownerAg->vehicle_id,
+                'owner_agreement_id' => $ownerAg->id,
+                'starts_at' => '2026-09-01T08:00:00+00:00',
+                'ends_at' => '2026-09-30T18:00:00+00:00',
+            ]);
+            $use = $uses->transition($context, $use->id, (int) $use->row_version, VehicleUseAction::Handover, [
+                'occurred_at' => '2026-09-01T08:00:00+00:00',
+                'odometer' => '100.000000',
+                'reason' => 'Dispatch',
+            ]);
+
+            $charts = app(RunningChartService::class);
+            $chart = $charts->create($context, $use->id, (int) $use->row_version, [
+                'reference' => 'RC-H2-VOID',
+                'starts_at' => '2026-09-02T08:00:00+00:00',
+                'ends_at' => '2026-09-02T17:00:00+00:00',
+                'start_odometer' => '100.000000',
+                'end_odometer' => '120.000000',
+                'commercial_km' => '20.000000',
+                'normal_ot_minutes' => 120,
+            ]);
+            $chart = $charts->change($context, $chart->id, (int) $chart->row_version, RunningChartAction::Finalize, ['reason' => 'Done']);
+
+            $invoice = app(UsageChargeBilling::class)->create(AgreementKind::Customer, $context, $chart->id, [
+                'expected_version' => (int) $custAg->fresh()->row_version,
+                'expected_chart_version' => (int) $chart->row_version,
+                'policy' => 'recorded_minutes_and_nights_v1',
+                'component' => 'normal_ot',
+                'invoice_date' => '2026-09-05',
+                'exchange_rate' => '1.000000',
+            ]);
+            $usageInvoiceId = $invoice->id;
+            $usageInvoiceVersion = (int) $invoice->row_version;
+            $usageChargeId = (int) CustomerUsageCharge::query()->where('running_chart_id', $chart->id)->value('id');
+        });
+
+        // H2: Cancelling the usage invoice voids CustomerUsageCharge
+        $this->postJson("/api/v1/vehicle-rental/billing/documents/{$usageInvoiceId}/cancel", [
+            'expected_version' => $usageInvoiceVersion,
+            'reason' => 'Consolidating into monthly cycle',
+        ])->assertOk();
+
+        $this->withTenantExecutionContext($context->tenantId, function () use ($context, $usageChargeId, $customerAgreementId): void {
+            $charge = CustomerUsageCharge::query()->findOrFail($usageChargeId);
+            $this->assertNotNull($charge->voided_at);
+
+            // H5: Supplementary mode without initial invoice rejects negative net_subtotal
+            $invoicing = app(TwoStageInvoicingService::class);
+            $cycle = $invoicing->createCycle(AgreementKind::Customer, $context, $customerAgreementId, [
+                'period_from' => '2026-09-01',
+                'period_until' => '2026-09-30',
+                'issue_initial_invoice' => false,
+                'finalization_mode' => 'supplementary_invoice',
+            ]);
+            $invoicing->addItem($context, $cycle->id, [
+                'item_type' => 'deduction',
+                'category' => 'downtime_rebate',
+                'description' => 'Large rebate exceeding base rent',
+                'quantity' => '1.000000',
+                'unit_rate' => '5000.000000',
+            ], (int) $cycle->row_version);
+
+            $cycle->refresh();
+            $this->expectException(ValidationException::class);
+            $invoicing->finalize($context, $cycle->id, [
+                'finalization_mode' => 'supplementary_invoice',
+                'invoice_date' => '2026-09-30',
+            ], (int) $cycle->row_version);
+        });
+    }
+
+    public function test_open_ended_owner_replacement_and_queued_adjustment_validation_with_recovery_markup(): void
+    {
+        [$context, $customerData, $ownerData] = $this->loginFixture(null, [
+            TenantFeature::VEHICLE_RENTAL,
+            TenantFeature::INVOICE,
+        ]);
+
+        // M10: Queued adjustments reject invoice_id and invalid decimal scale
+        $custId = 0;
+        $owner1Id = 0;
+        $this->withTenantExecutionContext($context->tenantId, function () use ($context, $customerData, $ownerData, &$custId, &$owner1Id): void {
+            $customerData['starts_on'] = '2026-09-01';
+            $customerData['ends_on'] = '2026-09-30';
+            $customerData['agreed_on'] = '2026-09-01';
+            $customerData['terms'] = ['base_rate' => '30000.000000'];
+            $agreements = app(AgreementService::class);
+            $custAg = $agreements->create(AgreementKind::Customer, $context, $customerData);
+            $custAg = $agreements->change(AgreementKind::Customer, $context, $custAg->id, (int) $custAg->row_version, AgreementAction::Activate);
+            $custId = $custAg->id;
+
+            $ownerData['starts_on'] = '2026-09-01';
+            $ownerData['ends_on'] = null; // Open-ended owner agreement (H3)
+            $ownerData['agreed_on'] = '2026-09-01';
+            $ownerData['terms'] = ['base_rate' => '30000.000000'];
+            $owner1 = $agreements->create(AgreementKind::Owner, $context, $ownerData);
+            $owner1 = $agreements->change(AgreementKind::Owner, $context, $owner1->id, (int) $owner1->row_version, AgreementAction::Activate);
+            $owner1Id = $owner1->id;
+
+            $owner2Data = $ownerData;
+            $owner2Data['reference'] = 'AG-OWN-REP-2';
+            $owner2Data['vehicle_id'] = $this->createAnotherVehicle($context, 'WP-REP-2');
+            $owner2 = $agreements->create(AgreementKind::Owner, $context, $owner2Data);
+            $owner2 = $agreements->change(AgreementKind::Owner, $context, $owner2->id, (int) $owner2->row_version, AgreementAction::Activate);
+
+            $uses = app(VehicleUseService::class);
+            $use = $uses->plan($context, $custAg->id, (int) $custAg->row_version, [
+                'vehicle_id' => $owner1->vehicle_id,
+                'owner_agreement_id' => $owner1->id,
+                'starts_at' => '2026-09-01T08:00:00+00:00',
+                'ends_at' => '2026-09-30T17:00:00+00:00',
+            ]);
+            $use = $uses->transition($context, $use->id, (int) $use->row_version, VehicleUseAction::Handover, [
+                'occurred_at' => '2026-09-01T08:00:00+00:00',
+                'odometer' => '100.000000',
+                'reason' => 'Initial vehicle',
+            ]);
+
+            $cycle = app(TwoStageInvoicingService::class)->createCycle(AgreementKind::Owner, $context, $owner1->id, [
+                'period_from' => '2026-09-01',
+                'period_until' => '2026-09-30',
+            ]);
+            $this->assertNotNull($cycle->id);
+
+            $reassigned = app(VehicleDriverReassignmentService::class)->replaceVehicle($context, $use->id, [
+                'new_vehicle_id' => $owner2->vehicle_id,
+                'new_owner_agreement_id' => $owner2->id,
+                'starts_at' => '2026-09-16T08:00:00+00:00',
+                'return_odometer' => '500.000000',
+                'handover_odometer' => '1000.000000',
+                'reason' => 'Scheduled maintenance swap',
+            ], (int) $use->row_version);
+            $this->assertNotNull($reassigned);
+            $this->assertGreaterThan(0, AgreementAdjustment::query()
+                ->where('owner_agreement_id', $owner1->id)
+                ->where('adjustment_type', AgreementAdjustmentType::CreditNote)
+                ->count());
+        });
+
+        $this->postJson('/api/v1/vehicle-rental/adjustments', [
+            'customer_agreement_id' => $custId,
+            'invoice_id' => 1,
+            'adjustment_type' => 'credit_note',
+            'category' => 'other',
+            'amount' => '100.1234567',
+            'reason' => 'Invalid invoice_id and 7 decimals',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['invoice_id', 'amount']);
+
+        $this->assertGreaterThan(0, $owner1Id);
+    }
+
+    private function createAnotherVehicle(object $context, string $reg): int
+    {
+        return (int) Vehicle::query()->create([
+            'tenant_id' => $context->tenantId,
+            'organization_unit_id' => $context->organizationUnitId,
+            'vehicle_number' => 'VEH-'.$reg,
+            'registration_number' => $reg,
+            'status' => 'active',
+        ])->id;
+    }
+
+    public function test_queued_adjustment_api_and_owner_settlement_statement_with_deferred_deduction(): void
+    {
+        [$context, $customerData, $ownerData] = $this->loginFixture(null, [
+            TenantFeature::VEHICLE_RENTAL,
+            TenantFeature::INVOICE,
+        ]);
+
+        $customerId = 0;
+        $ownerId = 0;
+        $chartId = 0;
+        $expenseAllocId = 0;
+        $this->withTenantExecutionContext($context->tenantId, function () use ($context, $customerData, $ownerData, &$customerId, &$ownerId, &$chartId, &$expenseAllocId): void {
+            $customerData['starts_on'] = '2026-09-01';
+            $customerData['ends_on'] = '2026-10-31';
+            $customerData['agreed_on'] = '2026-09-01';
+            $customerData['terms'] = [
+                'base_rate' => '30000.000000',
+                'included_km' => '100.000000',
+                'excess_km_rate' => '50.000000',
+            ];
+            $agreements = app(AgreementService::class);
+            $custAg = $agreements->create(AgreementKind::Customer, $context, $customerData);
+            $custAg = $agreements->change(AgreementKind::Customer, $context, $custAg->id, (int) $custAg->row_version, AgreementAction::Activate);
+            $customerId = $custAg->id;
+
+            $ownerData['starts_on'] = '2026-09-01';
+            $ownerData['ends_on'] = '2026-10-31';
+            $ownerData['agreed_on'] = '2026-09-01';
+            $ownerData['terms'] = [
+                'base_rate' => '5000.000000',
+                'normal_ot_rate' => '500.000000',
+            ];
+            $ownerAg = $agreements->create(AgreementKind::Owner, $context, $ownerData);
+            $ownerAg = $agreements->change(AgreementKind::Owner, $context, $ownerAg->id, (int) $ownerAg->row_version, AgreementAction::Activate);
+            $ownerId = $ownerAg->id;
+
+            $uses = app(VehicleUseService::class);
+            $use = $uses->plan($context, $custAg->id, (int) $custAg->row_version, [
+                'vehicle_id' => $ownerAg->vehicle_id,
+                'owner_agreement_id' => $ownerAg->id,
+                'starts_at' => '2026-09-01T08:00:00+00:00',
+                'ends_at' => '2026-10-31T18:00:00+00:00',
+            ]);
+            $use = $uses->transition($context, $use->id, (int) $use->row_version, VehicleUseAction::Handover, [
+                'occurred_at' => '2026-09-01T08:00:00+00:00',
+                'odometer' => '1000.000000',
+                'reason' => 'Dispatch',
+            ]);
+
+            $charts = app(RunningChartService::class);
+            $chart = $charts->create($context, $use->id, (int) $use->row_version, [
+                'reference' => 'RC-OWN-STMT-01',
+                'starts_at' => '2026-09-05T08:00:00+00:00',
+                'ends_at' => '2026-09-05T17:00:00+00:00',
+                'start_odometer' => '1000.000000',
+                'end_odometer' => '1120.000000',
+                'commercial_km' => '120.000000',
+                'normal_ot_minutes' => 120,
+                'driver_identity_source' => DriverIdentitySource::External->value,
+                'driver_name_snapshot' => 'Owner Bill Driver',
+                'driver_reference_snapshot' => 'EXT-DRV-01',
+            ]);
+            $chart = $charts->change($context, $chart->id, (int) $chart->row_version, RunningChartAction::Finalize, ['reason' => 'Done']);
+            $chartId = $chart->id;
+
+            // Create confirmed owner expense deduction exceeding September earnings (5000 + 1000 = 6000; deduction = 7500)
+            $expense = new RentalExpense;
+            $expense->tenant_id = $context->tenantId;
+            $expense->organization_unit_id = $context->organizationUnitId;
+            $expense->expense_number = 'EXP-DEFER-01';
+            $expense->expense_type = RentalExpenseType::Maintenance;
+            $expense->status = RentalExpenseStatus::Approved;
+            $expense->vehicle_id = $ownerAg->vehicle_id;
+            $expense->vehicle_label_snapshot = 'CAR-01';
+            $expense->fingerprint = 'FP-DEFER-01';
+            $expense->expense_date = '2026-09-10';
+            $expense->currency_id = $ownerAg->currency_id;
+            $expense->currency_code_snapshot = 'USD';
+            $expense->gross_amount = '7500.000000';
+            $expense->tax_amount = '0.000000';
+            $expense->net_amount = '7500.000000';
+            $expense->description = 'Major repair chargeback';
+            $expense->created_by = $context->actorId;
+            $expense->save();
+
+            $alloc = new RentalExpenseAllocation;
+            $alloc->tenant_id = $context->tenantId;
+            $alloc->organization_unit_id = $context->organizationUnitId;
+            $alloc->expense_id = $expense->id;
+            $alloc->sequence = 1;
+            $alloc->allocation_type = RentalExpenseAllocationType::OwnerDeduction;
+            $alloc->target_owner_agreement_id = $ownerAg->id;
+            $alloc->net_amount = '7500.000000';
+            $alloc->total_amount = '7500.000000';
+            $alloc->status = RentalExpenseAllocationStatus::Confirmed;
+            $alloc->save();
+            $expenseAllocId = $alloc->id;
+        });
+
+        // 1. Queued Adjustment API uses authorized status and valid category enum
+        $createdAdj = $this->postJson('/api/v1/vehicle-rental/adjustments', [
+            'customer_agreement_id' => $customerId,
+            'adjustment_type' => 'credit_note',
+            'category' => 'downtime_compensation',
+            'amount' => '1500.000000',
+            'reason' => 'Workshop downtime compensation',
+        ])->assertCreated();
+        $this->assertSame('authorized', $createdAdj->json('data.status'));
+        $adjId = (int) $createdAdj->json('data.id');
+        $adjVersion = (int) $createdAdj->json('data.row_version');
+
+        $listResp = $this->getJson("/api/v1/vehicle-rental/adjustments?agreement_id={$customerId}&kind=customer&status=authorized");
+        $listResp->assertOk();
+        $this->assertCount(1, $listResp->json('data'));
+        $this->assertSame($adjId, (int) $listResp->json('data.0.id'));
+
+        $this->postJson("/api/v1/vehicle-rental/adjustments/{$adjId}/void", [
+            'expected_version' => $adjVersion,
+            'reason' => 'Voided before cycle billing',
+        ])->assertOk()->assertJsonPath('data.status', 'voided');
+
+        // 2. Owner Settlement Bill preview + excess deduction deferral + statement hydration ($cycle === null branch)
+        $previewResp = $this->postJson('/api/v1/vehicle-rental/billing/owner-bill-preview', [
+            'owner_agreement_id' => $ownerId,
+            'start_date' => '2026-09-01',
+            'end_date' => '2026-09-30',
+            'wht_rate' => '0',
+            'invoice_date' => '2026-09-30',
+        ])->assertOk();
+
+        $this->assertGreaterThan(0, (float) $previewResp->json('data.financial_breakdown.unapplied_deductions'));
+        $reviewLines = $previewResp->json('data.review_lines');
+        $expenseKey = collect($reviewLines)->firstWhere('deduction', true)['key'];
+
+        // Bill 1 re-previews with the deferred choice (as OwnerSettlementModal does) and creates Bill 1 cleanly
+        $lineChoices = [[
+            'key' => $expenseKey,
+            'amount' => null,
+            'reason' => 'Deferred to future owner bill due to insufficient earnings',
+        ]];
+        $deferredPreview = $this->postJson('/api/v1/vehicle-rental/billing/owner-bill-preview', [
+            'owner_agreement_id' => $ownerId,
+            'start_date' => '2026-09-01',
+            'end_date' => '2026-09-30',
+            'wht_rate' => '0',
+            'invoice_date' => '2026-09-30',
+            'line_choices' => $lineChoices,
+        ])->assertOk();
+        $this->assertSame('0.000000', $deferredPreview->json('data.financial_breakdown.unapplied_deductions'));
+
+        $bill1Resp = $this->postJson('/api/v1/vehicle-rental/owner-settlement-bill', [
+            'owner_agreement_id' => $ownerId,
+            'expected_version' => $deferredPreview->json('data.agreement.version'),
+            'preview_token' => $deferredPreview->json('data.preview_token'),
+            'start_date' => '2026-09-01',
+            'end_date' => '2026-09-30',
+            'wht_rate' => '0',
+            'invoice_date' => '2026-09-30',
+            'exchange_rate' => '1.000000',
+            'line_choices' => $lineChoices,
+        ])->assertCreated();
+        $bill1Id = (int) $bill1Resp->json('data.id');
+
+        // Statement for standalone Owner Settlement Bill ($cycle === null) hydrates charts, vehicles, drivers
+        $stmt = $this->getJson("/api/v1/vehicle-rental/billing/documents/{$bill1Id}/statement?format=json")->assertOk();
+        $this->assertCount(1, $stmt->json('data.charts'));
+        $this->assertSame('RC-OWN-STMT-01', $stmt->json('data.charts.0.reference'));
+        $this->assertNotEmpty($stmt->json('data.vehicle_attributions'));
+        $this->assertSame('Owner Bill Driver', $stmt->json('data.driver_attributions.0.driver_name'));
+
+        // Deferred allocation remains pending until Bill 2 absorbs it (plus October rent 5000 + queued addition 4000 = 9000 >= 7500)
+        $this->postJson('/api/v1/vehicle-rental/adjustments', [
+            'owner_agreement_id' => $ownerId,
+            'adjustment_type' => 'debit_note',
+            'category' => 'other',
+            'amount' => '4000.000000',
+            'reason' => 'October mobilization allowance',
+        ])->assertCreated();
+
+        $bill2Resp = $this->postJson('/api/v1/vehicle-rental/owner-settlement-bill', [
+            'owner_agreement_id' => $ownerId,
+            'start_date' => '2026-10-01',
+            'end_date' => '2026-10-31',
+            'wht_rate' => '0',
+            'invoice_date' => '2026-10-31',
+            'exchange_rate' => '1.000000',
+        ])->assertCreated();
+        $bill2Id = (int) $bill2Resp->json('data.id');
+
+        $this->withTenantExecutionContext($context->tenantId, function () use ($expenseAllocId, $bill2Id, $chartId): void {
+            $alloc = RentalExpenseAllocation::query()->findOrFail($expenseAllocId);
+            $this->assertSame($bill2Id, (int) $alloc->invoice_id);
+            $this->assertSame(RentalExpenseAllocationStatus::Invoiced, $alloc->status);
+            $this->assertGreaterThan(0, $chartId);
+        });
     }
 }

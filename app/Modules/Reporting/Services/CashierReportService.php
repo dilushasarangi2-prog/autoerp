@@ -214,8 +214,11 @@ final class CashierReportService
      */
     public function exportRows(int $tenantId, ?int $organizationUnitId, array $params): array
     {
-        $dateFrom = (string) ($params['date_from'] ?? date('Y-m-01'));
-        $dateTo = (string) ($params['date_to'] ?? date('Y-m-d'));
+        $today = $this->timezoneResolver !== null
+            ? $this->timezoneResolver->todayDateString($tenantId, $organizationUnitId)
+            : date('Y-m-d');
+        $dateFrom = (string) ($params['date_from'] ?? substr($today, 0, 7).'-01');
+        $dateTo = (string) ($params['date_to'] ?? $today);
         $cashierUserId = isset($params['cashier_user_id']) && is_numeric($params['cashier_user_id'])
             ? (int) $params['cashier_user_id']
             : null;
@@ -247,6 +250,8 @@ final class CashierReportService
             ->leftJoin('users', 'users.id', '=', 'payments.created_by')
             ->select([
                 'payments.id',
+                'payments.tenant_id',
+                'payments.organization_unit_id',
                 'payments.payment_number',
                 'payments.payment_date',
                 'payments.direction',
@@ -743,6 +748,8 @@ final class CashierReportService
             ->leftJoin('organization_units', 'organization_units.id', '=', 'payments.organization_unit_id')
             ->select([
                 'payments.id',
+                'payments.tenant_id',
+                'payments.organization_unit_id',
                 'payments.payment_number',
                 'payments.payment_date',
                 'payments.direction',

@@ -37,6 +37,7 @@ use Modules\VehicleRental\Models\AgreementAdjustmentHistory;
 use Modules\VehicleRental\Models\BillingCycle;
 use Modules\VehicleRental\Models\BillingCycleChart;
 use Modules\VehicleRental\Models\OwnerAgreement;
+use Modules\VehicleRental\Models\OwnerBaseCharge;
 use Modules\VehicleRental\Models\RunningChart;
 use Modules\VehicleRental\Models\VehicleRentalReassignment;
 use Modules\VehicleRental\Models\VehicleUse;
@@ -168,9 +169,10 @@ final class VehicleDriverReassignmentService
                 if ($ownerAgreement !== null && $this->math->isPositive($ownerAgreement->terms['base_rate'] ?? '0')) {
                     // Calculate pro-rata adjustment for unearned owner base rent
                     $cutoverDate = $this->calendar->civilDate($context, $replacementUse->handed_over_at);
+                    $coverageEnd = $this->calendar->coverageEnd($ownerAgreement, $context);
 
-                    if ($ownerAgreement->ends_on !== null && CarbonImmutable::parse($cutoverDate)->lessThan($ownerAgreement->ends_on)) {
-                        // Bound unearned rent calculation to the active billing cycle or use period, not multi-year contract end
+                    if ($coverageEnd === null || CarbonImmutable::parse($cutoverDate)->lessThan($coverageEnd)) {
+                        // Bound unearned rent calculation to the active billing cycle, base charge, or use period, not multi-year contract end
                         $activeCycle = BillingCycle::query()
                             ->forContext($context->tenantId, $context->organizationUnitId)
                             ->where('owner_agreement_id', $ownerAgreement->id)
@@ -179,12 +181,26 @@ final class VehicleDriverReassignmentService
                             ->where('status', '!=', BillingCycleStatus::Cancelled)
                             ->first();
 
-                        $boundUntilDate = $activeCycle?->period_until?->toDateString()
-                            ?? $currentUse->ends_at?->toDateString()
-                            ?? CarbonImmutable::parse($cutoverDate)->endOfMonth()->toDateString();
+                        $activeBaseCharge = $activeCycle !== null ? null : OwnerBaseCharge::query()
+                            ->forContext($context->tenantId, $context->organizationUnitId)
+                            ->where('agreement_id', $ownerAgreement->id)
+                            ->whereNull('voided_at')
+                            ->where('period_from', '<=', $cutoverDate)
+                            ->where('period_until', '>=', $cutoverDate)
+                            ->orderByDesc('period_until')
+                            ->first();
 
-                        if ($ownerAgreement->ends_on !== null && CarbonImmutable::parse($boundUntilDate)->greaterThan($ownerAgreement->ends_on)) {
-                            $boundUntilDate = $ownerAgreement->ends_on->toDateString();
+                        $useUntilDate = $currentUse->ends_at !== null
+                            ? $this->calendar->civilDate($context, $currentUse->ends_at->subMicrosecond())
+                            : null;
+
+                        $boundUntilDate = $activeCycle?->period_until?->toDateString()
+                            ?? $activeBaseCharge?->period_until
+                            ?? $useUntilDate
+                            ?? CarbonImmutable::parse($cutoverDate, $this->calendar->timezone($context))->endOfMonth()->toDateString();
+
+                        if ($coverageEnd !== null && CarbonImmutable::parse($boundUntilDate)->greaterThan($coverageEnd)) {
+                            $boundUntilDate = $coverageEnd;
                         }
 
                         if (CarbonImmutable::parse($cutoverDate)->lessThan($boundUntilDate)) {

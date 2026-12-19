@@ -93,10 +93,14 @@ final class UpcomingServicesReportService
         $organizationUnitId = isset($params['organization_unit_id']) && is_numeric($params['organization_unit_id'])
             ? (int) $params['organization_unit_id']
             : null;
+        $todayCarbon = $this->timezoneResolver !== null
+            ? $this->timezoneResolver->today($tenantId, $organizationUnitId)
+            : CarbonImmutable::now()->startOfDay();
 
         $query = $this->applyDateAndPresetFilters(
             $this->scopedBaseQuery($params, $tenantId, $organizationUnitId),
-            $params
+            $params,
+            $todayCarbon,
         )->orderBy('vehicle_service_jobs.next_service_date', 'asc')
             ->orderByDesc('vehicle_service_jobs.job_date')
             ->orderByDesc('vehicle_service_jobs.id');
@@ -109,7 +113,7 @@ final class UpcomingServicesReportService
             ]);
         }
 
-        return $this->hydrateRows($query->with(['vehicle.make', 'vehicle.model', 'customer'])->get());
+        return $this->hydrateRows($query->with(['vehicle.make', 'vehicle.model', 'customer'])->get(), $todayCarbon);
     }
 
     public function definition(): ReportDefinition

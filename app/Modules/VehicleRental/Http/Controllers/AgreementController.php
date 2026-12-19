@@ -94,7 +94,7 @@ final class AgreementController
     public function createFinancialAdjustment(AgreementRequest $request, string $kind, int $agreement, RentalChargeDocuments $documents): JsonResponse
     {
         $context = $request->context();
-        $invoice = $documents->createAdjustment(AgreementKind::from($kind), $context, $agreement, $request->all());
+        $invoice = $documents->createAdjustment(AgreementKind::from($kind), $context, $agreement, $request->validated());
 
         return (new InvoiceResource($invoice->loadMissing([
             'lines', 'sources', 'sourceLines', 'adjustments', 'adjustmentAllocations', 'balance', 'postingPlan',

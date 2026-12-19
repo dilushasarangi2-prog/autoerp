@@ -340,6 +340,10 @@ final class UsageChargeBillingTest extends TestCase
 
     public function test_independent_sides_use_exact_minutes_and_category_rates_without_extra_multipliers(): void
     {
+        $this->mock(ConfigurationResolverInterface::class, fn ($mock) => $mock->shouldReceive('value')
+            ->with(RentalConfiguration::WORKSPACE_TIMEZONE, \Mockery::type('int'), \Mockery::type('int'))
+            ->zeroOrMoreTimes()->andReturn('UTC'));
+
         $this->billable(function ($ctx, $c, $o, $chart): void {
             $service = app(UsageChargeBilling::class);
             foreach ([[AgreementKind::Customer, $c, UsageChargeComponent::NormalOvertime, '12250.000000'],

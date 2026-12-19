@@ -374,23 +374,26 @@ final class RentalReportDocuments
 
     private function component(InvoiceLine $line): string
     {
-        $category = $line->metadata['category'] ?? null;
+        $category = $line->metadata['rental_category'] ?? $line->metadata['category'] ?? null;
         $description = trim($line->description ?? '');
-        if (in_array($line->source_line_type, [BaseChargeSource::Customer->value, BaseChargeSource::Owner->value], true)
+        if ($category === 'base'
+            || in_array($line->source_line_type, [BaseChargeSource::Customer->value, BaseChargeSource::Owner->value], true)
             || preg_match('/^(base rent|vehicle hire)/i', $description)) {
             return 'base_rent';
         }
-        if ($category === BillingCycleItemCategory::ExcessKm->value || preg_match('/^(excess mileage|excess kilometres|excess kilometers|excess km)/i', $description)) {
+        if (in_array($category, ['mileage', BillingCycleItemCategory::ExcessKm->value], true)
+            || preg_match('/^(excess mileage|excess kilometres|excess kilometers|excess km)/i', $description)) {
             return 'excess_mileage';
         }
-        if ($category === BillingCycleItemCategory::Overtime->value || preg_match('/^(driver )?(overtime|normal ot|double ot|triple ot)/i', $description)) {
+        if (in_array($category, ['normal', 'double', 'triple', BillingCycleItemCategory::Overtime->value], true)
+            || preg_match('/^(driver )?(overtime|normal ot|double ot|triple ot)/i', $description)) {
             return 'overtime';
         }
-        if (in_array($category, [BillingCycleItemCategory::NightOut->value, BillingCycleItemCategory::NightOutAllowance->value], true)
+        if (in_array($category, ['night', BillingCycleItemCategory::NightOut->value, BillingCycleItemCategory::NightOutAllowance->value], true)
             || preg_match('/^(driver )?night[ -]out/i', $description)) {
             return 'night_out';
         }
-        if (in_array($category, [BillingCycleItemCategory::Toll->value, BillingCycleItemCategory::TollCharge->value], true)
+        if (in_array($category, ['pooled_toll', BillingCycleItemCategory::Toll->value, BillingCycleItemCategory::TollCharge->value], true)
             || preg_match('/^(expressway |highway )?(toll|pass charge)/i', $description)) {
             return 'toll_pass';
         }

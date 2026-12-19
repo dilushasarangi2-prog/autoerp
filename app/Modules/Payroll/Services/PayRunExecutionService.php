@@ -15,6 +15,7 @@ namespace Modules\Payroll\Services;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use LogicException;
+use Modules\Core\Contracts\TimezoneResolverInterface;
 use Modules\Payroll\Enums\AdjustmentStatus;
 use Modules\Payroll\Enums\LoanRepaymentStatus;
 use Modules\Payroll\Enums\PayRunStatus;
@@ -36,6 +37,7 @@ final class PayRunExecutionService
         private readonly PayrollCalculationEngine $calculationEngine,
         private readonly PayrollJournalPostingService $journalPostingService,
         private readonly PayrollLoanService $loanService,
+        private readonly ?TimezoneResolverInterface $timezoneResolver = null,
     ) {}
 
     public function createPayRun(
@@ -259,7 +261,11 @@ final class PayRunExecutionService
 
             // Mark pending adjustments for these employees as applied
             $payslips = PayrollPayslip::query()->with('items')->where('pay_run_id', $payRun->id)->get();
-            $payoutDate = $payRun->period?->payout_date?->toDateString() ?? now()->toDateString();
+            $payoutDate = $payRun->period?->payout_date?->toDateString()
+                ?? ($this->timezoneResolver?->todayDateString(
+                    (int) $payRun->tenant_id,
+                    $payRun->organization_unit_id !== null ? (int) $payRun->organization_unit_id : null,
+                ) ?? now()->toDateString());
 
             foreach ($payslips as $slip) {
                 PayrollAdjustment::query()
@@ -317,7 +323,10 @@ final class PayRunExecutionService
 
             // Reverse Finance GL journal if posted
             if ($payRun->finance_journal_id !== null) {
-                $reversalDate = now()->toDateString();
+                $reversalDate = $this->timezoneResolver?->todayDateString(
+                    (int) $payRun->tenant_id,
+                    $payRun->organization_unit_id !== null ? (int) $payRun->organization_unit_id : null,
+                ) ?? now()->toDateString();
                 $this->journalPostingService->reversePayRun($payRun, $reversalDate, $userId, $reason);
             }
 

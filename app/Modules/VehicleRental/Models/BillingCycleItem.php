@@ -68,14 +68,29 @@ final class BillingCycleItem extends TenantOwnedModel
 
     protected static function booted(): void
     {
-        self::deleting(static function (self $item): void {
-            if ($item->billingCycle && in_array($item->billingCycle->status, [BillingCycleStatus::Finalized, BillingCycleStatus::Cancelled], true)) {
+        parent::booted();
+
+        $isLocked = static function (self $item): bool {
+            $status = $item->relationLoaded('billingCycle')
+                ? $item->billingCycle?->status
+                : BillingCycle::query()->whereKey($item->billing_cycle_id)->value('status');
+
+            return in_array($status, [
+                BillingCycleStatus::Finalized,
+                BillingCycleStatus::Cancelled,
+                BillingCycleStatus::Finalized->value,
+                BillingCycleStatus::Cancelled->value,
+            ], true);
+        };
+
+        self::deleting(static function (self $item) use ($isLocked): void {
+            if ($isLocked($item)) {
                 throw new LogicException('Items of finalized or cancelled billing cycles cannot be deleted.');
             }
         });
 
-        self::updating(static function (self $item): void {
-            if ($item->billingCycle && in_array($item->billingCycle->status, [BillingCycleStatus::Finalized, BillingCycleStatus::Cancelled], true)) {
+        self::updating(static function (self $item) use ($isLocked): void {
+            if ($isLocked($item)) {
                 throw new LogicException('Items of finalized or cancelled billing cycles cannot be modified.');
             }
         });

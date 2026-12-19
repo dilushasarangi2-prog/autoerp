@@ -26,7 +26,7 @@ final class AgreementRequest extends TenantScopedRequest
         parent::prepareForValidation();
 
         $merges = [];
-        foreach (['reason', 'search', 'status'] as $field) {
+        foreach (['reason', 'search', 'status', 'due_date', 'target_invoice_id', 'idempotency_key'] as $field) {
             if ($this->has($field) && is_string($this->input($field)) && trim($this->input($field)) === '') {
                 $merges[$field] = null;
             }
@@ -53,6 +53,53 @@ final class AgreementRequest extends TenantScopedRequest
             $rules['status'] = ['nullable', 'string', Rule::enum(AgreementStatus::class)];
         } else {
             $rules['status'] = ['prohibited'];
+        }
+
+        if ($this->isMethod('post') && str_ends_with($this->path(), '/financial-adjustments')) {
+            $rules += [
+                'expected_version' => ['required', 'integer', 'min:'.AgreementFields::INITIAL_VERSION],
+                'adjustment_type' => ['required', 'string', 'in:credit_note,debit_note'],
+                'category' => ['sometimes', 'nullable', 'string', 'max:64'],
+                'amount' => ['required', 'regex:'.AgreementFields::DECIMAL_PATTERN, 'numeric', 'gt:0'],
+                'reason' => ['required', 'string', 'max:'.AgreementFields::NOTES_LENGTH],
+                'invoice_date' => ['required', 'date_format:'.AgreementFields::DATE_FORMAT],
+                'due_date' => ['nullable', 'date_format:'.AgreementFields::DATE_FORMAT, 'after_or_equal:invoice_date'],
+                'exchange_rate' => ['required', 'regex:'.AgreementFields::DECIMAL_PATTERN, 'numeric', 'gt:0'],
+                'target_invoice_id' => ['nullable', 'integer', 'min:1'],
+                'idempotency_key' => ['nullable', 'string', 'max:120'],
+            ];
+        } elseif ($this->isMethod('post') && (str_contains($this->path(), '/base-charges') || str_contains($this->path(), '/charges'))) {
+            $isVoid = str_ends_with($this->path(), '/void');
+            $isUsage = str_contains($this->path(), '/charges');
+            $isMileage = str_ends_with($this->path(), '/charges/mileage');
+            $isReissue = str_ends_with($this->path(), '/reissue');
+
+            $rules += [
+                'expected_version' => ['required', 'integer', 'min:'.AgreementFields::INITIAL_VERSION],
+            ];
+            if ($isUsage) {
+                $rules['expected_chart_version'] = ['required', 'integer', 'min:'.AgreementFields::INITIAL_VERSION];
+            }
+            if ($isVoid) {
+                $rules['expected_charge_version'] = ['required', 'integer', 'min:'.AgreementFields::INITIAL_VERSION];
+                $rules['reason'] = ['required', 'string', 'max:'.AgreementFields::NOTES_LENGTH];
+            } else {
+                $rules['invoice_date'] = ['required', 'date_format:'.AgreementFields::DATE_FORMAT];
+                $rules['due_date'] = ['nullable', 'date_format:'.AgreementFields::DATE_FORMAT, 'after_or_equal:invoice_date'];
+                $rules['exchange_rate'] = ['required', 'regex:'.AgreementFields::DECIMAL_PATTERN, 'numeric', 'gt:0'];
+                if (! $isUsage && ! $isReissue) {
+                    $rules['from'] = ['sometimes', 'date_format:'.AgreementFields::DATE_FORMAT];
+                    $rules['until'] = ['sometimes', 'date_format:'.AgreementFields::DATE_FORMAT];
+                    $rules['policy'] = ['sometimes', 'string', 'max:64'];
+                } elseif ($isMileage) {
+                    $rules['policy'] = ['required', 'string', 'max:64'];
+                    $rules['expected_pool_head'] = ['required', 'integer', 'min:-1'];
+                    $rules['expected_timezone'] = ['required', 'string'];
+                } elseif ($isUsage && ! $isReissue) {
+                    $rules['policy'] = ['required', 'string', 'max:64'];
+                    $rules['component'] = ['required', 'string', 'max:64'];
+                }
+            }
         }
 
         return $rules;

@@ -9,7 +9,7 @@
 
 declare(strict_types=1);
 
-namespace Modules\Auth\Casts;
+namespace Modules\Core\Casts;
 
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
@@ -23,10 +23,20 @@ final class UtcImmutableDateTime implements CastsAttributes
 
     public function get(Model $model, string $key, mixed $value, array $attributes): ?CarbonImmutable
     {
-        // Auth stores UTC clock values without an offset.
-        return $value === null
-            ? null
-            : CarbonImmutable::createFromFormat('!'.$model->getDateFormat(), $value, 'UTC');
+        if ($value === null) {
+            return null;
+        }
+
+        if ($value instanceof DateTimeInterface) {
+            return CarbonImmutable::instance($value)->utc();
+        }
+
+        $format = $model->getDateFormat();
+        $parsed = is_string($value) ? CarbonImmutable::createFromFormat('!'.$format, $value, 'UTC') : false;
+
+        return $parsed instanceof CarbonImmutable
+            ? $parsed
+            : CarbonImmutable::parse((string) $value, 'UTC')->utc();
     }
 
     public function set(Model $model, string $key, mixed $value, array $attributes): ?string
@@ -35,9 +45,11 @@ final class UtcImmutableDateTime implements CastsAttributes
             return null;
         }
 
-        $instant = is_numeric($value)
-            ? CarbonImmutable::createFromTimestamp($value, 'UTC')
-            : CarbonImmutable::parse($value, 'UTC')->utc();
+        $instant = match (true) {
+            $value instanceof DateTimeInterface => CarbonImmutable::instance($value)->utc(),
+            is_numeric($value) => CarbonImmutable::createFromTimestamp($value, 'UTC'),
+            default => CarbonImmutable::parse((string) $value, 'UTC')->utc(),
+        };
 
         return $instant->format($model->getDateFormat());
     }

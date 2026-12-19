@@ -20,6 +20,7 @@ use Modules\VehicleRental\Data\AgreementContext;
 use Modules\VehicleRental\Enums\AgreementKind;
 use Modules\VehicleRental\Enums\BillingCycleItemCategory;
 use Modules\VehicleRental\Enums\BillingCycleItemType;
+use Modules\VehicleRental\Enums\BillingCycleMode;
 use Modules\VehicleRental\Services\TwoStageInvoicingService;
 
 final class BillingCycleRequest extends TenantScopedRequest
@@ -39,7 +40,7 @@ final class BillingCycleRequest extends TenantScopedRequest
                 : ['sometimes', 'required', 'integer', 'min:1'],
             'period_from' => ['sometimes', 'required', 'date_format:'.AgreementFields::DATE_FORMAT],
             'period_until' => ['sometimes', 'required', 'date_format:'.AgreementFields::DATE_FORMAT, 'after_or_equal:period_from'],
-            'billing_mode' => ['sometimes', 'string', 'in:without_running_chart,with_running_chart,monthly,weekly,daily,custom'],
+            'billing_mode' => ['sometimes', 'string', Rule::enum(BillingCycleMode::class)],
             'finalization_mode' => ['sometimes', 'string', 'in:supplementary_invoice,consolidated_revision,supplementary,consolidated'],
             'chart_ids' => ['sometimes', 'array'],
             'chart_ids.*' => ['integer', 'min:1', 'distinct'],

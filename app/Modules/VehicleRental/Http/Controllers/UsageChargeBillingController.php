@@ -30,26 +30,26 @@ final class UsageChargeBillingController
 
     public function assessMileage(AgreementRequest $request, int $chart, string $kind): JsonResponse
     {
-        $result = $this->billing->assessMileage(AgreementKind::from($kind), $request->context(), $chart, $request->all());
+        $result = $this->billing->assessMileage(AgreementKind::from($kind), $request->context(), $chart, $request->validated());
 
         return response()->json(['assessment' => $result['assessment'], 'invoice' => $result['invoice'] === null ? null : new InvoiceResource($result['invoice'])], Response::HTTP_CREATED);
     }
 
     public function store(AgreementRequest $request, int $chart, string $kind): JsonResponse
     {
-        return (new InvoiceResource($this->billing->create(AgreementKind::from($kind), $request->context(), $chart, $request->all())))
+        return (new InvoiceResource($this->billing->create(AgreementKind::from($kind), $request->context(), $chart, $request->validated())))
             ->response()->setStatusCode(Response::HTTP_CREATED);
     }
 
     public function reissue(AgreementRequest $request, int $chart, string $kind, int $charge): JsonResponse
     {
-        return (new InvoiceResource($this->billing->reissue(AgreementKind::from($kind), $request->context(), $chart, $charge, $request->all())))
+        return (new InvoiceResource($this->billing->reissue(AgreementKind::from($kind), $request->context(), $chart, $charge, $request->validated())))
             ->response()->setStatusCode(Response::HTTP_CREATED);
     }
 
     public function void(AgreementRequest $request, int $chart, string $kind, int $charge): JsonResponse
     {
-        $this->billing->void(AgreementKind::from($kind), $request->context(), $chart, $charge, $request->all());
+        $this->billing->void(AgreementKind::from($kind), $request->context(), $chart, $charge, $request->validated());
 
         return response()->json(null, Response::HTTP_NO_CONTENT);
     }

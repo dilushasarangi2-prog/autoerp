@@ -67,6 +67,53 @@ export function OwnerSettlementModal({
     const activeAgreementRef = ownerAgreementReference ?? selectedAgreement?.name;
     const hasUnappliedDeductions = isPositiveDecimal(review?.financial_breakdown.unapplied_deductions ?? '0');
 
+    async function handleDeferExcessDeductions() {
+        if (!review || !review.review_lines) return;
+        const targetAgreementId = ownerAgreementId ?? selectedAgreement?.id;
+        if (!targetAgreementId) return;
+
+        let remainingExcess = Number(review.financial_breakdown.unapplied_deductions || 0);
+        if (!(remainingExcess > 0)) return;
+
+        const nextChoices: Record<string, RentalLineChoice> = { ...lineChoices };
+        const deductionLines = [...review.review_lines]
+            .filter(line => line.deduction && line.can_exclude && nextChoices[line.key]?.amount !== null)
+            .reverse();
+
+        for (const line of deductionLines) {
+            if (remainingExcess <= 0.000001) break;
+            const lineAmount = Number(nextChoices[line.key]?.amount ?? line.amount ?? line.generated_amount ?? 0);
+            if (!(lineAmount > 0)) continue;
+            nextChoices[line.key] = {
+                key: line.key,
+                amount: null,
+                reason: 'Deferred to future owner bill due to insufficient earnings',
+            };
+            remainingExcess -= lineAmount;
+        }
+
+        setLineChoices(nextChoices);
+        setReviewIsCurrent(false);
+        setSubmitting(true);
+        setError(null);
+        try {
+            const nextReview = await previewRentalOwnerBill({
+                owner_agreement_id: targetAgreementId,
+                start_date: startDate,
+                end_date: endDate,
+                wht_rate: whtRate,
+                invoice_date: invoiceDate,
+                line_choices: rentalLineChanges(review.review_lines ?? [], nextChoices),
+            });
+            setReview(nextReview);
+            setReviewIsCurrent(true);
+        } catch (err) {
+            setError(toApiError(err));
+        } finally {
+            setSubmitting(false);
+        }
+    }
+
     useEffect(() => {
         queueMicrotask(() => {
             setReview(null);
@@ -296,10 +343,20 @@ export function OwnerSettlementModal({
                             </p>
                         )}
                         {hasUnappliedDeductions && (
-                                <p role="alert" className="text-sm text-red-700">
-                                    Confirmed deductions exceed the available amount by <MoneyDisplay value={review.financial_breakdown.unapplied_deductions} />. Review the deduction records before creating the bill.
+                            <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 space-y-2">
+                                <p>
+                                    Confirmed deductions exceed the available amount by <MoneyDisplay value={review.financial_breakdown.unapplied_deductions} />. Review or defer excess deductions to issue a consolidated bill cleanly.
                                 </p>
-                            )}
+                                <Button
+                                    type="button"
+                                    variant="secondary"
+                                    onClick={() => void handleDeferExcessDeductions()}
+                                    disabled={submitting}
+                                >
+                                    Defer Excess Deductions to Future Bill
+                                </Button>
+                            </div>
+                        )}
                         </section>
                     )}
 

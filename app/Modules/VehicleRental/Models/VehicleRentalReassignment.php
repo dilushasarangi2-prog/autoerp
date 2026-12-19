@@ -15,6 +15,7 @@ namespace Modules\VehicleRental\Models;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use LogicException;
+use Modules\Core\Casts\UtcImmutableDateTime;
 use Modules\Core\Models\TenantOwnedModel;
 use Modules\Hr\Models\HrEmployee;
 use Modules\User\Models\UserModel;
@@ -33,7 +34,7 @@ final class VehicleRentalReassignment extends TenantOwnedModel
             'reassignment_type' => ReassignmentType::class,
             'financial_status' => ReassignmentFinancialStatus::class,
             'financial_delta_amount' => 'decimal:'.AgreementFields::DECIMAL_SCALE,
-            'occurred_at' => 'immutable_datetime',
+            'occurred_at' => UtcImmutableDateTime::class,
         ]);
     }
 

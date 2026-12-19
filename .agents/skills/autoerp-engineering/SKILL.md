@@ -31,8 +31,8 @@ AutoERP enforces a zero-tolerance policy for broken tests, type errors, or linti
 | **Backend Code Style (Pint)** | `php vendor/bin/pint --test` | **0 PSR-12 violations** |
 | **Migration Baseline Integrity**| `php artisan test --filter ModuleMigrationBaselineTest` | **1 passed (3 assertions)**: 1:1 table migration mapping, 0 alteration patches |
 | **Historical Retention Integrity** | `php artisan test --filter HistoricalRetentionMigrationTest` | **1 passed (22 assertions)**: 100% `restrictOnDelete()` compliance on audit tables |
-| **Frontend Test Suite** | `npm test` or `npx vitest run` | **177 passed / 177 test files (745 tests passed)** |
-| **Backend Test Suite** | `php artisan test` | **1,433 passed / 1,433 tests (15,106 assertions)** |
+| **Frontend Test Suite** | `npx vitest run --pool=forks --maxWorkers=1` (Windows-safe) | **All test files passed** (0 failures; use `--pool=forks --maxWorkers=1` on Windows to avoid V8 worker memory allocation limits) |
+| **Backend Test Suite** | `php artisan test` (with default `.env`, do not force `APP_TIMEZONE=UTC` in `phpunit.xml`) | **All tests passed** (catches UTC-vs-`APP_TIMEZONE` cast drift) |
 | **Live MySQL Integration** | `composer test:mysql` or `php vendor/bin/phpunit -c phpunit.mysql.xml` | Multi-connection transactions, schema/FK/column-sensitive changes & locking verification (required whenever modifying migrations, FKs, or raw/custom SQL column queries) |
 
 ---
@@ -79,6 +79,9 @@ Migrations represent **immutable database schema specifications**, not dynamic a
   - Backdated CREATE: Operational documents may be created backdated if within open accounting periods, valid non-future dates, and downstream projections prevent intermediate negative running balances.
   - In-Place Immutability (UPDATE/DELETE): Posted, approved, or finalized transaction documents are strictly immutable in place. Core models enforce lifecycle `booted()` hooks throwing `LogicException` on illegal mutations or deletions. All adjustments must be separate linked audit records.
   - Operational Date Priority: Point-in-time reporting and UOM revision lookups must always filter and sequence by civil operational dates, never falling back to physical server timestamps (`created_at`, `updated_at`).
+- **UTC Operational Timestamps (`UtcImmutableDateTime`):** Columns persisted in UTC via `OperationalTime::database()` (e.g. operational rental windows, token expiries) must use `Modules\Core\Casts\UtcImmutableDateTime` so hydration under non-UTC `APP_TIMEZONE` (such as `Asia/Colombo`) does not shift timestamps. Do not apply `UtcImmutableDateTime` to audit columns written via `now()` without migrating historical wall-clock rows, and keep `phpunit.xml` free of `APP_TIMEZONE=UTC` so `.env` hydration bugs surface in tests.
+- **Backend-Frontend Enum Contract Parity:** Frontend select options, status filters, and Vitest API mocks must use exact PHP Backed Enum `::values()` (never placeholder strings like `'pending'`).
+- **Consolidated Agreement Billing:** Agreement-level additions, deductions, and confirmed expense recoveries/deductions should queue as `AgreementAdjustment` / `RentalExpenseAllocation` records and consolidate into a single periodic Customer Invoice (`consolidated_revision`, `with_running_chart`, `issue_initial_invoice = false`) or Owner Settlement Bill rather than generating standalone per-item Credit/Debit Note documents.
 
 ---
 

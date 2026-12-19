@@ -288,15 +288,26 @@ final class DashboardSummaryService
         }
 
         $rows = $this->invoiceQuery($tenantId, $organizationUnitId, $direction)
-            ->where('invoice_type', '!=', InvoiceType::Credit->value)
-            ->where('balance_due', '>', 0)
-            ->get(['due_date', 'balance_due', 'exchange_rate']);
+            ->leftJoin('invoice_balances as balances', function (JoinClause $join): void {
+                $join->on('balances.invoice_id', '=', 'invoices.id')
+                    ->on('balances.tenant_id', '=', 'invoices.tenant_id');
+            })
+            ->where('invoices.invoice_type', '!=', InvoiceType::Credit->value)
+            ->whereRaw('COALESCE(balances.remaining_amount, invoices.balance_due) > 0')
+            ->get([
+                'invoices.due_date',
+                DB::raw('COALESCE(balances.remaining_amount, invoices.balance_due) as balance_due'),
+                'invoices.exchange_rate',
+            ]);
         $total = '0.000000';
         $overdueCount = 0;
+        $todayStart = $today->startOfDay();
         foreach ($rows as $row) {
             $amount = $this->math->mul((string) $row->balance_due, (string) $row->exchange_rate);
             $total = $this->math->add($total, $amount);
-            $days = $row->due_date === null ? 0 : CarbonImmutable::parse((string) $row->due_date)->diffInDays($today, false);
+            $days = $row->due_date === null
+                ? 0
+                : (int) CarbonImmutable::parse((string) $row->due_date, $today->timezone)->startOfDay()->diffInDays($todayStart, false);
             $key = $days <= 0 ? 'current' : ($days <= 30 ? '1_30' : ($days <= 60 ? '31_60' : ($days <= 90 ? '61_90' : 'over_90')));
             $buckets[$key]['count']++;
             $buckets[$key]['amount'] = $this->math->add($buckets[$key]['amount'], $amount);
@@ -358,11 +369,11 @@ final class DashboardSummaryService
     private function invoiceQuery(int $tenantId, ?int $organizationUnitId, InvoiceDirection $direction): Builder
     {
         $query = DB::table('invoices')
-            ->where('tenant_id', $tenantId)
-            ->where('direction', $direction->value)
-            ->whereIn('status', self::FINAL_INVOICE_STATUSES)
-            ->whereNull('deleted_at');
-        $this->organizationScope($query, 'organization_unit_id', $organizationUnitId);
+            ->where('invoices.tenant_id', $tenantId)
+            ->where('invoices.direction', $direction->value)
+            ->whereIn('invoices.status', self::FINAL_INVOICE_STATUSES)
+            ->whereNull('invoices.deleted_at');
+        $this->organizationScope($query, 'invoices.organization_unit_id', $organizationUnitId);
 
         return $query;
     }
