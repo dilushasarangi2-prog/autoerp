@@ -17,11 +17,13 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 use Modules\Core\Http\Requests\TenantScopedRequest;
 use Modules\Hr\Enums\CredentialStatus;
 use Modules\Hr\Enums\CredentialType;
 use Modules\Hr\Models\HrEmployee;
 use Modules\Hr\Models\HrEmployeeAttendanceCredential;
+use Modules\Hr\Services\AttendancePunchTime;
 
 final class HrAttendanceCredentialController
 {
@@ -44,8 +46,16 @@ final class HrAttendanceCredentialController
             'label' => ['nullable', 'string', 'max:120'],
             'expires_at' => ['nullable', 'date', 'after:now'],
         ]);
+        $expiresAt = null;
+        if (isset($validated['expires_at'])) {
+            try {
+                $expiresAt = AttendancePunchTime::forStorage(CarbonImmutable::parse($validated['expires_at']));
+            } catch (InvalidArgumentException) {
+                throw ValidationException::withMessages(['expires_at' => 'The server timezone cannot represent this expiry time. Choose a different expiry date or review the server timezone.']);
+            }
+        }
 
-        $credential = DB::transaction(function () use ($request, $employee, $validated): HrEmployeeAttendanceCredential {
+        $credential = DB::transaction(function () use ($request, $employee, $validated, $expiresAt): HrEmployeeAttendanceCredential {
             $emp = $this->employee($request, $employee, lock: true);
             $value = trim($validated['credential_value']);
             $type = CredentialType::from($validated['credential_type']);
@@ -62,7 +72,7 @@ final class HrAttendanceCredentialController
                 'label' => $validated['label'] ?? null,
                 'status' => CredentialStatus::Active,
                 'issued_at' => CarbonImmutable::now(),
-                'expires_at' => $validated['expires_at'] ?? null,
+                'expires_at' => $expiresAt,
             ]);
         }, attempts: 3);
 

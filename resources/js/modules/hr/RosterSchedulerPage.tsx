@@ -6,12 +6,13 @@
  * Phone: +94713525253
  */
 
-import React, { useId, useState } from 'react';
+import React, { useId } from 'react';
 import { AccessDeniedPage } from '@/app/errors/AccessDeniedPage';
 import { hasPermission } from '@/modules/auth/accessControl';
 import { useAuth } from '@/modules/auth/AuthProvider';
 import { ContentHeader } from '@/shared/components/ContentHeader';
 import { TabPanel, Tabs, type TabItem } from '@/shared/components/Tabs';
+import { usePageTab } from '@/shared/hooks/usePageTab';
 import { HolidayCalendarsTab } from './components/roster/HolidayCalendarsTab';
 import { RosterGridTab } from './components/roster/RosterGridTab';
 import { ShiftAssignmentsTab } from './components/roster/ShiftAssignmentsTab';
@@ -46,15 +47,15 @@ export default function RosterSchedulerPage() {
     const canManage = hasPermission(auth, hrPermissions.shiftsManage);
 
     const tabsId = useId();
-    const [activeTab, setActiveTab] = useState<RosterTabId>('roster');
+    const { active: activeTab, open: setActiveTab } = usePageTab(ROSTER_TABS, 'roster');
 
     if (!canView) return <AccessDeniedPage />;
 
     return (
-        <div className="space-y-6 p-6">
+        <div className="min-w-0 space-y-5">
             <ContentHeader
                 title="Shift Roster & Scheduling"
-                description="Manage shift definitions, breaks, assignments, peer swaps, cover reallocations, rotations, and holiday calendars."
+                description="Plan employee schedules and review shifts, cover, swaps, and holidays."
             />
 
             <Tabs
@@ -63,6 +64,7 @@ export default function RosterSchedulerPage() {
                 active={activeTab}
                 onChange={setActiveTab}
                 ariaLabel="Shift management sections"
+                mobileSelector
             />
 
             <TabPanel tabsId={tabsId} tabId="roster" active={activeTab}>
@@ -78,7 +80,7 @@ export default function RosterSchedulerPage() {
             </TabPanel>
 
             <TabPanel tabsId={tabsId} tabId="swaps" active={activeTab}>
-                <ShiftSwapsTab canManage={canManage} />
+                <ShiftSwapsTab />
             </TabPanel>
 
             <TabPanel tabsId={tabsId} tabId="reallocations" active={activeTab}>

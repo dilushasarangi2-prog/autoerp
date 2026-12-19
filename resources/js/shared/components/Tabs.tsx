@@ -7,6 +7,7 @@
  */
 
 import { useId, useRef, type ReactNode } from 'react';
+import { Select } from './Select';
 
 export interface TabItem<T extends string> {
     id: T;
@@ -14,7 +15,7 @@ export interface TabItem<T extends string> {
     badge?: number | ReactNode;
 }
 
-export function Tabs<T extends string>({ tabs, active, onChange, id, variant = 'underline', ariaLabel = 'Page sections', className = '' }: {
+export function Tabs<T extends string>({ tabs, active, onChange, id, variant = 'underline', ariaLabel = 'Page sections', className = '', mobileSelector = false }: {
     tabs: TabItem<T>[];
     active: T;
     onChange: (tab: T) => void;
@@ -22,10 +23,12 @@ export function Tabs<T extends string>({ tabs, active, onChange, id, variant = '
     variant?: 'underline' | 'pills';
     ariaLabel?: string;
     className?: string;
+    mobileSelector?: boolean;
 }) {
     const generatedId = useId();
     const baseId = id ?? generatedId;
     const refs = useRef(new Map<T, HTMLButtonElement>());
+    const useSelector = mobileSelector && tabs.every((tab) => typeof tab.label === 'string');
 
     const selectTab = (tabId: T, focus = false) => {
         onChange(tabId);
@@ -34,9 +37,17 @@ export function Tabs<T extends string>({ tabs, active, onChange, id, variant = '
 
     const isPills = variant === 'pills';
 
-    return (
-        <div className={`overflow-x-auto ${isPills ? '' : 'border-b border-slate-200'} ${className}`.trim()}>
-            <div className={isPills ? 'inline-flex p-1 bg-slate-100 rounded-lg gap-1' : 'flex min-w-max gap-1'} role="tablist" aria-label={ariaLabel}>
+    return <>
+        {useSelector && <div className={`min-w-0 sm:hidden ${className}`.trim()}>
+            <Select id={`${baseId}-section-select`} label={ariaLabel} placeholder={null} value={active}
+                onChange={(event) => {
+                    const next = tabs.find(({ id: tab }) => tab === event.target.value);
+                    if (next) selectTab(next.id);
+                }} options={tabs.map((tab) => ({ value: tab.id, label: typeof tab.badge === 'number' ? `${tab.label} (${tab.badge})` : String(tab.label) }))} />
+        </div>}
+        <div className={`min-w-0 overflow-x-auto ${useSelector ? 'hidden sm:block' : ''} ${isPills ? '' : 'border-b border-slate-200'} ${className}`.trim()}>
+            <div className={`${isPills ? 'inline-flex rounded-lg bg-slate-100 p-1' : 'flex'} ${useSelector ? 'flex-wrap' : 'min-w-max'} gap-1`}
+                role="tablist" aria-label={ariaLabel}>
                 {tabs.map((tab) => (
                     <button
                         key={tab.id}
@@ -52,7 +63,7 @@ export function Tabs<T extends string>({ tabs, active, onChange, id, variant = '
                         tabIndex={active === tab.id ? 0 : -1}
                         onClick={() => selectTab(tab.id)}
                         onKeyDown={(event) => {
-                            const index = tabs.findIndex((item) => item.id === active);
+                            const index = tabs.findIndex((item) => item.id === tab.id);
                             if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
                             event.preventDefault();
                             const next = event.key === 'Home'
@@ -76,7 +87,7 @@ export function Tabs<T extends string>({ tabs, active, onChange, id, variant = '
                 ))}
             </div>
         </div>
-    );
+    </>;
 }
 
 export function TabPanel<T extends string>({ tabsId, tabId, active, children, keepMounted = false }: {
@@ -88,8 +99,6 @@ export function TabPanel<T extends string>({ tabsId, tabId, active, children, ke
 }) {
     const isActive = active === tabId;
 
-    if (!isActive && !keepMounted) return null;
-
     return (
         <div
             id={`${tabsId}-${tabId}-panel`}
@@ -98,7 +107,7 @@ export function TabPanel<T extends string>({ tabsId, tabId, active, children, ke
             tabIndex={isActive ? 0 : -1}
             hidden={!isActive}
         >
-            {children}
+            {(isActive || keepMounted) && children}
         </div>
     );
 }

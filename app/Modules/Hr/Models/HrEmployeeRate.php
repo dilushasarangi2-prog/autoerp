@@ -25,7 +25,7 @@ final class HrEmployeeRate extends TenantOwnedModel
 
     protected function casts(): array
     {
-        return array_merge(parent::casts(), ['tenant_id' => 'integer', 'organization_unit_id' => 'integer', 'employee_id' => 'integer', 'rate_type' => EmployeeRateType::class, 'amount' => 'decimal:6', 'currency_id' => 'integer', 'effective_from' => 'date', 'effective_to' => 'date', 'is_active' => 'boolean']);
+        return array_merge(parent::casts(), ['tenant_id' => 'integer', 'organization_unit_id' => 'integer', 'employee_id' => 'integer', 'rate_type' => EmployeeRateType::class, 'amount' => 'decimal:6', 'currency_id' => 'integer', 'effective_from' => 'date:Y-m-d', 'effective_to' => 'date:Y-m-d', 'is_active' => 'boolean']);
     }
 
     public function employee(): BelongsTo

@@ -76,7 +76,7 @@ describe('VehicleMasterDataPage', () => {
             expect.any(AbortSignal),
         ));
 
-        await user.click(await screen.findByRole('button', { name: 'Go to page 2' }));
+        await user.click(await screen.findByRole('button', { name: 'Next, go to page 2' }));
         await waitFor(() => expect(apiMocks.listVehicleMakes).toHaveBeenLastCalledWith(
             expect.objectContaining({ search: 'toy', is_active: true, page: 2 }),
             expect.any(AbortSignal),

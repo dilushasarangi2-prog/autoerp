@@ -43,4 +43,6 @@ enum FinanceAccountRoleCode: string
     case StatutoryPayable = 'statutory_payable';
     case PayrollDeductionsClearing = 'payroll_deductions_clearing';
     case SalariesPayable = 'salaries_payable';
+    case TerminalBenefitRetention = 'terminal_benefit_retention';
+    case TerminalBenefitFunding = 'terminal_benefit_funding';
 }

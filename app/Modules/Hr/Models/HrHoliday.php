@@ -30,7 +30,7 @@ final class HrHoliday extends TenantOwnedModel
             'tenant_id' => 'integer',
             'organization_unit_id' => 'integer',
             'calendar_id' => 'integer',
-            'holiday_date' => 'date',
+            'holiday_date' => 'date:Y-m-d',
             'is_mandatory' => 'boolean',
             'is_comp_off_eligible' => 'boolean',
             'overtime_multiplier' => 'decimal:2',

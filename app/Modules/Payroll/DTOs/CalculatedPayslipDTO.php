@@ -16,7 +16,7 @@ final readonly class CalculatedPayslipDTO
 {
     /**
      * @param  list<CalculatedLineItemDTO>  $items
-     * @param  list<int>  $appliedAdjustmentIds
+     * @param  array<int, int>  $adjustmentVersions
      */
     public function __construct(
         public int $employeeId,
@@ -39,6 +39,10 @@ final readonly class CalculatedPayslipDTO
         public string $netPay,
         public string $paymentMethod,
         public array $items,
-        public array $appliedAdjustmentIds = [],
+        public array $adjustmentVersions = [],
+        public ?string $effectiveEmploymentStart = null,
+        public ?string $effectiveEmploymentEnd = null,
+        public ?CalculatedWithholding $withholding = null,
+        public ?CalculatedLumpSumWithholding $lumpSumWithholding = null,
     ) {}
 }

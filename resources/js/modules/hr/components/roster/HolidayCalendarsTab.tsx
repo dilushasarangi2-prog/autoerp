@@ -338,7 +338,7 @@ export function HolidayCalendarsTab({ canManage }: HolidayCalendarsTabProps) {
                                                 </td>
                                                 <td className="px-4 py-3 text-slate-700">{cal.calendar_year}</td>
                                                 <td className="px-4 py-3">
-                                                    {cal.is_default ? <StatusBadge status="active" label="Default" /> : <span className="text-xs text-slate-400">-</span>}
+                                                    {cal.is_default ? <StatusBadge status="active" label="Default" /> : <span className="text-xs text-slate-600">-</span>}
                                                 </td>
                                                 <td className="px-4 py-3 text-slate-700">{cal.holidays_count ?? 0}</td>
                                                 <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
@@ -414,7 +414,7 @@ export function HolidayCalendarsTab({ canManage }: HolidayCalendarsTabProps) {
                                                 <td className="px-4 py-2.5 font-medium text-slate-900">{hol.holiday_date.slice(0, 10)}</td>
                                                 <td className="px-4 py-2.5">
                                                     <div className="font-medium text-slate-900">{hol.name}</div>
-                                                    {hol.description && <div className="text-xs text-slate-400">{hol.description}</div>}
+                                                    {hol.description && <div className="text-xs text-slate-600">{hol.description}</div>}
                                                 </td>
                                                 <td className="px-4 py-2.5 text-xs text-slate-600">
                                                     {hol.is_mandatory ? 'Mandatory' : 'Optional'} • {hol.is_comp_off_eligible ? 'Comp-Off Eligible' : 'No Comp-Off'}

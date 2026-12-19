@@ -12,10 +12,12 @@ declare(strict_types=1);
 
 namespace Modules\Hr\Models;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Modules\Core\Models\TenantOwnedModel;
 use Modules\Hr\Enums\EmployeeAvailabilityStatus;
@@ -28,6 +30,8 @@ final class HrEmployee extends TenantOwnedModel
 {
     use ScopesHrTenant;
     use SoftDeletes;
+
+    public const DISPLAY_COLUMNS = 'id,employee_number,display_name';
 
     protected $table = 'hr_employees';
 
@@ -44,9 +48,9 @@ final class HrEmployee extends TenantOwnedModel
             'designation_id' => 'integer',
             'employment_type_id' => 'integer',
             'reporting_manager_id' => 'integer',
-            'joined_date' => 'date',
-            'resigned_date' => 'date',
-            'date_of_birth' => 'date',
+            'joined_date' => 'date:Y-m-d',
+            'resigned_date' => 'date:Y-m-d',
+            'date_of_birth' => 'date:Y-m-d',
             'gender' => Gender::class,
             'status' => EmployeeStatus::class,
             'availability_status' => EmployeeAvailabilityStatus::class,
@@ -97,6 +101,16 @@ final class HrEmployee extends TenantOwnedModel
     public function documents(): HasMany
     {
         return $this->hasMany(HrEmployeeDocument::class, 'employee_id');
+    }
+
+    public function taxIdentityRevisions(): HasMany
+    {
+        return $this->hasMany(HrEmployeeTaxIdentityRevision::class, 'employee_id');
+    }
+
+    public function currentTaxIdentityReview(): HasOne
+    {
+        return $this->taxIdentityRevisions()->one()->ofMany('row_version', 'max');
     }
 
     public function skillAssignments(): HasMany
@@ -154,6 +168,31 @@ final class HrEmployee extends TenantOwnedModel
         return $this->hasMany(HrShiftAssignment::class, 'employee_id');
     }
 
+    public function shiftRotationAssignments(): HasMany
+    {
+        return $this->hasMany(HrShiftRotationAssignment::class, 'employee_id');
+    }
+
+    public function requestedShiftSwaps(): HasMany
+    {
+        return $this->hasMany(HrShiftSwap::class, 'requester_employee_id');
+    }
+
+    public function receivedShiftSwaps(): HasMany
+    {
+        return $this->hasMany(HrShiftSwap::class, 'target_employee_id');
+    }
+
+    public function absentShiftReallocations(): HasMany
+    {
+        return $this->hasMany(HrShiftReallocation::class, 'absent_employee_id');
+    }
+
+    public function coverShiftReallocations(): HasMany
+    {
+        return $this->hasMany(HrShiftReallocation::class, 'cover_employee_id');
+    }
+
     public function attendanceRecords(): HasMany
     {
         return $this->hasMany(HrAttendanceRecord::class, 'employee_id');
@@ -189,8 +228,69 @@ final class HrEmployee extends TenantOwnedModel
         return $query->where('status', EmployeeStatus::Active);
     }
 
+    public function isEmployedOn(string $date): bool
+    {
+        return $this->employmentOverlaps($date, $date);
+    }
+
+    public function employmentOverlaps(?string $startDate, ?string $endDate): bool
+    {
+        $joinedDate = $this->joined_date?->toDateString();
+        $resignedDate = $this->resigned_date?->toDateString();
+
+        return ($endDate === null || $joinedDate === null || $joinedDate <= $endDate)
+            && ($startDate === null || $resignedDate === null || $resignedDate >= $startDate);
+    }
+
+    public function scopeEmployedDuring(Builder $query, string $startDate, string $endDate): Builder
+    {
+        return $query->where(static fn (Builder $dates) => $dates->whereNull('joined_date')->orWhereDate('joined_date', '<=', $endDate))
+            ->where(static fn (Builder $dates) => $dates->whereNull('resigned_date')->orWhereDate('resigned_date', '>=', $startDate));
+    }
+
     public function scopeAvailable(Builder $query): Builder
     {
         return $query->active()->where('availability_status', EmployeeAvailabilityStatus::Available);
+    }
+
+    public function scopeAvailableForServiceAt(Builder $query, CarbonImmutable $instant): Builder
+    {
+        return $query->availableForWorkBetween($instant, $instant);
+    }
+
+    public function scopeAvailableForWorkBetween(Builder $query, CarbonImmutable $start, CarbonImmutable $end): Builder
+    {
+        $query->active()->employedDuring($start->toDateString(), $start->toDateString());
+        if (! $start->isSameDay($end)) {
+            $query->employedDuring($end->toDateString(), $end->toDateString());
+        }
+        for ($day = $start->startOfDay(); $day->lessThanOrEqualTo($end); $day = $day->addDay()) {
+            $this->requireDailyAvailability($query, $day->toDateString());
+        }
+
+        $storageStart = $start->setTimezone(date_default_timezone_get());
+        $storageEnd = $end->setTimezone(date_default_timezone_get());
+
+        return $query->whereDoesntHave('availabilities', static fn (Builder $entries) => $entries
+            ->where('availability_status', '!=', EmployeeAvailabilityStatus::Available)
+            ->where(static fn (Builder $bounds) => $bounds->whereNotNull('starts_at')->orWhereNotNull('ends_at'))
+            ->where(static fn (Builder $bound) => $bound->whereNull('starts_at')->orWhere('starts_at', '<=', $storageEnd))
+            ->where(static fn (Builder $bound) => $bound->whereNull('ends_at')->orWhere('ends_at', '>=', $storageStart)));
+    }
+
+    private function requireDailyAvailability(Builder $query, string $date): void
+    {
+        $latestDailyEntry = HrEmployeeAvailability::query()->select('id')
+            ->whereColumn('employee_id', $this->qualifyColumn('id'))
+            ->where('availability_date', $date)
+            ->whereNull('starts_at')->whereNull('ends_at')
+            ->orderByDesc('id')->limit(1);
+
+        $query->where(fn (Builder $availability) => $availability
+            ->whereHas('availabilities', static fn (Builder $entries) => $entries
+                ->where('id', '=', $latestDailyEntry)->where('availability_status', EmployeeAvailabilityStatus::Available))
+            ->orWhere(fn (Builder $ongoing) => $ongoing
+                ->where($this->qualifyColumn('availability_status'), EmployeeAvailabilityStatus::Available)
+                ->whereDoesntHave('availabilities', static fn (Builder $entries) => $entries->where('id', '=', $latestDailyEntry))));
     }
 }

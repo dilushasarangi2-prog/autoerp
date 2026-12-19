@@ -34,11 +34,11 @@ final class HrCompOffClaim extends TenantOwnedModel
             'tenant_id' => 'integer',
             'organization_unit_id' => 'integer',
             'employee_id' => 'integer',
-            'worked_date' => 'date',
+            'worked_date' => 'date:Y-m-d',
             'attendance_record_id' => 'integer',
             'claimed_days' => 'decimal:2',
             'status' => CompOffStatus::class,
-            'expiry_date' => 'date',
+            'expiry_date' => 'date:Y-m-d',
             'approved_by' => 'integer',
             'approved_at' => 'datetime',
         ]);

@@ -24,7 +24,7 @@ final class HrEmployeeAvailability extends TenantOwnedModel
 
     protected function casts(): array
     {
-        return array_merge(parent::casts(), ['tenant_id' => 'integer', 'organization_unit_id' => 'integer', 'employee_id' => 'integer', 'availability_date' => 'date', 'availability_status' => EmployeeAvailabilityStatus::class, 'source_id' => 'integer', 'starts_at' => 'datetime', 'ends_at' => 'datetime']);
+        return array_merge(parent::casts(), ['tenant_id' => 'integer', 'organization_unit_id' => 'integer', 'employee_id' => 'integer', 'availability_date' => 'date:Y-m-d', 'availability_status' => EmployeeAvailabilityStatus::class, 'source_id' => 'integer', 'starts_at' => 'datetime', 'ends_at' => 'datetime']);
     }
 
     public function employee(): BelongsTo

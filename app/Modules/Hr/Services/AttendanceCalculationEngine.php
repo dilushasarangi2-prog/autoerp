@@ -29,6 +29,7 @@ use Modules\Hr\Models\HrAttendancePunch;
 use Modules\Hr\Models\HrAttendanceRecord;
 use Modules\Hr\Models\HrEmployee;
 use Modules\Hr\Models\HrLeaveRequest;
+use Modules\Hr\Models\HrShiftBreak;
 
 final class AttendanceCalculationEngine
 {
@@ -53,29 +54,47 @@ final class AttendanceCalculationEngine
         return DB::transaction(function () use ($tenantId, $attendanceDate, $data, $replace): HrAttendancePunch {
             $this->periods->lockForAttendanceWrite($tenantId);
             $employee = $this->lockEmployee($tenantId, $data->employeeId);
-            if ($replace) {
-                $employee->attendancePunches()
-                    ->whereDate('attendance_date', $attendanceDate)
-                    ->where('punch_type', $data->punchType)
-                    ->where('is_ignored', false)
-                    ->get()
-                    ->each(static fn (HrAttendancePunch $punch) => $punch->update([
-                        'is_ignored' => true,
-                        'row_version' => $punch->row_version + 1,
-                    ]));
-            }
+            $replaced = $replace && $this->supersedeBoundaryPunch($employee, $attendanceDate, $data);
 
-            return $this->storePunch($employee, $data, $attendanceDate);
+            return $this->storePunch($employee, $data, $attendanceDate, $replaced);
         }, attempts: 3);
+    }
+
+    private function supersedeBoundaryPunch(HrEmployee $employee, string $attendanceDate, PunchData $data): bool
+    {
+        $punches = $employee->attendancePunches()
+            ->whereDate('attendance_date', $attendanceDate)
+            ->where('is_ignored', false);
+        $isClockIn = $data->punchType === PunchType::In;
+        $sort = $isClockIn ? 'asc' : 'desc';
+        $boundary = (clone $punches)->where('punch_type', $data->punchType)
+            ->orderBy('punch_time', $sort)->orderBy('id', $sort)->first();
+        if ($boundary === null) {
+            return false;
+        }
+
+        $timezone = $this->timezones->resolve((int) $employee->tenant_id, $employee->organization_unit_id);
+        $corrected = AttendancePunchTime::forStorage(AttendancePunchTime::parse($data->punchTime, $timezone));
+        $original = $boundary->punch_time;
+        $movesInward = $isClockIn ? $corrected > $original : $corrected < $original;
+        if ($movesInward && $punches->whereKeyNot($boundary->getKey())
+            ->whereBetween('punch_time', $isClockIn ? [$original, $corrected] : [$corrected, $original])
+            ->exists()) {
+            throw new InvalidArgumentException('The corrected time crosses another recorded punch. Review the punch sequence before approving.');
+        }
+
+        $boundary->update(['is_ignored' => true, 'row_version' => $boundary->row_version + 1]);
+
+        return true;
     }
 
     public function inferPunchType(HrEmployee $employee, string $timestamp): PunchType
     {
         $timezone = $this->timezones->resolve((int) $employee->tenant_id, $employee->organization_unit_id);
-        $time = CarbonImmutable::parse($timestamp, $timezone)->setTimezone($timezone);
+        $time = AttendancePunchTime::parse($timestamp, $timezone)->setTimezone($timezone);
         $date = $this->resolvePunchDate($employee, $time, PunchType::Out);
         $lastPunch = $employee->attendancePunches()->whereDate('attendance_date', $date)
-            ->where('punch_time', '<=', $time->setTimezone(date_default_timezone_get()))
+            ->where('punch_time', '<=', AttendancePunchTime::forStorage($time))
             ->whereIn('punch_type', [PunchType::In, PunchType::Out])
             ->where('is_ignored', false)
             ->orderByDesc('punch_time')->orderByDesc('id')->first();
@@ -83,31 +102,41 @@ final class AttendanceCalculationEngine
         return $lastPunch?->punch_type === PunchType::In ? PunchType::Out : PunchType::In;
     }
 
-    private function storePunch(HrEmployee $employee, PunchData $data, ?string $attendanceDate = null): HrAttendancePunch
+    private function storePunch(HrEmployee $employee, PunchData $data, ?string $attendanceDate = null, bool $replacesBoundary = false): HrAttendancePunch
     {
         $tenantId = (int) $employee->tenant_id;
         $timezone = $this->timezones->resolve($tenantId, $employee->organization_unit_id);
+        $now = CarbonImmutable::now($timezone);
         $punchTimestamp = $data->punchTime !== null
-            ? CarbonImmutable::parse($data->punchTime, $timezone)->setTimezone($timezone)
-            : CarbonImmutable::now($timezone);
-        $civilDate = $attendanceDate ?? $this->resolvePunchDate($employee, $punchTimestamp, $data->punchType);
-        $storageTime = $punchTimestamp->setTimezone(date_default_timezone_get());
+            ? AttendancePunchTime::parse($data->punchTime, $timezone)->setTimezone($timezone)
+            : $now;
+        $storageTime = AttendancePunchTime::forStorage($punchTimestamp);
 
-        if ($data->idempotencyHash !== null) {
-            $hashDuplicate = $employee->attendancePunches()
-                ->where('idempotency_hash', $data->idempotencyHash)
-                ->first();
+        $idempotencyHash = $data->idempotencyHash;
+        if ($idempotencyHash !== null) {
+            $punches = $employee->attendancePunches();
+            $hashDuplicate = (clone $punches)->where('idempotency_hash', $idempotencyHash)->first();
+            $timeFormat = $data->generatedIdempotencyTimeFormat;
+            if ($hashDuplicate !== null && $timeFormat !== null
+                && $hashDuplicate->punch_time->toImmutable()->utc()->format($timeFormat) !== $punchTimestamp->utc()->format($timeFormat)) {
+                // A legacy key can share the same wall-clock label with an earlier, distinct instant.
+                $idempotencyHash = hash('sha256', $idempotencyHash.':'.$punchTimestamp->utc()->format($timeFormat));
+                $hashDuplicate = $punches->where('idempotency_hash', $idempotencyHash)->first();
+            }
             if ($hashDuplicate !== null) {
                 return $hashDuplicate;
             }
+        }
+        if ($punchTimestamp->greaterThan($now)) {
+            throw new InvalidArgumentException('Punch time must be in the past or present.');
         }
 
         if ($data->organizationUnitId !== null && $employee->organization_unit_id !== null
             && $employee->organization_unit_id !== $data->organizationUnitId) {
             throw new InvalidArgumentException('The employee is outside the attendance workspace.');
         }
-        if (($employee->joined_date !== null && $civilDate < $employee->joined_date->toDateString())
-            || ($employee->resigned_date !== null && $civilDate > $employee->resigned_date->toDateString())
+        $civilDate = $attendanceDate ?? $this->resolvePunchDate($employee, $punchTimestamp, $data->punchType);
+        if (! $employee->isEmployedOn($civilDate)
             || ($civilDate >= $this->timezones->todayDateString($tenantId, $employee->organization_unit_id)
                 && ! in_array($employee->status, [EmployeeStatus::Active, EmployeeStatus::OnLeave], true))) {
             throw new InvalidArgumentException('This employee is ineligible for attendance on the requested date.');
@@ -124,14 +153,16 @@ final class AttendanceCalculationEngine
             throw new InvalidArgumentException('Cannot record a punch for finalized attendance.');
         }
 
-        // Multi-punch deduplication within 120 seconds for same type
-        $recentDuplicate = $employee->attendancePunches()
+        // A near-identical tap is only a duplicate if no other punch separates the two.
+        $nearbyPunches = $employee->attendancePunches()
             ->whereDate('attendance_date', $civilDate)
-            ->where('punch_type', $data->punchType)
             ->where('is_ignored', false)
-            ->where('punch_time', '>=', $storageTime->subSeconds(120))
-            ->where('punch_time', '<=', $storageTime->addSeconds(120))
-            ->exists();
+            ->whereBetween('punch_time', [$storageTime->subSeconds(120), $storageTime->addSeconds(120)]);
+        $previous = (clone $nearbyPunches)->where('punch_time', '<=', $storageTime)
+            ->orderByDesc('punch_time')->orderByDesc('id')->first(['punch_type']);
+        $recentDuplicate = ! $replacesBoundary && ($previous?->punch_type === $data->punchType
+            || $nearbyPunches->where('punch_time', '>', $storageTime)
+                ->orderBy('punch_time')->orderBy('id')->first(['punch_type'])?->punch_type === $data->punchType);
 
         $punch = $employee->attendancePunches()->create([
             'tenant_id' => $tenantId,
@@ -147,7 +178,7 @@ final class AttendanceCalculationEngine
             'device_fingerprint' => $data->deviceFingerprint,
             'photo_path' => $data->photoPath,
             'geofence_id' => $data->geofenceId,
-            'idempotency_hash' => $data->idempotencyHash,
+            'idempotency_hash' => $idempotencyHash,
             'device_id' => $data->deviceId,
             'ip_address' => $data->ipAddress,
             'latitude' => $data->latitude,
@@ -158,7 +189,7 @@ final class AttendanceCalculationEngine
         ]);
 
         if (! $recentDuplicate) {
-            $this->calculateDailyRecord($employee, $civilDate, $record);
+            $this->calculateDailyRecord($employee, $civilDate, $record, punchRecorded: true);
         }
 
         return $punch->refresh();
@@ -191,15 +222,15 @@ final class AttendanceCalculationEngine
     {
         $today = $punchTime->toDateString();
         $yesterday = $punchTime->subDay()->toDateString();
+        $timezone = $punchTime->tzName;
         $previousShift = $this->rosterService->resolveShift((int) $employee->tenant_id, (int) $employee->getKey(), $yesterday);
-        if (! $previousShift->isOvernight || $previousShift->endTime === null) {
+        $end = $previousShift->isOvernight ? $previousShift->scheduledEnd($timezone) : null;
+        if ($end === null) {
             return $today;
         }
 
-        $end = CarbonImmutable::parse("{$today} {$previousShift->endTime}", $punchTime->getTimezone());
         $currentShift = $this->rosterService->resolveShift((int) $employee->tenant_id, (int) $employee->getKey(), $today);
-        $nextStart = $currentShift->startTime === null ? null
-            : CarbonImmutable::parse("{$today} {$currentShift->startTime}", $punchTime->getTimezone());
+        $nextStart = $currentShift->scheduledStart($timezone);
 
         if ($punchTime->lessThanOrEqualTo($end->addMinutes($previousShift->graceOutMinutes))
             && ($nextStart === null || $punchTime->lessThan($nextStart))) {
@@ -240,8 +271,13 @@ final class AttendanceCalculationEngine
             ->first();
     }
 
-    private function calculateDailyRecord(HrEmployee $employee, string $attendanceDate, ?HrAttendanceRecord $record, bool $scanAnomalies = false): HrAttendanceRecord
-    {
+    private function calculateDailyRecord(
+        HrEmployee $employee,
+        string $attendanceDate,
+        ?HrAttendanceRecord $record,
+        bool $scanAnomalies = false,
+        bool $punchRecorded = false,
+    ): HrAttendanceRecord {
         $tenantId = (int) $employee->tenant_id;
         $employeeId = (int) $employee->getKey();
         $timezone = $this->timezones->resolve($tenantId, $employee->organization_unit_id);
@@ -259,9 +295,27 @@ final class AttendanceCalculationEngine
             throw new InvalidArgumentException('Cannot recalculate finalized attendance records.');
         }
 
+        if ($record->manualOverride()->sharedLock()->first(['id']) !== null) {
+            if ($punchRecorded) {
+                $record->update(['row_version' => $record->row_version + 1]);
+            }
+
+            return $record;
+        }
+
         $resolvedShift = $this->rosterService->resolveShift($tenantId, $employeeId, $attendanceDate);
         $shift = $resolvedShift->shift;
         $recordedHoliday = $record->holidayRate()->first();
+        $scheduledStart = $resolvedShift->scheduledStart($timezone);
+        $scheduledEnd = $resolvedShift->scheduledEnd($timezone);
+        $scheduledMinutes = $scheduledStart !== null && $scheduledEnd !== null
+            ? max(0, (int) $scheduledStart->diffInMinutes($scheduledEnd))
+            : 0;
+        $now = CarbonImmutable::now($timezone);
+        $isPastAttendanceDay = $attendanceDate < $now->toDateString();
+        $clockOutOverdue = $scheduledEnd === null
+            ? $isPastAttendanceDay
+            : $now->greaterThan($scheduledEnd->addMinutes($resolvedShift->graceOutMinutes));
 
         // Check if employee has an approved leave covering this date
         $hasApprovedLeave = HrLeaveRequest::query()
@@ -291,9 +345,12 @@ final class AttendanceCalculationEngine
             }
         }
 
-        $shiftBreaks = $shift !== null
-            ? ($shift->relationLoaded('breaks') ? $shift->breaks : $shift->breaks()->get())
-            : collect();
+        $organizationUnitId = $record->organization_unit_id ?? $employee->organization_unit_id;
+        $shiftBreaks = $shift?->breaks()
+            ->forTenant($tenantId, $organizationUnitId)
+            ->when($organizationUnitId === null, static fn ($breaks) => $breaks->whereNull('organization_unit_id'))
+            ->orderBy('id')
+            ->get() ?? collect();
 
         $firstIn = null;
         $lastOut = null;
@@ -351,14 +408,16 @@ final class AttendanceCalculationEngine
 
             $duration = (int) $activeBreak['time']->diffInMinutes($time);
             $breakMinutes += $duration;
-            $matchedBreak = $shiftBreaks->first(static fn ($break): bool => ($break->break_type === 'meal') === $isMeal);
+            $eligibleBreaks = $shiftBreaks->filter(static fn (HrShiftBreak $break): bool => ($break->break_type === 'meal') === $isMeal);
+            $breakStartTime = $activeBreak['time']->toTimeString();
+            $scheduledBreaks = $eligibleBreaks->filter(static fn (HrShiftBreak $break): bool => $break->includesStartTime($breakStartTime));
+            $matchedBreak = $scheduledBreaks->count() === 1 ? $scheduledBreaks->first() : $eligibleBreaks->first();
             if (! ($matchedBreak?->is_paid ?? $shift?->is_break_paid ?? false)) {
                 $unpaidBreakMinutes += $duration;
             }
             $activeBreak = null;
         }
 
-        $scheduledMinutes = $resolvedShift->scheduledMinutes;
         $totalWorkedMinutes = 0;
         $lateArrivalMinutes = 0;
         $earlyDepartureMinutes = 0;
@@ -388,8 +447,7 @@ final class AttendanceCalculationEngine
             }
 
             // Tardiness calculation
-            if ($resolvedShift->isWorkingDay && ! $shift?->is_flexible && $resolvedShift->startTime !== null) {
-                $scheduledStart = CarbonImmutable::parse("{$attendanceDate} {$resolvedShift->startTime}", $timezone);
+            if ($scheduledStart !== null && ! $shift?->is_flexible) {
                 $graceStart = $scheduledStart->addMinutes($resolvedShift->graceInMinutes);
                 if ($firstIn->greaterThan($graceStart)) {
                     $lateArrivalMinutes = (int) $scheduledStart->diffInMinutes($firstIn);
@@ -397,11 +455,7 @@ final class AttendanceCalculationEngine
             }
 
             // Early departure calculation
-            if ($resolvedShift->isWorkingDay && ! $shift?->is_flexible && $resolvedShift->endTime !== null) {
-                $scheduledEnd = CarbonImmutable::parse("{$attendanceDate} {$resolvedShift->endTime}", $timezone);
-                if ($resolvedShift->isOvernight) {
-                    $scheduledEnd = $scheduledEnd->addDay();
-                }
+            if ($scheduledEnd !== null && ! $shift?->is_flexible) {
                 $graceEnd = $scheduledEnd->subMinutes($resolvedShift->graceOutMinutes);
                 if ($lastOut->lessThan($graceEnd)) {
                     $earlyDepartureMinutes = (int) $lastOut->diffInMinutes($scheduledEnd);
@@ -440,7 +494,7 @@ final class AttendanceCalculationEngine
                 $status = AttendanceStatus::Holiday;
             } elseif ($resolvedShift->isRestDay) {
                 $status = AttendanceStatus::RestDay;
-            } elseif ($attendanceDate < $this->timezones->todayDateString($tenantId, $employee->organization_unit_id)) {
+            } elseif ($isPastAttendanceDay && $clockOutOverdue) {
                 $status = AttendanceStatus::Absent;
             } else {
                 $status = AttendanceStatus::Unresolved;
@@ -449,8 +503,12 @@ final class AttendanceCalculationEngine
             // Punches exist
             if ($firstIn === null || $lastOut === null || $activeIn !== null || $hasUnmatchedOut) {
                 $status = AttendanceStatus::Unresolved;
-                $anomalyType = $firstIn === null || $hasUnmatchedOut ? AnomalyType::MissingIn : AnomalyType::MissingOut;
-                $requiresRegularization = true;
+                if ($firstIn === null || $hasUnmatchedOut) {
+                    $anomalyType = AnomalyType::MissingIn;
+                } elseif ($clockOutOverdue) {
+                    $anomalyType = AnomalyType::MissingOut;
+                }
+                $requiresRegularization = $anomalyType !== null;
             } else {
                 if ($hasUnpairedBreak || $activeBreak !== null) {
                     $anomalyType = AnomalyType::UnpairedBreak;

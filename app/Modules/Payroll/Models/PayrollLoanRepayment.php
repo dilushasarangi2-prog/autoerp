@@ -28,7 +28,7 @@ final class PayrollLoanRepayment extends TenantOwnedModel
 
     protected $casts = [
         'status' => LoanRepaymentStatus::class,
-        'repayment_date' => 'date',
+        'repayment_date' => 'date:Y-m-d',
         'principal_amount' => 'decimal:6',
         'interest_amount' => 'decimal:6',
         'total_repaid' => 'decimal:6',

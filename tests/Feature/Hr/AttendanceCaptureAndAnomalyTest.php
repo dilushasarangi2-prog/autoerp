@@ -15,7 +15,11 @@ namespace Tests\Feature\Hr;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Str;
+use Modules\Configuration\Constants\ConfigurationKey;
+use Modules\Configuration\Contracts\ConfigurationResolverInterface;
+use Modules\Core\Contracts\TimezoneResolverInterface;
 use Modules\Hr\DTOs\PunchData;
 use Modules\Hr\Enums\AnomalyType;
 use Modules\Hr\Enums\AttendanceStatus;
@@ -24,6 +28,7 @@ use Modules\Hr\Enums\CredentialStatus;
 use Modules\Hr\Enums\CredentialType;
 use Modules\Hr\Enums\PunchSource;
 use Modules\Hr\Enums\PunchType;
+use Modules\Hr\Enums\ShiftAssignmentType;
 use Modules\Hr\Models\HrAttendanceGeofence;
 use Modules\Hr\Models\HrAttendanceKiosk;
 use Modules\Hr\Models\HrAttendancePunch;
@@ -38,6 +43,7 @@ use Modules\Hr\Services\Capture\AttendanceCaptureService;
 use Modules\Hr\Services\Capture\BatchAttendanceImportService;
 use Modules\Hr\Services\Capture\DynamicQrSecurityService;
 use Modules\User\Models\UserModel;
+use RuntimeException;
 use Tests\Support\ActiveTenantSubscriptionFixture;
 use Tests\Support\OrganizationUnitFixture;
 use Tests\TestCase;
@@ -267,6 +273,117 @@ final class AttendanceCaptureAndAnomalyTest extends TestCase
         });
     }
 
+    public function test_scheduled_attendance_reports_a_tenant_failure_and_continues_the_next_tenant(): void
+    {
+        $failedTenant = $this->tenant();
+        $healthyTenant = $this->tenant();
+        $failure = new RuntimeException('Scheduled scan failure');
+        Exceptions::fake();
+        $timezones = $this->mock(TimezoneResolverInterface::class);
+        $timezones->shouldReceive('today')->with($failedTenant, null)->once()->andThrow($failure);
+        $timezones->shouldReceive('today')->with($healthyTenant, null)->once()
+            ->andReturn(CarbonImmutable::parse('2026-12-08', 'UTC'));
+
+        $this->artisan('hr:detect-missing-punches')
+            ->expectsOutputToContain("Tenant {$failedTenant} could not finish hr:detect-missing-punches.")
+            ->expectsOutputToContain("Tenant #{$healthyTenant}: scanned 0 records")
+            ->assertFailed();
+
+        Exceptions::assertReported(static fn (RuntimeException $exception): bool => $exception === $failure);
+    }
+
+    public function test_scheduled_missing_punch_scan_uses_each_workspace_previous_day(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-12-08T07:30:00Z'));
+        $tenantId = $this->tenant();
+        $employees = $this->withTenantExecutionContext($tenantId, function () use ($tenantId): array {
+            $office = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Colombo', 'code' => 'CMB']);
+            $branch = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Los Angeles', 'code' => 'LAX']);
+            $configuration = app(ConfigurationResolverInterface::class);
+            $this->mock(ConfigurationResolverInterface::class)->shouldReceive('value')->andReturnUsing(
+                static fn (string $key, int $tenant, ?int $workspace = null) => $key === ConfigurationKey::WORKSPACE_TIMEZONE
+                    ? ($workspace === $branch ? 'America/Los_Angeles' : 'Asia/Colombo')
+                    : $configuration->value($key, $tenant, $workspace),
+            );
+
+            $employees = [];
+            foreach (['CMB' => $office, 'LAX' => $branch, 'SHARED' => null] as $code => $workspace) {
+                $employee = $this->createEmployee($tenantId, $workspace, "Scan {$code}", $code);
+                $shift = $this->createShift($tenantId, $workspace);
+                HrShiftAssignment::query()->create([
+                    'tenant_id' => $tenantId, 'organization_unit_id' => $workspace,
+                    'employee_id' => $employee->id, 'shift_id' => $shift->id,
+                    'assignment_type' => ShiftAssignmentType::DateRange,
+                    'start_date' => '2026-12-01', 'end_date' => '2026-12-31',
+                ]);
+                $employees[$code] = $employee;
+            }
+
+            return $employees;
+        });
+
+        $this->artisan('hr:detect-missing-punches', ['--tenant' => $tenantId])
+            ->expectsOutputToContain('scanned 3 records')
+            ->assertSuccessful();
+
+        $this->withTenantExecutionContext($tenantId, static function () use ($employees): void {
+            foreach (['CMB' => '2026-12-07', 'LAX' => '2026-12-06', 'SHARED' => '2026-12-07'] as $code => $expectedDate) {
+                $record = $employees[$code]->attendanceRecords()->sole();
+                self::assertSame($expectedDate, $record->attendance_date->toDateString(), $code);
+                self::assertSame(AttendanceStatus::Absent, $record->status, $code);
+            }
+        });
+    }
+
+    public function test_overnight_shift_is_not_missing_a_clock_out_before_its_scheduled_end(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-12-08T01:00:00Z'));
+        $tenantId = $this->tenant();
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $orgId = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Night operation', 'code' => 'NIGHT']);
+            $configuration = app(ConfigurationResolverInterface::class);
+            $this->mock(ConfigurationResolverInterface::class)->shouldReceive('value')->andReturnUsing(
+                static fn (string $key, int $tenant, ?int $workspace = null) => $key === ConfigurationKey::WORKSPACE_TIMEZONE
+                    ? 'UTC' : $configuration->value($key, $tenant, $workspace),
+            );
+            $employee = $this->createEmployee($tenantId, $orgId, 'Night worker', 'NIGHT-EMP');
+            $absent = $this->createEmployee($tenantId, $orgId, 'Night shift absence', 'NIGHT-ABS');
+            $shift = $this->createShift($tenantId, $orgId);
+            $shift->update(['start_time' => '22:00:00', 'end_time' => '06:00:00', 'is_overnight' => true]);
+            foreach ([$employee, $absent] as $scheduled) {
+                HrShiftAssignment::query()->create([
+                    'tenant_id' => $tenantId, 'organization_unit_id' => $orgId,
+                    'employee_id' => $scheduled->id, 'shift_id' => $shift->id,
+                    'assignment_type' => ShiftAssignmentType::SpecificDate, 'start_date' => '2026-12-07',
+                ]);
+            }
+            app(AttendanceCalculationEngine::class)->recordPunch($tenantId, new PunchData(
+                employeeId: $employee->id, punchType: PunchType::In, punchTime: '2026-12-07T22:00:00Z',
+                punchSource: PunchSource::BiometricDevice, captureMethod: CaptureMethod::Biometric,
+            ));
+
+            $service = app(AttendanceAnomalyService::class);
+            $during = $service->scanAnomalies($tenantId, '2026-12-07', organizationUnitId: $orgId);
+            self::assertSame(0, $during['anomalies_detected']);
+            $record = $employee->attendanceRecords()->sole();
+            self::assertSame(AttendanceStatus::Unresolved, $record->status);
+            self::assertNull($record->anomaly_type);
+            $noPunches = $absent->attendanceRecords()->sole();
+            self::assertSame(AttendanceStatus::Unresolved, $noPunches->status);
+
+            $this->travelTo(CarbonImmutable::parse('2026-12-08T06:10:00Z'));
+            self::assertSame(0, $service->scanAnomalies($tenantId, '2026-12-07', $employee->id, $orgId)['anomalies_detected']);
+
+            $this->travelTo(CarbonImmutable::parse('2026-12-09T01:00:00Z'));
+            $after = $service->scanAnomalies($tenantId);
+            self::assertSame(2, $after['total_scanned']);
+            self::assertSame(1, $after['anomalies_detected']);
+            self::assertSame(AttendanceStatus::MissingPunch, $record->refresh()->status);
+            self::assertSame(AnomalyType::MissingOut, $record->anomaly_type);
+            self::assertSame(AttendanceStatus::Absent, $noPunches->refresh()->status);
+        });
+    }
+
     public function test_missing_punch_anomaly_detection_and_admin_quick_resolution(): void
     {
         $tenantId = $this->tenant();
@@ -318,6 +435,31 @@ final class AttendanceCaptureAndAnomalyTest extends TestCase
             self::assertFalse($resolved->requires_regularization);
             self::assertTrue($resolved->is_regularized);
             self::assertSame(AttendanceStatus::Present, $resolved->status);
+        });
+    }
+
+    public function test_credential_expiry_preserves_the_explicit_offset(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->travelTo(CarbonImmutable::parse('2026-12-08T12:00:00Z'));
+        $tenant = $this->tenant();
+
+        $this->withTenantExecutionContext($tenant, function () use ($tenant): void {
+            $this->actingAs(UserModel::query()->findOrFail($this->createUser($tenant)));
+            $workspace = OrganizationUnitFixture::create(['tenant_id' => $tenant, 'name' => 'New York', 'code' => 'CRED-NYC']);
+            $employee = $this->createEmployee($tenant, $workspace, 'Credential holder', 'CRED-NYC');
+            $create = "/api/v1/hr/employees/{$employee->id}/credentials";
+            $payload = ['tenant_id' => $tenant, 'organization_unit_id' => $workspace, 'credential_type' => 'barcode', 'credential_value' => 'NY-2026'];
+            $id = $this->postJson($create, $payload + ['expires_at' => '2026-12-08T23:59:59-05:00'])
+                ->assertCreated()->json('data.id');
+            $record = $employee->attendanceCredentials()->findOrFail($id);
+            self::assertSame('2026-12-09T04:59:59Z', $record->expires_at->utc()->format('Y-m-d\TH:i:s\Z'));
+
+            $this->travelTo(CarbonImmutable::parse('2026-12-09T04:30:00Z'));
+            self::assertFalse($record->expires_at->isPast());
+            $this->travelTo(CarbonImmutable::parse('2026-12-09T05:00:00Z'));
+            self::assertTrue($record->expires_at->isPast());
         });
     }
 
@@ -662,7 +804,7 @@ final class AttendanceCaptureAndAnomalyTest extends TestCase
         ]);
     }
 
-    private function createEmployee(int $tenantId, int $orgId, string $name, string $code): HrEmployee
+    private function createEmployee(int $tenantId, ?int $orgId, string $name, string $code): HrEmployee
     {
         return HrEmployee::query()->create([
             'tenant_id' => $tenantId,
@@ -676,7 +818,7 @@ final class AttendanceCaptureAndAnomalyTest extends TestCase
         ]);
     }
 
-    private function createShift(int $tenantId, int $orgId): HrShift
+    private function createShift(int $tenantId, ?int $orgId): HrShift
     {
         return HrShift::create([
             'tenant_id' => $tenantId,

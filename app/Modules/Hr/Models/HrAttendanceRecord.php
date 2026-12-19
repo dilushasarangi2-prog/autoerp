@@ -63,7 +63,7 @@ final class HrAttendanceRecord extends TenantOwnedModel
             'tenant_id' => 'integer',
             'organization_unit_id' => 'integer',
             'employee_id' => 'integer',
-            'attendance_date' => 'date',
+            'attendance_date' => 'date:Y-m-d',
             'shift_id' => 'integer',
             'first_punch_in' => 'datetime',
             'last_punch_out' => 'datetime',
@@ -107,6 +107,11 @@ final class HrAttendanceRecord extends TenantOwnedModel
     public function adjustments(): HasMany
     {
         return $this->hasMany(HrAttendanceAdjustment::class, 'attendance_record_id');
+    }
+
+    public function manualOverride(): HasOne
+    {
+        return $this->hasOne(HrAttendanceManualOverride::class, 'attendance_record_id');
     }
 
     public function holidayRate(): HasOne

@@ -13,16 +13,19 @@ declare(strict_types=1);
 namespace Modules\Hr\Services;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Modules\Core\Contracts\TimezoneResolverInterface;
 use Modules\Hr\DTOs\AttendanceRegularizationData;
 use Modules\Hr\Enums\AnomalyType;
 use Modules\Hr\Enums\AttendanceLockStatus;
+use Modules\Hr\Enums\AttendanceStatus;
 use Modules\Hr\Enums\EmployeeStatus;
 use Modules\Hr\Enums\RegularizationType;
 use Modules\Hr\Models\HrAttendanceRecord;
 use Modules\Hr\Models\HrEmployee;
+use Modules\OrganizationUnit\Models\OrganizationUnitModel;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 final class AttendanceAnomalyService
@@ -42,15 +45,47 @@ final class AttendanceAnomalyService
      */
     public function scanAnomalies(int $tenantId, ?string $date = null, ?int $employeeId = null, ?int $organizationUnitId = null): array
     {
+        if ($date !== null || $organizationUnitId !== null) {
+            return $this->scanWorkspace($tenantId, $date, $employeeId, $organizationUnitId);
+        }
+
+        $result = $this->scanWorkspace($tenantId, null, $employeeId, null, includeShared: false);
+        $workspaces = OrganizationUnitModel::query()->where('tenant_id', $tenantId)->select('id')->lazyById(100);
+        foreach ($workspaces as $workspace) {
+            $scan = $this->scanWorkspace($tenantId, null, $employeeId, (int) $workspace->id, includeShared: false);
+            $result['total_scanned'] += $scan['total_scanned'];
+            $result['anomalies_detected'] += $scan['anomalies_detected'];
+            array_push($result['records'], ...$scan['records']);
+        }
+
+        return $result;
+    }
+
+    /** @return array{total_scanned: int, anomalies_detected: int, records: list<HrAttendanceRecord>} */
+    private function scanWorkspace(int $tenantId, ?string $date, ?int $employeeId, ?int $organizationUnitId, bool $includeShared = true): array
+    {
         $today = $this->timezones->today($tenantId, $organizationUnitId);
         $targetDate = $date ?? $today->subDay()->toDateString();
+        $visibleWorkspace = $includeShared ? $organizationUnitId : null;
         if ($targetDate < $today->toDateString()) {
-            $this->recordMissingAttendance($tenantId, $targetDate, $employeeId, $organizationUnitId);
+            $employees = HrEmployee::query()->forTenant($tenantId, $visibleWorkspace)
+                ->when(! $includeShared, static fn ($query) => $query->where('organization_unit_id', $organizationUnitId))
+                ->when($employeeId !== null, static fn ($query) => $query->whereKey($employeeId));
+            $this->recordMissingAttendance($employees, $tenantId, $targetDate);
         }
 
         $query = HrAttendanceRecord::query()
-            ->forTenant($tenantId, $organizationUnitId)
-            ->whereDate('attendance_date', $targetDate)
+            ->forTenant($tenantId, $visibleWorkspace)
+            ->when(! $includeShared, static fn ($query) => $query->where('organization_unit_id', $organizationUnitId))
+            ->where(static function ($dates) use ($targetDate, $today, $includeShared): void {
+                $dates->where('attendance_date', $targetDate);
+                if (! $includeShared) {
+                    // The previous scheduled scan may have found an overnight shift still in progress.
+                    $dates->orWhere(static fn ($deferred) => $deferred
+                        ->where('attendance_date', $today->subDays(2)->toDateString())
+                        ->where('status', AttendanceStatus::Unresolved));
+                }
+            })
             ->where('is_regularized', false)
             ->where('lock_status', '!=', AttendanceLockStatus::Finalized);
 
@@ -63,7 +98,7 @@ final class AttendanceAnomalyService
 
         foreach ($records as $record) {
             $empId = (int) $record->employee_id;
-            $recalculated = $this->calculationEngine->recalculateDailyRecord($tenantId, $empId, $targetDate, scanAnomalies: true);
+            $recalculated = $this->calculationEngine->recalculateDailyRecord($tenantId, $empId, $record->attendance_date->toDateString(), scanAnomalies: true);
             if ($recalculated !== null && $recalculated->lock_status !== AttendanceLockStatus::Finalized && $recalculated->requires_regularization) {
                 $anomalies[] = $recalculated;
             }
@@ -76,13 +111,12 @@ final class AttendanceAnomalyService
         ];
     }
 
-    private function recordMissingAttendance(int $tenantId, string $date, ?int $employeeId, ?int $organizationUnitId): void
+    /** @param Builder<HrEmployee> $employees */
+    private function recordMissingAttendance(Builder $employees, int $tenantId, string $date): void
     {
-        HrEmployee::query()->forTenant($tenantId, $organizationUnitId)
+        $employees
             ->whereIn('status', [EmployeeStatus::Active, EmployeeStatus::OnLeave])
-            ->when($employeeId !== null, static fn ($query) => $query->whereKey($employeeId))
-            ->where(static fn ($dates) => $dates->whereNull('joined_date')->orWhereDate('joined_date', '<=', $date))
-            ->where(static fn ($dates) => $dates->whereNull('resigned_date')->orWhereDate('resigned_date', '>=', $date))
+            ->employedDuring($date, $date)
             ->whereDoesntHave('attendanceRecords', static fn ($records) => $records->whereDate('attendance_date', $date))
             ->select('id')->chunkById(100, function ($employees) use ($tenantId, $date): void {
                 $employeeIds = $employees->modelKeys();

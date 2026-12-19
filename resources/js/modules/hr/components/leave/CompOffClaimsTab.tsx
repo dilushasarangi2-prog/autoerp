@@ -6,19 +6,23 @@
  * Phone: +94713525253
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Button } from '@/shared/components/Button';
+import { ErrorAlert } from '@/shared/components/ErrorAlert';
+import { Input } from '@/shared/components/Input';
 import { LoadingState } from '@/shared/components/LoadingState';
 import { Modal } from '@/shared/components/Modal';
 import { Pagination } from '@/shared/components/Pagination';
+import { Select } from '@/shared/components/Select';
 import { StatusBadge } from '@/shared/components/StatusBadge';
-import type { PaginationMeta } from '@/shared/types/pagination';
-import { businessDateInputValue } from '@/shared/utils/businessDate';
+import { Textarea } from '@/shared/components/Textarea';
+import { useApi } from '@/shared/hooks/useApi';
+import { businessDateInputValue, formatBusinessDate } from '@/shared/utils/businessDate';
 import { EmployeeLookupSelect } from '../EmployeeLookupSelect';
 import { extractHrApiError } from '../roster/rosterError';
 import { actionCompOffClaim, claimCompOff, listCompOffClaims } from '../../hrApi';
 import { COMP_OFF_STATUS_OPTIONS } from '../../hrConstants';
-import type { EmployeeSummary, HrCompOffClaim } from '../../hrTypes';
+import type { EmployeeIdentity, HrCompOffClaim } from '../../hrTypes';
 
 interface CompOffClaimsTabProps {
     canApply: boolean;
@@ -26,48 +30,33 @@ interface CompOffClaimsTabProps {
 }
 
 export function CompOffClaimsTab({ canApply, canManage }: CompOffClaimsTabProps) {
-    const [selectedEmployee, setSelectedEmployee] = useState<EmployeeSummary | null>(null);
+    const [selectedEmployee, setSelectedEmployee] = useState<EmployeeIdentity | null>(null);
     const [statusFilter, setStatusFilter] = useState('');
-    const [claims, setClaims] = useState<HrCompOffClaim[]>([]);
-    const [meta, setMeta] = useState<PaginationMeta | undefined>();
     const [page, setPage] = useState(1);
-    const [loading, setLoading] = useState(false);
-    const [error, setError] = useState<string | null>(null);
+    const [action, setAction] = useState<{ id: number; approve: boolean } | null>(null);
+    const [actionError, setActionError] = useState<{ id: number; message: string } | null>(null);
 
     // Claim Modal
     const [showClaimModal, setShowClaimModal] = useState(false);
-    const [claimEmployee, setClaimEmployee] = useState<EmployeeSummary | null>(null);
+    const [claimEmployee, setClaimEmployee] = useState<EmployeeIdentity | null>(null);
     const [workedDate, setWorkedDate] = useState(() => businessDateInputValue());
     const [claimedDays, setClaimedDays] = useState('1.00');
     const [reason, setReason] = useState('');
     const [modalError, setModalError] = useState<string | null>(null);
     const [submitting, setSubmitting] = useState(false);
 
-    const fetchClaims = useCallback((targetPage = page) => {
-        setLoading(true);
-        setError(null);
-        listCompOffClaims({
-            employee_id: selectedEmployee?.id,
-            status: statusFilter || undefined,
-            page: targetPage,
-            per_page: 25,
-        })
-            .then((res) => {
-                setClaims(res.data);
-                setMeta(res.meta);
-            })
-            .catch((err) => setError(extractHrApiError(err, 'Failed to load comp-off claims')))
-            .finally(() => setLoading(false));
-    }, [page, selectedEmployee?.id, statusFilter]);
-
-    useEffect(() => {
-        queueMicrotask(() => {
-            fetchClaims(page);
-        });
-    }, [fetchClaims, page]);
+    const employeeFilter = canManage ? selectedEmployee?.id : undefined;
+    const claimsList = useApi((signal) => listCompOffClaims({
+        employee_id: employeeFilter,
+        status: statusFilter || undefined,
+        page,
+        per_page: 25,
+    }, signal), [employeeFilter, statusFilter, page]);
+    const claims = claimsList.data?.data ?? [];
+    const meta = claimsList.data?.meta;
 
     const openClaimModal = () => {
-        setClaimEmployee(selectedEmployee);
+        setClaimEmployee(canManage ? selectedEmployee : null);
         setWorkedDate(businessDateInputValue());
         setClaimedDays('1.00');
         setReason('');
@@ -77,7 +66,7 @@ export function CompOffClaimsTab({ canApply, canManage }: CompOffClaimsTabProps)
 
     const handleClaimSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!claimEmployee) return;
+        if (!claimEmployee || submitting) return;
         setSubmitting(true);
         setModalError(null);
         try {
@@ -88,8 +77,8 @@ export function CompOffClaimsTab({ canApply, canManage }: CompOffClaimsTabProps)
                 reason,
             });
             setShowClaimModal(false);
-            fetchClaims(1);
-            setPage(1);
+            if (page === 1) claimsList.reload();
+            else setPage(1);
         } catch (err) {
             setModalError(extractHrApiError(err, 'Comp-off claim failed'));
         } finally {
@@ -98,12 +87,16 @@ export function CompOffClaimsTab({ canApply, canManage }: CompOffClaimsTabProps)
     };
 
     const handleAction = async (claim: HrCompOffClaim, approve: boolean) => {
-        setError(null);
+        if (action !== null) return;
+        setAction({ id: claim.id, approve });
+        setActionError(null);
         try {
             await actionCompOffClaim(claim.id, approve, claim.row_version);
-            fetchClaims(page);
+            claimsList.reload();
         } catch (err) {
-            setError(extractHrApiError(err, 'Failed to action comp-off claim'));
+            setActionError({ id: claim.id, message: extractHrApiError(err, 'Could not save the comp-off decision.') });
+        } finally {
+            setAction(null);
         }
     };
 
@@ -111,34 +104,14 @@ export function CompOffClaimsTab({ canApply, canManage }: CompOffClaimsTabProps)
         <div className="space-y-6">
             <div className="flex flex-wrap items-end justify-between gap-4 rounded-lg bg-white p-4 shadow-sm dark:bg-gray-800">
                 <div className="flex flex-wrap items-end gap-4">
-                    <div className="w-72">
-                        <EmployeeLookupSelect
-                            label="Filter by Employee"
-                            value={selectedEmployee}
-                            onChange={(emp) => {
-                                setSelectedEmployee(emp);
-                                setPage(1);
-                            }}
-                        />
-                    </div>
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Status</label>
-                        <select
-                            className="mt-1 rounded-md border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
-                            value={statusFilter}
-                            onChange={(e) => {
-                                setStatusFilter(e.target.value);
-                                setPage(1);
-                            }}
-                        >
-                            <option value="">All Statuses</option>
-                            {COMP_OFF_STATUS_OPTIONS.map((opt) => (
-                                <option key={opt.value} value={opt.value}>
-                                    {opt.label}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
+                    {canManage && (
+                        <div className="w-full sm:w-64">
+                            <EmployeeLookupSelect label="Filter by Employee" value={selectedEmployee}
+                                onChange={(employee) => { setSelectedEmployee(employee); setPage(1); setActionError(null); }} />
+                        </div>
+                    )}
+                    <Select label="Claim status" value={statusFilter} placeholder="All statuses" options={[...COMP_OFF_STATUS_OPTIONS]}
+                        onChange={(event) => { setStatusFilter(event.target.value); setPage(1); setActionError(null); }} />
                     {(selectedEmployee || statusFilter) && (
                         <Button
                             variant="secondary"
@@ -146,6 +119,7 @@ export function CompOffClaimsTab({ canApply, canManage }: CompOffClaimsTabProps)
                                 setSelectedEmployee(null);
                                 setStatusFilter('');
                                 setPage(1);
+                                setActionError(null);
                             }}
                         >
                             Clear Filters
@@ -159,70 +133,78 @@ export function CompOffClaimsTab({ canApply, canManage }: CompOffClaimsTabProps)
                 )}
             </div>
 
-            {error && (
-                <div className="rounded-md border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300">
-                    {error}
-                </div>
-            )}
-
             <div className="rounded-lg border border-gray-200 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-800">
                 <div className="border-b border-gray-200 p-4 dark:border-gray-700">
                     <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">Compensatory Off Claims</h3>
                 </div>
-                {loading ? (
+                {claimsList.error ? (
+                    <div className="space-y-3 p-4">
+                        <ErrorAlert error={claimsList.error} inline />
+                        <Button variant="secondary" size="sm" onClick={claimsList.reload}>Retry</Button>
+                    </div>
+                ) : claimsList.loading ? (
                     <LoadingState label="Loading comp-off claims..." />
                 ) : (
                     <div className="overflow-x-auto">
-                        <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
-                            <thead className="bg-gray-50 dark:bg-gray-900">
-                                <tr>
-                                    <th className="px-4 py-3 text-left text-xs font-semibold uppercase text-gray-700 dark:text-gray-300">Employee</th>
-                                    <th className="px-4 py-3 text-left text-xs font-semibold uppercase text-gray-700 dark:text-gray-300">Worked Date</th>
-                                    <th className="px-4 py-3 text-right text-xs font-semibold uppercase text-gray-700 dark:text-gray-300">Claimed Days</th>
-                                    <th className="px-4 py-3 text-left text-xs font-semibold uppercase text-gray-700 dark:text-gray-300">Reason</th>
-                                    <th className="px-4 py-3 text-left text-xs font-semibold uppercase text-gray-700 dark:text-gray-300">Expiry Date</th>
-                                    <th className="px-4 py-3 text-center text-xs font-semibold uppercase text-gray-700 dark:text-gray-300">Status</th>
-                                    <th className="px-4 py-3 text-center text-xs font-semibold uppercase text-gray-700 dark:text-gray-300">Actions</th>
+                        <table role="table" aria-label="Compensatory off claims" className="block w-full divide-y divide-slate-200 text-left text-sm dark:divide-slate-700 xl:table">
+                            <thead role="rowgroup" className="sr-only bg-slate-50 text-slate-700 dark:bg-slate-900 dark:text-slate-300 xl:not-sr-only xl:table-header-group">
+                                <tr role="row">
+                                    <th scope="col" role="columnheader" className="px-4 py-3 font-medium">Employee</th>
+                                    <th scope="col" role="columnheader" className="px-4 py-3 font-medium">Date worked</th>
+                                    <th scope="col" role="columnheader" className="px-4 py-3 text-right font-medium">Claimed days</th>
+                                    <th scope="col" role="columnheader" className="px-4 py-3 font-medium">Reason</th>
+                                    <th scope="col" role="columnheader" className="px-4 py-3 font-medium">Expiry date</th>
+                                    <th scope="col" role="columnheader" className="px-4 py-3 font-medium">Status</th>
+                                    <th scope="col" role="columnheader" className="px-4 py-3 font-medium">Actions</th>
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                            <tbody role="rowgroup" className="block divide-y divide-slate-200 dark:divide-slate-700 xl:table-row-group">
                                 {claims.length === 0 ? (
-                                    <tr>
-                                        <td colSpan={7} className="py-8 text-center text-sm text-gray-500">
+                                    <tr role="row" className="block xl:table-row">
+                                        <td role="cell" colSpan={7} className="block py-8 text-center text-slate-600 dark:text-slate-300 xl:table-cell">
                                             No compensatory off claims found.
                                         </td>
                                     </tr>
                                 ) : (
                                     claims.map((claim) => (
-                                        <tr key={claim.id} className="hover:bg-gray-50 dark:hover:bg-gray-750">
-                                            <td className="whitespace-nowrap px-4 py-3 text-sm font-medium text-gray-900 dark:text-gray-100">
+                                        <tr key={claim.id} role="row" className="grid grid-cols-2 gap-x-3 gap-y-2 p-4 xl:table-row xl:p-0 xl:hover:bg-slate-50 dark:xl:hover:bg-slate-900">
+                                            <th scope="row" role="rowheader" className="col-span-2 wrap-anywhere text-left font-medium text-slate-900 dark:text-slate-100 xl:px-4 xl:py-3">
                                                 {claim.employee?.display_name}
+                                            </th>
+                                            <td role="cell" className="col-span-2 text-slate-700 dark:text-slate-300 xl:whitespace-nowrap xl:px-4 xl:py-3">
+                                                <span aria-hidden="true" className="mr-1 xl:hidden">Worked</span>
+                                                {formatBusinessDate(claim.worked_date)}
                                             </td>
-                                            <td className="whitespace-nowrap px-4 py-3 text-sm text-gray-700 dark:text-gray-300">
-                                                {claim.worked_date}
-                                            </td>
-                                            <td className="whitespace-nowrap px-4 py-3 text-right text-sm font-semibold text-gray-900 dark:text-gray-100">
+                                            <td role="cell" className="font-semibold tabular-nums text-slate-900 dark:text-slate-100 xl:px-4 xl:py-3 xl:text-right">
                                                 {claim.claimed_days}
+                                                <span aria-hidden="true" className="ml-1 font-normal xl:hidden">days</span>
                                             </td>
-                                            <td className="px-4 py-3 text-sm text-gray-700 dark:text-gray-300">
+                                            <td role="cell" className="order-1 col-span-2 wrap-anywhere text-slate-700 dark:text-slate-300 xl:px-4 xl:py-3">
                                                 {claim.reason}
                                             </td>
-                                            <td className="whitespace-nowrap px-4 py-3 text-sm text-gray-500 dark:text-gray-400">
-                                                {claim.expiry_date || '-'}
+                                            <td role="cell" className="order-1 col-span-2 text-slate-700 dark:text-slate-300 xl:whitespace-nowrap xl:px-4 xl:py-3">
+                                                {claim.expiry_date
+                                                    ? <><span aria-hidden="true" className="mr-1 xl:hidden">Expires</span>{formatBusinessDate(claim.expiry_date)}</>
+                                                    : <span className="sr-only xl:not-sr-only">—</span>}
                                             </td>
-                                            <td className="whitespace-nowrap px-4 py-3 text-center">
+                                            <td role="cell" className="text-right xl:px-4 xl:py-3 xl:text-left">
                                                 <StatusBadge status={claim.status} />
                                             </td>
-                                            <td className="whitespace-nowrap px-4 py-3 text-center text-sm">
+                                            <td role="cell" className="order-2 col-span-2 xl:px-4 xl:py-3">
                                                 {canManage && claim.status === 'pending' && (
-                                                    <div className="flex justify-center gap-2">
-                                                        <Button size="sm" variant="primary" onClick={() => handleAction(claim, true)}>
+                                                    <div className="flex flex-wrap gap-2 xl:flex-nowrap">
+                                                        <Button size="sm" variant="primary" disabled={action !== null}
+                                                            loading={action?.id === claim.id && action.approve} onClick={() => handleAction(claim, true)}>
                                                             Approve
                                                         </Button>
-                                                        <Button size="sm" variant="danger" onClick={() => handleAction(claim, false)}>
+                                                        <Button size="sm" variant="danger" disabled={action !== null}
+                                                            loading={action?.id === claim.id && !action.approve} onClick={() => handleAction(claim, false)}>
                                                             Reject
                                                         </Button>
                                                     </div>
+                                                )}
+                                                {actionError?.id === claim.id && (
+                                                    <p role="alert" className="mt-2 text-xs text-rose-700 dark:text-rose-300 xl:max-w-64">{actionError.message}</p>
                                                 )}
                                             </td>
                                         </tr>
@@ -235,10 +217,10 @@ export function CompOffClaimsTab({ canApply, canManage }: CompOffClaimsTabProps)
                 {meta && <Pagination meta={meta} onPageChange={setPage} />}
             </div>
 
-            <Modal open={showClaimModal} onClose={() => setShowClaimModal(false)} title="Claim Compensatory Off">
+            <Modal open={showClaimModal} onClose={() => setShowClaimModal(false)} title="Claim Compensatory Off" closeDisabled={submitting}>
                 <form onSubmit={handleClaimSubmit} className="space-y-4">
                     {modalError && (
-                        <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300">
+                        <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300">
                             {modalError}
                         </div>
                     )}
@@ -246,44 +228,16 @@ export function CompOffClaimsTab({ canApply, canManage }: CompOffClaimsTabProps)
                         label="Employee"
                         value={claimEmployee}
                         onChange={setClaimEmployee}
+                        selfOnly={!canManage}
                     />
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                            Date Worked (Holiday / Rest Day)
-                        </label>
-                        <input
-                            type="date"
-                            className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
-                            value={workedDate}
-                            onChange={(e) => setWorkedDate(e.target.value)}
-                            required
-                        />
-                    </div>
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Claimed Days</label>
-                        <input
-                            type="number"
-                            step="0.5"
-                            min="0.5"
-                            className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
-                            value={claimedDays}
-                            onChange={(e) => setClaimedDays(e.target.value)}
-                            required
-                        />
-                    </div>
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Reason / Duties Performed</label>
-                        <textarea
-                            className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
-                            rows={2}
-                            value={reason}
-                            onChange={(e) => setReason(e.target.value)}
-                            placeholder="Duties performed on rest day or holiday..."
-                            required
-                        />
-                    </div>
+                    <Input label="Date worked" hint="Choose the holiday or rest day you worked." type="date"
+                        max={businessDateInputValue()} value={workedDate} onChange={(event) => setWorkedDate(event.target.value)} required />
+                    <Input label="Claimed days" type="number" step="0.01" min="0.50" max="1.00"
+                        value={claimedDays} onChange={(event) => setClaimedDays(event.target.value)} required />
+                    <Textarea label="Duties performed" rows={2} value={reason}
+                        onChange={(event) => setReason(event.target.value)} required />
                     <div className="flex justify-end gap-2 pt-2">
-                        <Button variant="secondary" onClick={() => setShowClaimModal(false)}>
+                        <Button variant="secondary" disabled={submitting} onClick={() => setShowClaimModal(false)}>
                             Cancel
                         </Button>
                         <Button variant="primary" type="submit" disabled={submitting || !claimEmployee || !reason.trim()}>

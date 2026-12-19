@@ -13,12 +13,8 @@ declare(strict_types=1);
 namespace Modules\Hr\Commands;
 
 use Illuminate\Console\Command;
-use Modules\Core\Contracts\TenantEntitlementReaderInterface;
-use Modules\Core\Contracts\TenantExecutionContextInterface;
-use Modules\Core\Tenancy\TenantFeature;
+use Illuminate\Support\Facades\Log;
 use Modules\Hr\Services\LeaveManagementService;
-use Modules\Tenant\Constants\TenantStatus;
-use Modules\Tenant\Models\TenantModel;
 
 final class RefreshLeaveEntitlementsCommand extends Command
 {
@@ -26,11 +22,8 @@ final class RefreshLeaveEntitlementsCommand extends Command
 
     protected $description = 'Post elapsed leave accruals, carry unused balances forward, and expire unused carry-forward leave.';
 
-    public function handle(
-        LeaveManagementService $leave,
-        TenantExecutionContextInterface $tenancy,
-        TenantEntitlementReaderInterface $entitlements,
-    ): int {
+    public function handle(LeaveManagementService $leave, RunForHrTenants $tenants): int
+    {
         $tenant = $this->option('tenant');
         if ($tenant !== null && filter_var($tenant, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
             $this->error('Enter a valid tenant ID.');
@@ -38,20 +31,18 @@ final class RefreshLeaveEntitlementsCommand extends Command
             return self::INVALID;
         }
 
-        $tenantIds = $tenancy->runAsControlPlane(static fn () => TenantModel::query()->where('status', TenantStatus::ACTIVE)
-            ->when($tenant !== null, static fn ($query) => $query->whereKey((int) $tenant))->orderBy('id')->pluck('id')->all());
-        if ($tenant !== null && $tenantIds === []) {
-            $this->error('The requested tenant is unavailable.');
+        return $tenants->run($this, $tenant === null ? null : (int) $tenant, function (int $id) use ($leave): bool {
+            $failed = false;
+            $count = $leave->refreshEntitlementsForTenant($id, function (int $employee, int $type) use ($id, &$failed): void {
+                $this->error("Tenant {$id} employee {$employee} needs carry-forward balance reconciliation. Leave type {$type}.");
+                Log::warning('Carry-forward expiry requires balance reconciliation.', [
+                    'tenant_id' => $id, 'employee_id' => $employee, 'leave_type_id' => $type,
+                ]);
+                $failed = true;
+            });
+            $this->info("Tenant {$id} checked {$count} leave balances.");
 
-            return self::FAILURE;
-        }
-        foreach ($tenantIds as $id) {
-            if ($entitlements->featureEnabled((int) $id, TenantFeature::HR)) {
-                $count = $tenancy->runForTenant((int) $id, static fn (): int => $leave->refreshEntitlementsForTenant((int) $id));
-                $this->info("Tenant {$id} checked {$count} leave balances.");
-            }
-        }
-
-        return self::SUCCESS;
+            return ! $failed;
+        });
     }
 }

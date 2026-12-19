@@ -156,11 +156,11 @@ export function HrMasterDataPanel({ kind }: { kind: HrMasterKind }) {
     return <>
         <ContentHeader title={config.title} description={config.description} actions={canManage ? <Button onClick={openCreate}>Add {config.singular}</Button> : undefined} />
         <div className="mb-4 max-w-md"><Input label="Search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder={`Search ${config.title.toLowerCase()}`} /></div>
-        <ErrorAlert error={actionError ?? result.error} />
+        <ErrorAlert error={open ? null : actionError ?? result.error} />
         {result.loading ? <LoadingState label={`Loading ${config.title.toLowerCase()}...`} /> : <><DataTable rows={result.data?.data ?? []} columns={columns} rowKey={(row) => row.id} /><Pagination meta={result.data?.meta} onPageChange={setPage} /></>}
         {canManage && <Modal open={open} title={`${editing ? 'Edit' : 'Add'} ${config.singular}`} onClose={() => !submitting && setOpen(false)}>
             <div className="space-y-4">
-                <ErrorAlert error={actionError} />
+                <ErrorAlert error={actionError} inline showToast={false} />
                 <div className="grid gap-3 md:grid-cols-2">
                     <Input label="Code" value={draft.code} onChange={(event) => setDraft({ ...draft, code: event.target.value })} />
                     <Input label="Name" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />

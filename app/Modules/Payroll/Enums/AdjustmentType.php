@@ -18,7 +18,29 @@ enum AdjustmentType: string
     case Deduction = 'deduction';
     case RetroPay = 'retro_pay';
     case Reimbursement = 'reimbursement';
+    case EmployerExpenseReimbursement = 'employer_expense_reimbursement';
+    case EligibleMedicalReimbursement = 'eligible_medical_reimbursement';
     case Correction = 'correction';
+    case Bonus = 'bonus';
+
+    public function label(): string
+    {
+        return match ($this) {
+            self::Addition => 'Addition',
+            self::Deduction => 'Deduction',
+            self::RetroPay => 'Retroactive pay',
+            self::Reimbursement => 'Reimbursement',
+            self::EmployerExpenseReimbursement => 'Employer expense reimbursement',
+            self::EligibleMedicalReimbursement => 'Eligible medical reimbursement',
+            self::Correction => 'Deduction correction',
+            self::Bonus => 'Bonus',
+        };
+    }
+
+    public function isExcludedReimbursement(): bool
+    {
+        return $this === self::EmployerExpenseReimbursement || $this === self::EligibleMedicalReimbursement;
+    }
 
     /** @return list<string> */
     public static function values(): array

@@ -27,7 +27,7 @@ export function Pagination({ meta, onPageChange, disabled = false }: {
                     variant="secondary"
                     size="sm"
                     disabled={disabled || meta.current_page <= 1}
-                    aria-label={`Go to page ${Math.max(1, meta.current_page - 1)}`}
+                    aria-label={`Previous, go to page ${Math.max(1, meta.current_page - 1)}`}
                     onClick={() => onPageChange(meta.current_page - 1)}
                 >
                     <svg className="h-4 w-4 shrink-0" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
@@ -42,7 +42,7 @@ export function Pagination({ meta, onPageChange, disabled = false }: {
                     variant="secondary"
                     size="sm"
                     disabled={disabled || meta.current_page >= meta.last_page}
-                    aria-label={`Go to page ${Math.min(meta.last_page, meta.current_page + 1)}`}
+                    aria-label={`Next, go to page ${Math.min(meta.last_page, meta.current_page + 1)}`}
                     onClick={() => onPageChange(meta.current_page + 1)}
                 >
                     Next

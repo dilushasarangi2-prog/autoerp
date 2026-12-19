@@ -6,12 +6,13 @@
  * Phone: +94713525253
  */
 
-import React, { useId, useState } from 'react';
+import React, { useId } from 'react';
 import { AccessDeniedPage } from '@/app/errors/AccessDeniedPage';
 import { hasPermission } from '@/modules/auth/accessControl';
 import { useAuth } from '@/modules/auth/AuthProvider';
 import { ContentHeader } from '@/shared/components/ContentHeader';
 import { TabPanel, Tabs, type TabItem } from '@/shared/components/Tabs';
+import { usePageTab } from '@/shared/hooks/usePageTab';
 import { CompOffClaimsTab } from './components/leave/CompOffClaimsTab';
 import { LeavePoliciesTab } from './components/leave/LeavePoliciesTab';
 import { LeaveRequestsTab } from './components/leave/LeaveRequestsTab';
@@ -34,15 +35,15 @@ export default function LeaveManagementPage() {
     const canManage = hasPermission(auth, hrPermissions.leavesManage);
 
     const tabsId = useId();
-    const [activeTab, setActiveTab] = useState<LeaveTabId>('requests');
+    const { active: activeTab, open: setActiveTab } = usePageTab(LEAVE_TABS, 'requests');
 
     if (!canView) return <AccessDeniedPage />;
 
     return (
-        <div className="space-y-6 p-6">
+        <div className="min-w-0 space-y-5">
             <ContentHeader
                 title="Leave & Time-Off Management"
-                description="Manage leave balances, applications, compensatory off claims, leave types, and leave policies."
+                description="Review leave balances, requests, and compensatory time."
             />
 
             <Tabs
@@ -51,6 +52,7 @@ export default function LeaveManagementPage() {
                 active={activeTab}
                 onChange={setActiveTab}
                 ariaLabel="Leave management sections"
+                mobileSelector
             />
 
             <TabPanel tabsId={tabsId} tabId="requests" active={activeTab}>

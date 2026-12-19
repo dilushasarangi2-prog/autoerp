@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace Modules\Hr\Http\Controllers;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -22,6 +23,7 @@ use Modules\Hr\Biometric\Services\BiometricDeviceService;
 use Modules\Hr\DTOs\BiometricDeviceData;
 use Modules\Hr\Enums\BiometricDeviceStatus;
 use Modules\Hr\Enums\BiometricProtocol;
+use Modules\Hr\Enums\RawPunchSyncStatus;
 use Modules\Hr\Models\HrBiometricDevice;
 
 final class HrBiometricDeviceController
@@ -53,7 +55,7 @@ final class HrBiometricDeviceController
             });
         }
 
-        $devices = $query->orderBy('name')->paginate($request->perPage());
+        $devices = $query->orderBy('name')->orderBy('id')->paginate($request->perPage());
 
         return response()->json($devices);
     }
@@ -151,7 +153,7 @@ final class HrBiometricDeviceController
             status: isset($validated['status']) ? BiometricDeviceStatus::from($validated['status']) : $device->status,
             isEnabled: (bool) ($validated['is_enabled'] ?? $device->is_enabled),
             autoMapUsers: (bool) ($validated['auto_map_users'] ?? $device->auto_map_users),
-            organizationUnitId: isset($validated['organization_unit_id']) ? (int) $validated['organization_unit_id'] : $device->organization_unit_id,
+            organizationUnitId: $device->organization_unit_id,
             settings: $validated['settings'] ?? null,
         );
 
@@ -205,7 +207,7 @@ final class HrBiometricDeviceController
             if (! $device->is_enabled || ! $device->protocol->supportsPolling()) {
                 return response()->json(['message' => 'Select an enabled biometric device that supports polling.'], 422);
             }
-            SyncBiometricDeviceJob::dispatch((int) $device->id, (int) $device->tenant_id)->afterCommit();
+            SyncBiometricDeviceJob::dispatch((int) $device->id, (int) $device->tenant_id, $device->row_version)->afterCommit();
 
             return response()->json(['message' => 'Device synchronization queued successfully.']);
         }
@@ -215,23 +217,34 @@ final class HrBiometricDeviceController
         return response()->json(['data' => [
             'isSuccess' => $result->isSuccess,
             'fetchedCount' => $result->fetchedCount,
+            'stats' => $result->ingestionStats,
             'errorMessage' => $result->errorMessage,
         ]]);
     }
 
     public function users(TenantScopedRequest $request, int $id): JsonResponse
     {
+        $validated = $request->validate(['search' => ['nullable', 'string', 'max:100']]);
+        $search = trim($validated['search'] ?? '');
         $device = HrBiometricDevice::query()
             ->forTenant($request->tenantId(), $request->organizationUnitId())
             ->where('id', $id)
             ->firstOrFail();
 
         $users = $device->deviceUsers()
+            ->whereHas('employee', fn ($query) => $query->withTrashed()->forTenant($request->tenantId(), $request->organizationUnitId()))
             ->with(['employee:id,employee_number,first_name,last_name,display_name'])
+            ->when($search !== '', fn ($query) => $query->where(fn ($match) => $match
+                ->where('biometric_user_id', 'like', "%{$search}%")
+                ->orWhere('card_number', 'like', "%{$search}%")
+                ->orWhereHas('employee', fn ($employee) => $employee->where(fn ($identity) => $identity
+                    ->where('employee_number', 'like', "%{$search}%")
+                    ->orWhere('display_name', 'like', "%{$search}%")))))
             ->orderBy('biometric_user_id')->orderBy('id')
-            ->get();
+            ->paginate($request->perPage())
+            ->withQueryString();
 
-        return response()->json(['data' => $users]);
+        return response()->json($users);
     }
 
     public function storeUser(TenantScopedRequest $request, int $id): JsonResponse
@@ -245,6 +258,7 @@ final class HrBiometricDeviceController
             'biometric_user_id' => ['required', 'string', 'max:64'],
             'employee_id' => ['required', 'integer'],
             'card_number' => ['nullable', 'string', 'max:64'],
+            'expected_version' => ['nullable', 'integer', 'min:1'],
         ]);
 
         $mapping = $this->deviceService->mapUser(
@@ -252,6 +266,8 @@ final class HrBiometricDeviceController
             $validated['biometric_user_id'],
             (int) $validated['employee_id'],
             $validated['card_number'] ?? null,
+            $request->organizationUnitId(),
+            isset($validated['expected_version']) ? (int) $validated['expected_version'] : null,
         );
 
         return response()->json(['data' => $mapping], 201);
@@ -259,32 +275,44 @@ final class HrBiometricDeviceController
 
     public function destroyUser(TenantScopedRequest $request, int $id, int $mappingId): JsonResponse
     {
+        $expectedVersion = (int) $request->validate(['expected_version' => ['required', 'integer', 'min:1']])['expected_version'];
         $device = HrBiometricDevice::query()
             ->forTenant($request->tenantId(), $request->organizationUnitId())
             ->findOrFail($id);
-        $mapping = $device->deviceUsers()->findOrFail($mappingId);
+        $mapping = $device->deviceUsers()
+            ->whereHas('employee', fn ($query) => $query->withTrashed()->forTenant($request->tenantId(), $request->organizationUnitId()))
+            ->findOrFail($mappingId);
 
-        $this->deviceService->unmapUser($mapping);
+        $this->deviceService->unmapUser($mapping, $expectedVersion);
 
         return response()->json(['message' => 'Biometric user mapping deleted.']);
     }
 
     public function rawLogs(TenantScopedRequest $request, int $id): JsonResponse
     {
+        $validated = $request->validate([
+            'date' => ['nullable', 'date_format:Y-m-d'],
+            'sync_status' => ['nullable', Rule::enum(RawPunchSyncStatus::class)],
+        ]);
+
         $device = HrBiometricDevice::query()
             ->forTenant($request->tenantId(), $request->organizationUnitId())
             ->where('id', $id)
             ->firstOrFail();
 
         $query = $device->rawPunches()
+            ->visibleInWorkspace($request->tenantId(), $request->organizationUnitId())
             ->with(['employee:id,employee_number,first_name,last_name,display_name', 'attendancePunch:id,punch_type,punch_time']);
 
-        if ($request->filled('sync_status')) {
-            $query->where('sync_status', (string) $request->input('sync_status'));
+        if (isset($validated['sync_status'])) {
+            $query->where('sync_status', $validated['sync_status']);
         }
 
-        if ($request->filled('date')) {
-            $query->whereDate('punch_time', (string) $request->input('date'));
+        if (isset($validated['date'])) {
+            $start = CarbonImmutable::parse($validated['date'], $request->workspaceTimezone());
+            $storageTimezone = date_default_timezone_get();
+            $query->where('punch_time', '>=', $start->setTimezone($storageTimezone))
+                ->where('punch_time', '<', $start->addDay()->setTimezone($storageTimezone));
         }
 
         $logs = $query->orderByDesc('punch_time')->orderByDesc('id')->paginate($request->perPage());
@@ -299,7 +327,7 @@ final class HrBiometricDeviceController
             ->where('id', $id)
             ->firstOrFail();
 
-        $reprocessed = $this->deviceService->reprocessUnmappedPunches($device);
+        $reprocessed = $this->deviceService->reprocessUnmappedPunches($device, $request->organizationUnitId());
 
         return response()->json([
             'message' => "Reprocessed {$reprocessed} punches.",

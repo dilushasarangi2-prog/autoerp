@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace Modules\Auth\Models;
 
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Modules\Auth\Casts\UtcTimestamp;
 use Modules\Core\Models\TenantOwnedModel;
 
 final class AuthRefreshTokenModel extends TenantOwnedModel
@@ -35,8 +36,8 @@ final class AuthRefreshTokenModel extends TenantOwnedModel
     protected function casts(): array
     {
         return array_merge(parent::casts(), [
-            'issued_at' => 'immutable_datetime', 'expires_at' => 'immutable_datetime',
-            'rotated_at' => 'immutable_datetime', 'revoked_at' => 'immutable_datetime',
+            'issued_at' => UtcTimestamp::class, 'expires_at' => UtcTimestamp::class,
+            'rotated_at' => UtcTimestamp::class, 'revoked_at' => UtcTimestamp::class,
         ]);
     }
 }

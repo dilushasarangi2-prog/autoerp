@@ -6,284 +6,224 @@
  * Phone: +94713525253
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import { useState, type FormEvent } from 'react';
+import { toApiError, type ApiError } from '@/shared/api/apiError';
 import { Button } from '@/shared/components/Button';
 import { useConfirmDialog } from '@/shared/components/ConfirmDialog';
+import { DataTable, type DataColumn } from '@/shared/components/DataTable';
+import { ErrorAlert } from '@/shared/components/ErrorAlert';
+import { Input } from '@/shared/components/Input';
 import { LoadingState } from '@/shared/components/LoadingState';
 import { Modal } from '@/shared/components/Modal';
 import { Pagination } from '@/shared/components/Pagination';
-import type { PaginationMeta } from '@/shared/types/pagination';
-import { businessDateInputValue } from '@/shared/utils/businessDate';
+import { Select } from '@/shared/components/Select';
+import { Textarea } from '@/shared/components/Textarea';
+import { useApi } from '@/shared/hooks/useApi';
+import { businessDateInputValue, formatBusinessDate } from '@/shared/utils/businessDate';
 import {
     cancelShiftReallocation,
+    getShiftReallocation,
     listShiftReallocations,
     reallocateShiftCover,
+    searchShiftSwapPeers,
     updateShiftReallocation,
 } from '../../hrApi';
-import {
-    getShiftReallocationReasonLabel,
-    SHIFT_REALLOCATION_REASON_OPTIONS,
-} from '../../hrConstants';
-import type { EmployeeSummary, HrShift, HrShiftReallocation, ShiftReallocationReason } from '../../hrTypes';
+import { getShiftReallocationReasonLabel, SHIFT_REALLOCATION_REASON_OPTIONS } from '../../hrConstants';
+import type { EmployeeIdentity, HrShift, HrShiftReallocation, ShiftReallocationReason } from '../../hrTypes';
 import { EmployeeLookupSelect } from '../EmployeeLookupSelect';
 import { HrShiftSelect } from '../HrShiftSelect';
 import { extractHrApiError } from './rosterError';
 
-interface ShiftReallocationsTabProps {
-    canManage: boolean;
+function EmployeeName({ employee }: { employee?: EmployeeIdentity | null }) {
+    return employee ? <div className="wrap-anywhere">
+        <div className="font-medium text-slate-900">{employee.display_name}</div>
+        <div className="text-xs text-slate-600">{employee.employee_number}</div>
+    </div> : '—';
 }
 
-export function ShiftReallocationsTab({ canManage }: ShiftReallocationsTabProps) {
+export function ShiftReallocationsTab({ canManage }: { canManage: boolean }) {
     const { confirm, confirmDialog } = useConfirmDialog();
-
-    const [reallocations, setReallocations] = useState<HrShiftReallocation[]>([]);
-    const [meta, setMeta] = useState<PaginationMeta | undefined>();
     const [page, setPage] = useState(1);
-    const [loading, setLoading] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-    const [modalError, setModalError] = useState<string | null>(null);
-
-    // Filters
     const [filterDate, setFilterDate] = useState('');
-    const [filterAbsent, setFilterAbsent] = useState<EmployeeSummary | null>(null);
-    const [filterCover, setFilterCover] = useState<EmployeeSummary | null>(null);
+    const [filterAbsent, setFilterAbsent] = useState<EmployeeIdentity | null>(null);
+    const [filterCover, setFilterCover] = useState<EmployeeIdentity | null>(null);
+    const list = useApi((signal) => listShiftReallocations({
+        reallocation_date: filterDate || undefined,
+        absent_employee_id: filterAbsent?.id,
+        cover_employee_id: filterCover?.id,
+        page,
+        per_page: 25,
+    }, signal), [filterDate, filterAbsent?.id, filterCover?.id, page]);
 
-    // Create / Edit Modal
     const [showModal, setShowModal] = useState(false);
     const [editing, setEditing] = useState<HrShiftReallocation | null>(null);
-    const [absentEmployee, setAbsentEmployee] = useState<EmployeeSummary | null>(null);
-    const [coverEmployee, setCoverEmployee] = useState<EmployeeSummary | null>(null);
+    const [absentEmployee, setAbsentEmployee] = useState<EmployeeIdentity | null>(null);
+    const [coverEmployee, setCoverEmployee] = useState<EmployeeIdentity | null>(null);
     const [shift, setShift] = useState<HrShift | null>(null);
-    const [reallocationDate, setReallocationDate] = useState(() => businessDateInputValue());
+    const [reallocationDate, setReallocationDate] = useState(businessDateInputValue);
     const [reasonCode, setReasonCode] = useState<ShiftReallocationReason>('sick_cover');
     const [notes, setNotes] = useState('');
     const [saving, setSaving] = useState(false);
+    const [reloading, setReloading] = useState(false);
+    const [stale, setStale] = useState(false);
+    const [modalError, setModalError] = useState<ApiError | null>(null);
+    const [removeError, setRemoveError] = useState<ApiError | null>(null);
+    const [removingId, setRemovingId] = useState<number | null>(null);
+    const [notice, setNotice] = useState('');
+    const recoverableError = modalError?.status === 422 || modalError?.status === 409;
 
-    const fetchReallocations = useCallback((targetPage = page) => {
-        setLoading(true);
-        setError(null);
-        listShiftReallocations({
-            reallocation_date: filterDate || undefined,
-            absent_employee_id: filterAbsent?.id,
-            cover_employee_id: filterCover?.id,
-            page: targetPage,
-            per_page: 25,
-        })
-            .then((res) => {
-                setReallocations(res.data);
-                setMeta(res.meta);
-            })
-            .catch((err) => setError(extractHrApiError(err, 'Failed to load shift reallocations')))
-            .finally(() => setLoading(false));
-    }, [filterAbsent?.id, filterCover?.id, filterDate, page]);
-
-    useEffect(() => {
-        queueMicrotask(() => {
-            fetchReallocations(page);
-        });
-    }, [fetchReallocations, page]);
-
-    const openCreate = () => {
-        setEditing(null);
-        setAbsentEmployee(null);
-        setCoverEmployee(null);
-        setShift(null);
-        setReallocationDate(businessDateInputValue());
-        setReasonCode('sick_cover');
-        setNotes('');
-        setModalError(null);
-        setShowModal(true);
-    };
-
-    const openEdit = (item: HrShiftReallocation) => {
+    const openForm = (item: HrShiftReallocation | null) => {
         setEditing(item);
-        setAbsentEmployee(item.absent_employee ?? null);
-        setCoverEmployee(item.cover_employee ?? null);
-        setShift(item.shift ?? null);
-        setReallocationDate(item.reallocation_date.slice(0, 10));
-        setReasonCode(item.reason_code);
-        setNotes(item.notes ?? '');
+        setAbsentEmployee(item?.absent_employee ?? null);
+        setCoverEmployee(item?.cover_employee ?? null);
+        setShift(item?.shift ?? null);
+        setReallocationDate(item ? item.reallocation_date.slice(0, 10) : businessDateInputValue());
+        setReasonCode(item?.reason_code ?? 'sick_cover');
+        setNotes(item?.notes ?? '');
         setModalError(null);
+        setStale(false);
+        setNotice('');
         setShowModal(true);
     };
 
-    const handleSave = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!absentEmployee || !coverEmployee || !shift) return;
+    const save = async (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        if (!absentEmployee || !coverEmployee || !shift || saving || stale) return;
         setSaving(true);
         setModalError(null);
+        const payload = {
+            absent_employee_id: absentEmployee.id,
+            cover_employee_id: coverEmployee.id,
+            shift_id: shift.id,
+            reallocation_date: reallocationDate,
+            reason_code: reasonCode,
+            notes: notes.trim() || null,
+        };
         try {
-            const payload = {
-                absent_employee_id: absentEmployee.id,
-                cover_employee_id: coverEmployee.id,
-                shift_id: shift.id,
-                reallocation_date: reallocationDate,
-                reason_code: reasonCode,
-                notes: notes.trim() || null,
-            };
-            if (editing) {
-                await updateShiftReallocation(editing.id, {
-                    ...payload,
-                    expected_version: editing.row_version,
-                });
-            } else {
-                await reallocateShiftCover(payload);
-            }
+            if (editing) await updateShiftReallocation(editing.id, { ...payload, expected_version: editing.row_version });
+            else await reallocateShiftCover(payload);
+
             setShowModal(false);
-            fetchReallocations(page);
-        } catch (err) {
-            setModalError(extractHrApiError(err, 'Failed to save shift reallocation'));
+            setNotice(editing ? 'Shift reallocation updated.' : 'Shift cover assigned.');
+            if (editing || page === 1) list.reload();
+            else setPage(1);
+        } catch (error) {
+            const apiError = toApiError(error);
+            setStale(apiError.status === 409);
+            setModalError(apiError);
         } finally {
             setSaving(false);
         }
     };
 
-    const handleDelete = async (item: HrShiftReallocation) => {
-        const ok = await confirm({
-            title: 'Cancel Shift Reallocation',
-            message: `Remove cover reallocation on ${item.reallocation_date.slice(0, 10)} (${item.cover_employee?.display_name ?? 'cover'} covering ${item.absent_employee?.display_name ?? 'absent'})?`,
-            confirmLabel: 'Remove',
-        });
-        if (!ok) return;
-        setError(null);
+    const reloadSaved = async () => {
+        if (!editing) return;
+        setReloading(true);
         try {
-            await cancelShiftReallocation(item.id, item.row_version);
-            fetchReallocations(page);
-        } catch (err) {
-            setError(extractHrApiError(err, 'Failed to remove shift reallocation'));
+            const stored = await getShiftReallocation(editing.id);
+            openForm(stored);
+            list.reload();
+        } catch (error) {
+            setModalError(toApiError(error));
+        } finally {
+            setReloading(false);
         }
     };
 
-    return (
-        <div className="space-y-4">
-            {confirmDialog}
-            {error && <div className="rounded-md border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700" role="alert">{error}</div>}
+    const remove = async (item: HrShiftReallocation) => {
+        const approved = await confirm({
+            title: 'Remove shift cover',
+            message: `Remove the cover arrangement for ${formatBusinessDate(item.reallocation_date.slice(0, 10))}?`,
+            confirmLabel: 'Remove cover',
+        });
+        if (!approved) return;
+        setRemovingId(item.id);
+        setRemoveError(null);
+        setNotice('');
+        try {
+            await cancelShiftReallocation(item.id, item.row_version);
+            if (page > 1 && list.data?.data.length === 1) setPage(page - 1);
+            else list.reload();
+            setNotice('Shift cover removed.');
+        } catch (error) {
+            setRemoveError(toApiError(error));
+            list.reload();
+        } finally {
+            setRemovingId(null);
+        }
+    };
 
-            <div className="flex flex-wrap items-end justify-between gap-4 rounded-lg border border-slate-200 bg-white p-4 shadow-2xs">
-                <div className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-3">
-                    <div className="flex flex-col gap-1">
-                        <label className="text-sm font-medium text-slate-700">Filter by Date</label>
-                        <input
-                            type="date"
-                            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-                            value={filterDate}
-                            onChange={(e) => {
-                                setFilterDate(e.target.value);
-                                setPage(1);
-                            }}
-                        />
-                    </div>
-                    <EmployeeLookupSelect
-                        label="Absent Employee"
-                        value={filterAbsent}
-                        onChange={(val) => {
-                            setFilterAbsent(val);
-                            setPage(1);
-                        }}
-                    />
-                    <EmployeeLookupSelect
-                        label="Cover Employee"
-                        value={filterCover}
-                        onChange={(val) => {
-                            setFilterCover(val);
-                            setPage(1);
-                        }}
-                    />
-                </div>
-                {canManage && (
-                    <Button variant="primary" size="sm" onClick={openCreate}>
-                        + Reallocate Cover
-                    </Button>
-                )}
+    const actions = (item: HrShiftReallocation) => <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="secondary" size="sm" onClick={() => openForm(item)}>Edit</Button>
+        <Button variant="danger" size="sm" loading={removingId === item.id} disabled={removingId !== null} onClick={() => void remove(item)}>Remove</Button>
+    </div>;
+
+    const columns: DataColumn<HrShiftReallocation>[] = [
+        { key: 'date', header: 'Date', render: (item) => formatBusinessDate(item.reallocation_date.slice(0, 10)) },
+        { key: 'absent', header: 'Absent employee', render: (item) => <EmployeeName employee={item.absent_employee} /> },
+        { key: 'cover', header: 'Cover employee', render: (item) => <EmployeeName employee={item.cover_employee} /> },
+        { key: 'shift', header: 'Shift', render: (item) => item.shift ? `${item.shift.code} · ${item.shift.name}` : '—' },
+        { key: 'reason', header: 'Reason', render: (item) => <div className="wrap-anywhere">
+            {getShiftReallocationReasonLabel(item.reason_code)}
+            {item.notes && <p className="mt-1 text-xs text-slate-600">{item.notes}</p>}
+        </div> },
+    ];
+    if (canManage) columns.push({ key: 'actions', header: 'Actions', mobile: false, className: 'text-right', render: actions });
+
+    return <div className="space-y-4">
+        {confirmDialog}
+        <ErrorAlert error={removeError} title="Shift cover could not be removed" inline showToast={false} />
+        <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
+            <div className="grid items-end gap-3 sm:grid-cols-3">
+                <Input label="Filter by date" type="date" value={filterDate}
+                    onChange={(event) => { setFilterDate(event.target.value); setPage(1); }} />
+                <EmployeeLookupSelect label="Filter by absent employee" value={filterAbsent} loadEmployees={searchShiftSwapPeers}
+                    onChange={(employee) => { setFilterAbsent(employee); setPage(1); }} />
+                <EmployeeLookupSelect label="Filter by cover employee" value={filterCover} loadEmployees={searchShiftSwapPeers}
+                    onChange={(employee) => { setFilterCover(employee); setPage(1); }} />
             </div>
-
-            {loading ? (
-                <LoadingState label="Loading shift reallocations..." />
-            ) : (
-                <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-2xs">
-                    <table className="min-w-full divide-y divide-slate-200 text-sm">
-                        <thead className="bg-slate-50">
-                            <tr>
-                                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Date</th>
-                                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Absent Employee</th>
-                                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Covering Employee</th>
-                                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Shift</th>
-                                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Reason</th>
-                                {canManage && <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-700">Actions</th>}
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-200">
-                            {reallocations.length === 0 ? (
-                                <tr>
-                                    <td colSpan={canManage ? 6 : 5} className="py-8 text-center text-slate-500">No shift reallocations found.</td>
-                                </tr>
-                            ) : (
-                                reallocations.map((item) => (
-                                    <tr key={item.id} className="hover:bg-slate-50">
-                                        <td className="px-4 py-3 font-medium text-slate-900">{item.reallocation_date.slice(0, 10)}</td>
-                                        <td className="px-4 py-3">
-                                            <div className="font-medium text-slate-900">{item.absent_employee?.display_name ?? '-'}</div>
-                                            <div className="text-xs text-slate-400">{item.absent_employee?.employee_number ?? ''}</div>
-                                        </td>
-                                        <td className="px-4 py-3">
-                                            <div className="font-medium text-slate-900">{item.cover_employee?.display_name ?? '-'}</div>
-                                            <div className="text-xs text-slate-400">{item.cover_employee?.employee_number ?? ''}</div>
-                                        </td>
-                                        <td className="px-4 py-3 text-slate-700">
-                                            {item.shift ? `${item.shift.code} - ${item.shift.name}` : '-'}
-                                        </td>
-                                        <td className="px-4 py-3">
-                                            <div className="text-slate-700">{getShiftReallocationReasonLabel(item.reason_code)}</div>
-                                            {item.notes && <div className="text-xs text-slate-400">{item.notes}</div>}
-                                        </td>
-                                        {canManage && (
-                                            <td className="px-4 py-3 text-right">
-                                                <div className="flex justify-end gap-2">
-                                                    <Button variant="secondary" size="sm" onClick={() => openEdit(item)}>Edit</Button>
-                                                    <Button variant="danger" size="sm" onClick={() => handleDelete(item)}>Remove</Button>
-                                                </div>
-                                            </td>
-                                        )}
-                                    </tr>
-                                ))
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            )}
-
-            <Pagination meta={meta} onPageChange={setPage} disabled={loading} />
-
-            <Modal open={showModal} title={editing ? 'Edit Shift Reallocation' : 'Assign Absent Staff Cover'} onClose={() => setShowModal(false)}>
-                <form onSubmit={handleSave} className="space-y-4">
-                    {modalError && <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
-                    <EmployeeLookupSelect label="Absent Employee" value={absentEmployee} onChange={setAbsentEmployee} />
-                    <EmployeeLookupSelect label="Covering Employee" value={coverEmployee} onChange={setCoverEmployee} />
-                    <HrShiftSelect label="Cover Shift" value={shift} onChange={setShift} />
-                    <div>
-                        <label className="text-sm font-medium text-slate-700">Reallocation Date</label>
-                        <input type="date" className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm" value={reallocationDate} onChange={(e) => setReallocationDate(e.target.value)} required />
-                    </div>
-                    <div>
-                        <label className="text-sm font-medium text-slate-700">Reason Code</label>
-                        <select className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm" value={reasonCode} onChange={(e) => setReasonCode(e.target.value as ShiftReallocationReason)}>
-                            {SHIFT_REALLOCATION_REASON_OPTIONS.map((opt) => (
-                                <option key={opt.value} value={opt.value}>{opt.label}</option>
-                            ))}
-                        </select>
-                    </div>
-                    <div>
-                        <label className="text-sm font-medium text-slate-700">Notes</label>
-                        <textarea className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
-                    </div>
-                    <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
-                        <Button type="button" variant="secondary" onClick={() => setShowModal(false)}>Cancel</Button>
-                        <Button type="submit" variant="primary" loading={saving} disabled={!absentEmployee || !coverEmployee || !shift}>
-                            {editing ? 'Update Reallocation' : 'Save Reallocation'}
-                        </Button>
-                    </div>
-                </form>
-            </Modal>
+            {canManage && <div className="flex justify-end"><Button onClick={() => openForm(null)}>Assign shift cover</Button></div>}
         </div>
-    );
+        <div role="status" className={notice ? 'text-sm text-emerald-800' : 'sr-only'}>{notice}</div>
+        {list.error && <div className="space-y-2">
+            <ErrorAlert error={list.error} title="Shift reallocations could not be loaded" inline showToast={false} />
+            <Button variant="secondary" onClick={list.reload}>Retry shift reallocations</Button>
+        </div>}
+        {list.loading && <LoadingState label="Loading shift reallocations..." />}
+        {list.data && <>
+            <DataTable rows={list.data.data} columns={columns} rowKey={(item) => item.id}
+                emptyMessage="No shift reallocations found." mobileActions={canManage ? actions : undefined} />
+            <Pagination meta={list.data.meta} onPageChange={setPage} disabled={list.loading} />
+        </>}
+
+        <Modal open={showModal} title={editing ? 'Edit shift cover' : 'Assign shift cover'} onClose={() => { if (!saving && !reloading) setShowModal(false); }}>
+            <form onSubmit={(event) => void save(event)} className="space-y-4">
+                {recoverableError ? <p className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800" role="alert">
+                    {extractHrApiError(modalError, 'Shift cover could not be saved.')}
+                </p> : <ErrorAlert error={modalError} title="Shift cover could not be saved" inline showToast={false} />}
+                {stale && <div className="space-y-2">
+                    <p className="text-sm text-slate-600">Reload the saved reallocation to review the latest details. This replaces your draft.</p>
+                    <Button variant="secondary" loading={reloading} onClick={() => void reloadSaved()}>Reload saved reallocation</Button>
+                </div>}
+                <fieldset disabled={saving || reloading || stale} className="min-w-0 space-y-4">
+                    <legend className="sr-only">Cover arrangement</legend>
+                    <Input label="Reallocation date" type="date" value={reallocationDate} onChange={(event) => setReallocationDate(event.target.value)} required />
+                    <HrShiftSelect label="Cover shift" value={shift} onChange={setShift} />
+                    <EmployeeLookupSelect label="Absent employee" value={absentEmployee} onChange={setAbsentEmployee}
+                        excludeId={coverEmployee?.id} loadEmployees={searchShiftSwapPeers} />
+                    <EmployeeLookupSelect label="Cover employee" value={coverEmployee} onChange={setCoverEmployee}
+                        excludeId={absentEmployee?.id} loadEmployees={searchShiftSwapPeers} />
+                    <Select label="Reason" value={reasonCode} placeholder={null} options={[...SHIFT_REALLOCATION_REASON_OPTIONS]}
+                        onChange={(event) => setReasonCode(event.target.value as ShiftReallocationReason)} />
+                    <Textarea label="Notes (optional)" rows={2} value={notes} onChange={(event) => setNotes(event.target.value)} />
+                </fieldset>
+                <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4">
+                    <Button variant="secondary" disabled={saving || reloading} onClick={() => setShowModal(false)}>Cancel</Button>
+                    <Button type="submit" loading={saving} disabled={stale || !absentEmployee || !coverEmployee || !shift}>
+                        {editing ? 'Save changes' : 'Assign cover'}
+                    </Button>
+                </div>
+            </form>
+        </Modal>
+    </div>;
 }

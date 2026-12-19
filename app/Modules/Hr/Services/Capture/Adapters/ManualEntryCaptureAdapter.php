@@ -56,9 +56,10 @@ final class ManualEntryCaptureAdapter implements AttendanceCaptureAdapterInterfa
             ? CarbonImmutable::parse((string) $payload['punch_time'])
             : CarbonImmutable::now();
 
-        $idempotencyHash = isset($payload['idempotency_hash']) && is_string($payload['idempotency_hash']) && $payload['idempotency_hash'] !== ''
+        $suppliedHash = isset($payload['idempotency_hash']) && is_string($payload['idempotency_hash']) && $payload['idempotency_hash'] !== ''
             ? $payload['idempotency_hash']
-            : hash('sha256', "manual:{$tenantId}:{$employeeId}:{$punchType->value}:{$punchTime->toDateTimeString()}");
+            : null;
+        $idempotencyHash = $suppliedHash ?? hash('sha256', "manual:{$tenantId}:{$employeeId}:{$punchType->value}:{$punchTime->toDateTimeString()}");
 
         return $this->calculationEngine->recordPunch($tenantId, new PunchData(
             employeeId: $employeeId,
@@ -71,6 +72,7 @@ final class ManualEntryCaptureAdapter implements AttendanceCaptureAdapterInterfa
             notes: isset($payload['notes']) ? (string) $payload['notes'] : 'Manual admin entry',
             organizationUnitId: isset($payload['organization_unit_id']) ? (int) $payload['organization_unit_id'] : null,
             idempotencyHash: $idempotencyHash,
+            generatedIdempotencyTimeFormat: $suppliedHash === null ? 'Y-m-d H:i:s' : null,
         ));
     }
 }

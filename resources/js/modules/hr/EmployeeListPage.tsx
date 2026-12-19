@@ -132,7 +132,13 @@ function EmployeeListContent() {
                 { key: 'designation', header: 'Designation', render: (row) => row.designation?.name ?? '-' },
                 { key: 'status', header: 'Status', render: (row) => <StatusBadge status={row.status} /> },
                 { key: 'availability', header: 'Availability', render: (row) => <StatusBadge status={row.availability_status} /> },
-                { key: 'actions', header: '', render: (row) => <div className="flex justify-end gap-2"><LinkButton to={`/hr/employees/${row.id}`} variant="ghost">View</LinkButton>{canUpdate && <LinkButton to={`/hr/employees/${row.id}/edit`} variant="ghost">Edit</LinkButton>}{canUpdate && row.status !== 'terminated' && <Button variant="secondary" onClick={() => void toggle(row)}>{row.status === 'active' ? 'Deactivate' : 'Activate'}</Button>}</div> },
+                { key: 'actions', header: '', render: (row) => <div className="flex justify-end gap-2">
+                    <LinkButton to={`/hr/employees/${row.id}`} variant="ghost">View</LinkButton>
+                    {canUpdate && row.status !== 'terminated' && <>
+                        <LinkButton to={`/hr/employees/${row.id}/edit`} variant="ghost">Edit</LinkButton>
+                        <Button variant="secondary" onClick={() => void toggle(row)}>{row.status === 'active' ? 'Deactivate' : 'Activate'}</Button>
+                    </>}
+                </div> },
             ]} />
             <Pagination meta={meta} onPageChange={setPage} />
         </>}

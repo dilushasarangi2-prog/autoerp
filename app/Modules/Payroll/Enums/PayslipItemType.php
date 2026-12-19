@@ -16,10 +16,12 @@ enum PayslipItemType: string
 {
     case Earning = 'earning';
     case Allowance = 'allowance';
+    case NonCashBenefit = 'non_cash_benefit';
     case Overtime = 'overtime';
     case Deduction = 'deduction';
     case EmployeeStatutory = 'employee_statutory';
     case EmployerStatutory = 'employer_statutory';
     case Tax = 'tax';
     case Adjustment = 'adjustment';
+    case ExcludedReimbursement = 'excluded_reimbursement';
 }

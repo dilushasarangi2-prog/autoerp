@@ -27,8 +27,8 @@ it('exposes the current range and navigates through the shared controls', () => 
     expect(screen.getByRole('navigation', { name: 'Pagination' })).toHaveTextContent('11-20 of 37');
     expect(screen.getByText('2 / 4')).toHaveAttribute('aria-current', 'page');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Go to page 1' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Go to page 3' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Previous, go to page 1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next, go to page 3' }));
 
     expect(onPageChange).toHaveBeenNthCalledWith(1, 1);
     expect(onPageChange).toHaveBeenNthCalledWith(2, 3);
@@ -37,6 +37,6 @@ it('exposes the current range and navigates through the shared controls', () => 
 it('disables both pagination actions while the owning request is in flight', () => {
     render(<Pagination meta={meta} disabled onPageChange={vi.fn()} />);
 
-    expect(screen.getByRole('button', { name: 'Go to page 1' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Go to page 3' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Previous, go to page 1' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Next, go to page 3' })).toBeDisabled();
 });

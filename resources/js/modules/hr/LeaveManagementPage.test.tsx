@@ -7,7 +7,8 @@
  */
 
 import type { ReactNode } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/shared/api/apiError';
 import { configureBusinessTimeZone } from '@/shared/utils/businessDate';
@@ -111,27 +112,110 @@ describe('LeaveManagementPage', () => {
 
     it('denies access when user lacks leaves.view permission', () => {
         authState.canView = false;
-        render(<LeaveManagementPage />);
+        render(<LeaveManagementPage />, { wrapper: MemoryRouter });
         expect(screen.getByText('Access Denied')).toBeInTheDocument();
+    });
+
+    it('opens a shared section and restores it when navigating back', async () => {
+        function LocationControls() {
+            const { search } = useLocation();
+            const navigate = useNavigate();
+            return <><output aria-label="Search parameters">{search}</output><button onClick={() => navigate(-1)}>Go back</button></>;
+        }
+        render(<MemoryRouter initialEntries={['/hr/leaves?tab=policies&source=guide']}>
+            <LocationControls /><LeaveManagementPage />
+        </MemoryRouter>);
+
+        expect(screen.getByRole('tab', { selected: true, name: 'Leave Policies' })).toBeInTheDocument();
+        await waitFor(() => expect(hrApiMocks.listLeavePolicies).toHaveBeenCalled());
+        fireEvent.change(screen.getByRole('combobox', { name: 'Leave management sections' }), { target: { value: 'types' } });
+        expect(await screen.findByRole('tab', { selected: true, name: 'Leave Types' })).toBeInTheDocument();
+        expect(screen.getByLabelText('Search parameters')).toHaveTextContent('?tab=types&source=guide');
+        fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+        expect(await screen.findByRole('tab', { selected: true, name: 'Leave Policies' })).toBeInTheDocument();
     });
 
     it('renders all 4 tabs and gates management actions by permission', async () => {
         authState.canApply = false;
         authState.canManage = false;
 
-        render(<LeaveManagementPage />);
+        render(<LeaveManagementPage />, { wrapper: MemoryRouter });
 
         expect(screen.getByRole('tab', { name: 'Balances & Requests' })).toBeInTheDocument();
         expect(screen.getByRole('tab', { name: 'Comp-Off Claims' })).toBeInTheDocument();
         expect(screen.getByRole('tab', { name: 'Leave Types' })).toBeInTheDocument();
         expect(screen.getByRole('tab', { name: 'Leave Policies' })).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: '+ Apply for Leave' })).not.toBeInTheDocument();
+        expect(screen.queryByText('Filter by Employee')).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('tab', { name: 'Comp-Off Claims' }));
+        expect(await screen.findByRole('combobox', { name: 'Claim status' })).toBeInTheDocument();
+        expect(screen.queryByText('Filter by Employee')).not.toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('tab', { name: 'Leave Types' }));
         await waitFor(() => {
             expect(hrApiMocks.listLeaveTypes).toHaveBeenCalled();
         });
         expect(screen.queryByRole('button', { name: '+ New Leave Type' })).not.toBeInTheDocument();
+    });
+
+    it('keeps the approval note available alongside cancellation details', async () => {
+        hrApiMocks.listLeaveRequests.mockResolvedValue({ ...emptyCollection, data: [{
+            id: 1, row_version: 3, employee_id: 1, leave_type_id: 1, status: 'cancelled', duration_type: 'full_day',
+            start_date: '2026-12-18T00:00:00.000000Z', end_date: '2026-12-18T00:00:00.000000Z',
+            total_days: '1.00', reason: 'Original request', action_notes: 'Approved on review',
+            cancellation: {
+                reason: 'Plans changed', cancelled_at: '2026-12-07T05:00:00.000000Z', previous_status: 'approved',
+                actor: { first_name: 'Leslie', last_name: 'Fixture' },
+            },
+        }] });
+        render(<LeaveManagementPage />, { wrapper: MemoryRouter });
+        fireEvent.click(await screen.findByText('Cancellation details'));
+        expect(screen.getByText('Plans changed')).toBeVisible();
+        expect(screen.getByText('Approved on review')).toBeVisible();
+        expect(screen.getByText(/Leslie Fixture/)).toBeVisible();
+    });
+
+    it('keeps an approval error with the request and prevents a duplicate decision', async () => {
+        hrApiMocks.listLeaveRequests.mockResolvedValue({ ...emptyCollection, data: [{
+            id: 14, row_version: 2, employee_id: 7, leave_type_id: 1, status: 'pending', duration_type: 'custom_hours',
+            start_date: '2026-12-01', end_date: '2026-12-01', total_days: '0.25', reason: 'Appointment',
+            employee: { display_name: 'Example Employee' },
+        }] });
+        let rejectApproval: (error: ApiError) => void = () => {};
+        hrApiMocks.actionLeaveRequest.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectApproval = reject; }));
+
+        render(<LeaveManagementPage />, { wrapper: MemoryRouter });
+        const row = within(await screen.findByRole('row', { name: /Example Employee/ }));
+        const approve = row.getByRole('button', { name: 'Approve' });
+        fireEvent.click(approve);
+        expect(approve).toBeDisabled();
+        expect(row.getByRole('button', { name: 'Reject' })).toBeDisabled();
+        expect(hrApiMocks.actionLeaveRequest).toHaveBeenCalledExactlyOnceWith(14, true, undefined, 2);
+
+        rejectApproval(new ApiError('Requested leave must fall within the employee’s employment dates.', 422));
+        expect(await row.findByRole('alert')).toHaveTextContent('within the employee’s employment dates');
+        expect(row.getByRole('button', { name: 'Reject' })).toBeEnabled();
+    });
+
+    it('sets the paid compensatory settings when creating the reserved comp off type', async () => {
+        hrApiMocks.createLeaveType.mockResolvedValueOnce({});
+        render(<LeaveManagementPage />, { wrapper: MemoryRouter });
+        fireEvent.click(screen.getByRole('tab', { name: 'Leave Types' }));
+        fireEvent.click(await screen.findByRole('button', { name: '+ New Leave Type' }));
+        const dialog = within(screen.getByRole('dialog', { name: 'New Leave Type' }));
+        expect(dialog.queryByRole('checkbox', { name: 'Compensatory Off' })).toBeNull();
+        fireEvent.click(dialog.getByRole('checkbox', { name: 'Paid Leave' }));
+        fireEvent.change(dialog.getByLabelText('Code'), { target: { value: 'comp_off' } });
+        expect(dialog.getByRole('checkbox', { name: 'Paid Leave' })).toBeChecked();
+        expect(dialog.getByRole('checkbox', { name: 'Paid Leave' })).toBeDisabled();
+        expect(dialog.getByRole('checkbox', { name: 'Compensatory Off' })).toBeChecked();
+        expect(dialog.getByRole('checkbox', { name: 'Compensatory Off' })).toBeDisabled();
+        fireEvent.change(dialog.getByLabelText('Name'), { target: { value: 'Compensatory off' } });
+        fireEvent.click(dialog.getByRole('button', { name: 'Create Leave Type' }));
+        await waitFor(() => expect(hrApiMocks.createLeaveType).toHaveBeenCalledWith(expect.objectContaining({
+            code: 'COMP_OFF', is_paid: true, is_compensatory: true,
+        })));
     });
 
     it('supports Leave Types update with expected_version OCC and renders modal error', async () => {
@@ -157,7 +241,7 @@ describe('LeaveManagementPage', () => {
         });
         hrApiMocks.updateLeaveType.mockRejectedValueOnce(new ApiError('Leave type was changed by someone else.', 409, 'CONFLICT'));
 
-        render(<LeaveManagementPage />);
+        render(<LeaveManagementPage />, { wrapper: MemoryRouter });
 
         fireEvent.click(screen.getByRole('tab', { name: 'Leave Types' }));
         await waitFor(() => {
@@ -171,7 +255,7 @@ describe('LeaveManagementPage', () => {
             expect(hrApiMocks.updateLeaveType).toHaveBeenCalledWith(
                 10,
                 expect.objectContaining({
-                    code: 'ANNUAL',
+                    code: undefined,
                     expected_version: 3,
                 }),
             );
@@ -202,7 +286,7 @@ describe('LeaveManagementPage', () => {
         });
         hrApiMocks.updateLeavePolicy.mockResolvedValue({});
 
-        render(<LeaveManagementPage />);
+        render(<LeaveManagementPage />, { wrapper: MemoryRouter });
 
         fireEvent.click(screen.getByRole('tab', { name: 'Leave Policies' }));
         await waitFor(() => {
@@ -223,7 +307,7 @@ describe('LeaveManagementPage', () => {
         });
     });
 
-    it('forwards expected_version when approving Comp-Off Claims', async () => {
+    it('keeps a comp-off approval error with the claim and prevents duplicate decisions', async () => {
         hrApiMocks.listCompOffClaims.mockResolvedValue({
             data: [
                 {
@@ -239,19 +323,21 @@ describe('LeaveManagementPage', () => {
             ],
             meta: { current_page: 1, last_page: 1, per_page: 25, total: 1, from: 1, to: 1 },
         });
-        hrApiMocks.actionCompOffClaim.mockResolvedValue({});
+        let rejectApproval: (error: ApiError) => void = () => {};
+        hrApiMocks.actionCompOffClaim.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectApproval = reject; }));
 
-        render(<LeaveManagementPage />);
+        render(<LeaveManagementPage />, { wrapper: MemoryRouter });
 
         fireEvent.click(screen.getByRole('tab', { name: 'Comp-Off Claims' }));
-        await waitFor(() => {
-            expect(screen.getByText('Holiday deployment')).toBeInTheDocument();
-        });
+        const row = within(await screen.findByRole('row', { name: /Kasun Perera/ }));
+        const approve = row.getByRole('button', { name: 'Approve' });
+        fireEvent.click(approve);
+        expect(approve).toBeDisabled();
+        expect(row.getByRole('button', { name: 'Reject' })).toBeDisabled();
+        expect(hrApiMocks.actionCompOffClaim).toHaveBeenCalledExactlyOnceWith(30, true, 4);
 
-        fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-
-        await waitFor(() => {
-            expect(hrApiMocks.actionCompOffClaim).toHaveBeenCalledWith(30, true, 4);
-        });
+        rejectApproval(new ApiError('No qualifying worked attendance record found for the specified worked date.', 422));
+        expect(await row.findByRole('alert')).toHaveTextContent('No qualifying worked attendance record');
+        expect(row.getByRole('button', { name: 'Reject' })).toBeEnabled();
     });
 });

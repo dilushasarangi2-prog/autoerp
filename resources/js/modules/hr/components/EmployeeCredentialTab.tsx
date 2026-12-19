@@ -6,14 +6,19 @@
  * Phone: +94713525253
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { toApiError, type ApiError } from '@/shared/api/apiError';
 import { Button } from '@/shared/components/Button';
 import { useConfirmDialog } from '@/shared/components/ConfirmDialog';
 import { ErrorAlert } from '@/shared/components/ErrorAlert';
+import { Input } from '@/shared/components/Input';
 import { LoadingState } from '@/shared/components/LoadingState';
 import { Modal } from '@/shared/components/Modal';
+import { Pagination } from '@/shared/components/Pagination';
+import { Select } from '@/shared/components/Select';
 import { StatusBadge } from '@/shared/components/StatusBadge';
+import { useApi } from '@/shared/hooks/useApi';
+import { businessDateInputValue, businessTimestampWithOffset, formatBusinessDateTime } from '@/shared/utils/businessDate';
 import {
     deleteEmployeeCredential,
     listEmployeeCredentials,
@@ -27,11 +32,28 @@ interface Props {
     canManage?: boolean;
 }
 
+const credentialTypes = {
+    rfid_card: 'RFID smart card',
+    nfc_tag: 'NFC tag',
+    barcode: 'Barcode',
+    mobile_device_uuid: 'Mobile device UUID',
+} satisfies Record<CredentialType, string>;
+
+const credentialTypeOptions = Object.entries(credentialTypes).map(([value, label]) => ({ value, label }));
+const credentialStatusOptions = [
+    { value: 'active', label: 'Active' },
+    { value: 'suspended', label: 'Suspended' },
+    { value: 'lost', label: 'Lost' },
+    { value: 'revoked', label: 'Revoked' },
+] satisfies { value: CredentialStatus; label: string }[];
+
 export function EmployeeCredentialTab({ employeeId, canManage = false }: Props) {
-    const [credentials, setCredentials] = useState<HrEmployeeAttendanceCredential[]>([]);
-    const [loading, setLoading] = useState(false);
-    const [error, setError] = useState<ApiError | null>(null);
+    const [page, setPage] = useState(1);
+    const result = useApi((signal) => listEmployeeCredentials(employeeId, { page }, signal), [employeeId, page]);
+    const credentials = result.data?.data ?? [];
+    const [deleteError, setDeleteError] = useState<ApiError | null>(null);
     const [modalError, setModalError] = useState<ApiError | null>(null);
+    const [submitting, setSubmitting] = useState(false);
     const { confirm, confirmDialog } = useConfirmDialog();
 
     // Issue Modal
@@ -46,45 +68,35 @@ export function EmployeeCredentialTab({ employeeId, canManage = false }: Props) 
     const [newStatus, setNewStatus] = useState<CredentialStatus>('suspended');
     const [revocationReason, setRevocationReason] = useState('');
 
-    const loadCredentials = useCallback(() => {
-        setLoading(true);
-        setError(null);
-        listEmployeeCredentials(employeeId)
-            .then((res) => setCredentials(res.data))
-            .catch((err) => setError(toApiError(err)))
-            .finally(() => setLoading(false));
-    }, [employeeId]);
-
-    useEffect(() => {
-        queueMicrotask(() => {
-            loadCredentials();
-        });
-    }, [loadCredentials]);
-
     const handleIssueSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!canManage) return;
+        if (!canManage || submitting) return;
+        setSubmitting(true);
         setModalError(null);
         try {
             await storeEmployeeCredential(employeeId, {
                 credential_type: type,
                 credential_value: value,
                 label: label || undefined,
-                expires_at: expiresAt ? `${expiresAt} 23:59:59` : undefined,
+                expires_at: expiresAt ? businessTimestampWithOffset(`${expiresAt}T23:59:59`) : undefined,
             });
             setShowIssueModal(false);
             setValue('');
             setLabel('');
             setExpiresAt('');
-            loadCredentials();
+            if (page === 1) result.reload();
+            else setPage(1);
         } catch (err: unknown) {
             setModalError(toApiError(err));
+        } finally {
+            setSubmitting(false);
         }
     };
 
     const handleStatusSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!canManage || !selectedCred) return;
+        if (!canManage || !selectedCred || submitting) return;
+        setSubmitting(true);
         setModalError(null);
         try {
             await updateEmployeeCredentialStatus(employeeId, selectedCred.id, {
@@ -94,9 +106,11 @@ export function EmployeeCredentialTab({ employeeId, canManage = false }: Props) 
             });
             setSelectedCred(null);
             setRevocationReason('');
-            loadCredentials();
+            result.reload();
         } catch (err: unknown) {
             setModalError(toApiError(err));
+        } finally {
+            setSubmitting(false);
         }
     };
 
@@ -109,20 +123,19 @@ export function EmployeeCredentialTab({ employeeId, canManage = false }: Props) 
             danger: true,
         });
         if (!confirmed) return;
-        setError(null);
+        setDeleteError(null);
         try {
             await deleteEmployeeCredential(employeeId, cred.id, cred.row_version);
-            loadCredentials();
+            if (credentials.length === 1 && page > 1) setPage(page - 1);
+            else result.reload();
         } catch (err: unknown) {
-            setError(toApiError(err));
+            setDeleteError(toApiError(err));
         }
     };
 
-    if (loading && credentials.length === 0) return <LoadingState label="Loading credentials..." />;
-
     return (
         <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                     <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
                         Attendance Credentials & Smart Badges
@@ -144,146 +157,105 @@ export function EmployeeCredentialTab({ employeeId, canManage = false }: Props) 
                 )}
             </div>
 
-            <ErrorAlert error={error} inline />
+            <ErrorAlert error={result.error ?? deleteError} inline />
 
-            <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
-                <table className="min-w-full divide-y divide-gray-200 text-left text-sm dark:divide-gray-700">
-                    <thead className="bg-gray-50 dark:bg-gray-800">
-                        <tr>
-                            <th className="px-4 py-3 font-medium text-gray-700 dark:text-gray-300">Type</th>
-                            <th className="px-4 py-3 font-medium text-gray-700 dark:text-gray-300">Credential Value (UID/ID)</th>
-                            <th className="px-4 py-3 font-medium text-gray-700 dark:text-gray-300">Label</th>
-                            <th className="px-4 py-3 font-medium text-gray-700 dark:text-gray-300">Status</th>
-                            <th className="px-4 py-3 font-medium text-gray-700 dark:text-gray-300">Issued / Expires</th>
-                            {canManage && <th className="px-4 py-3 text-right font-medium text-gray-700 dark:text-gray-300">Actions</th>}
-                        </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200 bg-white dark:divide-gray-700 dark:bg-gray-900">
-                        {credentials.length === 0 ? (
-                            <tr>
-                                <td colSpan={canManage ? 6 : 5} className="py-6 text-center text-gray-500">
-                                    No attendance credentials registered for this employee.
-                                </td>
+            {result.error && <Button variant="secondary" size="sm" onClick={result.reload}>Retry credentials</Button>}
+            {result.loading && <LoadingState label="Loading credentials..." />}
+            {!result.loading && !result.error && (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700">
+                    <table role="table" aria-label="Attendance credentials" className="block w-full text-left text-sm xl:table">
+                        <thead role="rowgroup" className="sr-only bg-slate-50 text-slate-700 dark:bg-slate-800 dark:text-slate-300 xl:not-sr-only xl:table-header-group">
+                            <tr role="row">
+                                <th role="columnheader" scope="col" className="px-4 py-3 font-medium">Type</th>
+                                <th role="columnheader" scope="col" className="px-4 py-3 font-medium">Credential value</th>
+                                <th role="columnheader" scope="col" className="px-4 py-3 font-medium">Label</th>
+                                <th role="columnheader" scope="col" className="px-4 py-3 font-medium">Status</th>
+                                <th role="columnheader" scope="col" className="px-4 py-3 font-medium">Issued and expires</th>
+                                {canManage && <th role="columnheader" scope="col" className="px-4 py-3 text-right font-medium">Actions</th>}
                             </tr>
-                        ) : (
-                            credentials.map((c) => (
-                                <tr key={c.id}>
-                                    <td className="px-4 py-3 font-medium uppercase text-gray-900 dark:text-gray-100">
-                                        {c.credential_type.replace('_', ' ')}
+                        </thead>
+                        <tbody role="rowgroup" className="block divide-y divide-slate-200 dark:divide-slate-700 xl:table-row-group">
+                            {credentials.length === 0 ? (
+                                <tr role="row" className="block xl:table-row">
+                                    <td role="cell" colSpan={canManage ? 6 : 5} className="block px-4 py-6 text-center text-slate-600 dark:text-slate-300 xl:table-cell">
+                                        No attendance credentials registered for this employee.
                                     </td>
-                                    <td className="px-4 py-3 font-mono text-xs text-gray-700 dark:text-gray-300">
-                                        {c.credential_value}
-                                    </td>
-                                    <td className="px-4 py-3 text-gray-600 dark:text-gray-400">
-                                        {c.label || '—'}
-                                    </td>
-                                    <td className="px-4 py-3">
-                                        <StatusBadge
-                                            status={
-                                                c.status === 'active'
-                                                    ? 'success'
-                                                    : c.status === 'suspended'
-                                                    ? 'warning'
-                                                    : 'danger'
-                                            }
-                                            label={c.status.toUpperCase()}
-                                        />
-                                    </td>
-                                    <td className="px-4 py-3 text-xs text-gray-500">
-                                        {c.issued_at ? c.issued_at.slice(0, 10) : '—'}
-                                        {c.expires_at ? ` to ${c.expires_at.slice(0, 10)}` : ' (Never)'}
-                                    </td>
-                                    {canManage && (
-                                        <td className="px-4 py-3 text-right space-x-2">
-                                            <Button
-                                                variant="secondary"
-                                                onClick={() => {
-                                                    setModalError(null);
-                                                    setSelectedCred(c);
-                                                    setNewStatus(c.status === 'active' ? 'suspended' : 'active');
-                                                }}
-                                            >
-                                                Change Status
-                                            </Button>
-                                            <Button
-                                                variant="danger"
-                                                onClick={() => handleDelete(c)}
-                                            >
-                                                Delete
-                                            </Button>
-                                        </td>
-                                    )}
                                 </tr>
-                            ))
-                        )}
-                    </tbody>
-                </table>
-            </div>
+                            ) : (
+                                credentials.map((credential) => (
+                                    <tr key={credential.id} role="row" className="grid grid-cols-2 gap-2 p-4 xl:table-row xl:p-0">
+                                        <th role="rowheader" scope="row" className="col-span-2 font-medium text-slate-900 dark:text-slate-100 xl:px-4 xl:py-3">
+                                            {credentialTypes[credential.credential_type]}
+                                        </th>
+                                        <td role="cell" className="col-span-2 wrap-anywhere font-mono text-xs text-slate-700 dark:text-slate-300 xl:px-4 xl:py-3">
+                                            {credential.credential_value}
+                                        </td>
+                                        <td role="cell" className="col-span-2 wrap-anywhere text-slate-700 dark:text-slate-300 xl:px-4 xl:py-3">
+                                            {credential.label || '—'}
+                                        </td>
+                                        <td role="cell" className="col-span-2 xl:px-4 xl:py-3">
+                                            <StatusBadge
+                                                status={credential.status === 'suspended' ? 'pending' : credential.status}
+                                                label={credentialStatusOptions.find(({ value }) => value === credential.status)?.label}
+                                            />
+                                        </td>
+                                        <td role="cell" className="col-span-2 space-y-1 text-xs text-slate-600 dark:text-slate-300 xl:px-4 xl:py-3">
+                                            <div>{credential.issued_at ? `Issued ${formatBusinessDateTime(credential.issued_at)}` : 'Issue date unavailable'}</div>
+                                            <div>{credential.expires_at ? `Expires ${formatBusinessDateTime(credential.expires_at)}` : 'No expiry'}</div>
+                                        </td>
+                                        {canManage && (
+                                            <td role="cell" className="col-span-2 xl:px-4 xl:py-3">
+                                                <div className="flex flex-wrap gap-2 xl:justify-end">
+                                                    {credential.status !== 'revoked' && <Button
+                                                        variant="secondary"
+                                                        onClick={() => {
+                                                            setModalError(null);
+                                                            setSelectedCred(credential);
+                                                            setNewStatus(credential.status === 'active' ? 'suspended' : 'active');
+                                                            setRevocationReason('');
+                                                        }}
+                                                    >
+                                                        Change Status
+                                                    </Button>}
+                                                    <Button variant="danger" onClick={() => handleDelete(credential)}>
+                                                        Delete
+                                                    </Button>
+                                                </div>
+                                            </td>
+                                        )}
+                                    </tr>
+                                ))
+                            )}
+                        </tbody>
+                    </table>
+                </div>
+            )}
+            <Pagination meta={result.data?.meta} onPageChange={(nextPage) => {
+                setDeleteError(null);
+                setPage(nextPage);
+            }} />
 
             {/* Modal: Issue Credential */}
             <Modal
                 open={showIssueModal}
                 title="Issue Attendance Credential"
                 onClose={() => setShowIssueModal(false)}
+                closeDisabled={submitting}
             >
                 <form onSubmit={handleIssueSubmit} className="space-y-4">
-                    <ErrorAlert error={modalError} inline />
-                    <div>
-                        <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                            Credential Type
-                        </label>
-                        <select
-                            className="mt-1 w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
-                            value={type}
-                            onChange={(e) => setType(e.target.value as CredentialType)}
-                        >
-                            <option value="rfid_card">RFID Smart Card (Mifare / EM-Marin)</option>
-                            <option value="nfc_tag">NFC Phone / Token</option>
-                            <option value="barcode">1D / 2D Barcode</option>
-                            <option value="mobile_device_uuid">Registered Mobile Device UUID</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                            Card UID / Barcode String / Device UUID
-                        </label>
-                        <input
-                            type="text"
-                            className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
-                            value={value}
-                            onChange={(e) => setValue(e.target.value)}
-                            placeholder="e.g. E280689400004012"
-                            required
-                        />
-                    </div>
-                    <div>
-                        <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                            Label (Optional)
-                        </label>
-                        <input
-                            type="text"
-                            className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
-                            value={label}
-                            onChange={(e) => setLabel(e.target.value)}
-                            placeholder="e.g. Primary Blue Badge"
-                        />
-                    </div>
-                    <div>
-                        <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                            Expiry Date (Optional)
-                        </label>
-                        <input
-                            type="date"
-                            className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
-                            value={expiresAt}
-                            onChange={(e) => setExpiresAt(e.target.value)}
-                        />
-                    </div>
+                    <ErrorAlert error={modalError} inline showToast={false} />
+                    <Select label="Credential type" options={credentialTypeOptions} value={type}
+                        onChange={(event) => setType(event.target.value as CredentialType)} />
+                    <Input label="Credential value" value={value} maxLength={128} onChange={(event) => setValue(event.target.value)}
+                        hint="Enter the card UID, barcode, or registered device UUID." required />
+                    <Input label="Label" value={label} maxLength={120} onChange={(event) => setLabel(event.target.value)} />
+                    <Input label="Expiry date" type="date" value={expiresAt} min={businessDateInputValue()}
+                        onChange={(event) => setExpiresAt(event.target.value)} />
                     <div className="mt-6 flex justify-end gap-2">
-                        <Button variant="secondary" type="button" onClick={() => setShowIssueModal(false)}>
+                        <Button variant="secondary" type="button" disabled={submitting} onClick={() => setShowIssueModal(false)}>
                             Cancel
                         </Button>
-                        <Button variant="primary" type="submit" disabled={!value}>
+                        <Button variant="primary" type="submit" loading={submitting} disabled={!value.trim()}>
                             Register Credential
                         </Button>
                     </div>
@@ -295,44 +267,24 @@ export function EmployeeCredentialTab({ employeeId, canManage = false }: Props) 
                 open={selectedCred !== null}
                 title="Update Credential Status"
                 onClose={() => setSelectedCred(null)}
+                closeDisabled={submitting}
             >
                 <form onSubmit={handleStatusSubmit} className="space-y-4">
-                    <ErrorAlert error={modalError} inline />
-                    <div>
-                        <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                            New Status
-                        </label>
-                        <select
-                            className="mt-1 w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
-                            value={newStatus}
-                            onChange={(e) => setNewStatus(e.target.value as CredentialStatus)}
-                        >
-                            <option value="active">Active</option>
-                            <option value="suspended">Suspended (Temporary)</option>
-                            <option value="lost">Lost</option>
-                            <option value="revoked">Revoked (Permanent)</option>
-                        </select>
-                    </div>
+                    <ErrorAlert error={modalError} inline showToast={false} />
+                    <Select label="New status" options={credentialStatusOptions} value={newStatus}
+                        onChange={(event) => {
+                            setNewStatus(event.target.value as CredentialStatus);
+                            setRevocationReason('');
+                        }} />
                     {(newStatus === 'lost' || newStatus === 'revoked') && (
-                        <div>
-                            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                                Revocation Reason
-                            </label>
-                            <input
-                                type="text"
-                                className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
-                                value={revocationReason}
-                                onChange={(e) => setRevocationReason(e.target.value)}
-                                placeholder="e.g. Card misplaced by employee on commute"
-                                required
-                            />
-                        </div>
+                        <Input label="Revocation reason" value={revocationReason} maxLength={255}
+                            onChange={(event) => setRevocationReason(event.target.value)} required />
                     )}
                     <div className="mt-6 flex justify-end gap-2">
-                        <Button variant="secondary" type="button" onClick={() => setSelectedCred(null)}>
+                        <Button variant="secondary" type="button" disabled={submitting} onClick={() => setSelectedCred(null)}>
                             Cancel
                         </Button>
-                        <Button variant="primary" type="submit">
+                        <Button variant="primary" type="submit" loading={submitting}>
                             Save Status
                         </Button>
                     </div>

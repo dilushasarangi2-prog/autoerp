@@ -13,6 +13,7 @@ declare(strict_types=1);
 namespace Modules\Auth\Models;
 
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Modules\Auth\Casts\UtcTimestamp;
 use Modules\Core\Models\CoreModel;
 
 final class AuthPlatformSessionModel extends CoreModel
@@ -33,9 +34,9 @@ final class AuthPlatformSessionModel extends CoreModel
     protected function casts(): array
     {
         return array_merge(parent::casts(), [
-            'platform_operator_id' => 'integer', 'authenticated_at' => 'immutable_datetime',
-            'last_activity_at' => 'immutable_datetime',
-            'expires_at' => 'immutable_datetime', 'revoked_at' => 'immutable_datetime',
+            'platform_operator_id' => 'integer', 'authenticated_at' => UtcTimestamp::class,
+            'last_activity_at' => UtcTimestamp::class,
+            'expires_at' => UtcTimestamp::class, 'revoked_at' => UtcTimestamp::class,
         ]);
     }
 }

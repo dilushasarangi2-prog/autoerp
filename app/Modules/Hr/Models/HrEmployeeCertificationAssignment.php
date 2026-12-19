@@ -24,7 +24,7 @@ final class HrEmployeeCertificationAssignment extends TenantOwnedModel
 
     protected function casts(): array
     {
-        return array_merge(parent::casts(), ['tenant_id' => 'integer', 'organization_unit_id' => 'integer', 'employee_id' => 'integer', 'certification_id' => 'integer', 'issued_date' => 'date', 'expiry_date' => 'date', 'status' => EmployeeDocumentStatus::class]);
+        return array_merge(parent::casts(), ['tenant_id' => 'integer', 'organization_unit_id' => 'integer', 'employee_id' => 'integer', 'certification_id' => 'integer', 'issued_date' => 'date:Y-m-d', 'expiry_date' => 'date:Y-m-d', 'status' => EmployeeDocumentStatus::class]);
     }
 
     public function employee(): BelongsTo

@@ -15,8 +15,10 @@ namespace Modules\Hr\Services;
 use Illuminate\Support\Facades\DB;
 use Modules\Core\Services\DecimalMath;
 use Modules\Hr\DTOs\CreateEmployeeData;
+use Modules\Hr\Enums\EmployeeAvailabilityStatus;
 use Modules\Hr\Enums\EmployeeStatus;
 use Modules\Hr\Models\HrEmployee;
+use Modules\Tenant\Models\TenantModel;
 
 final class EmployeeCreationService
 {
@@ -37,9 +39,10 @@ final class EmployeeCreationService
 
     public function create(CreateEmployeeData $data): HrEmployee
     {
-        $this->validator->validateCreate($data);
-
         return DB::transaction(function () use ($data): HrEmployee {
+            TenantModel::query()->whereKey($data->tenantId)->lockForUpdate()->firstOrFail(['id']);
+            $this->validator->validateCreate($data);
+
             $employee = HrEmployee::query()->create([
                 'tenant_id' => $data->tenantId,
                 'organization_unit_id' => $data->organizationUnitId,
@@ -61,7 +64,8 @@ final class EmployeeCreationService
                 'date_of_birth' => $data->dateOfBirth,
                 'gender' => $data->gender,
                 'status' => $data->status,
-                'availability_status' => $data->availabilityStatus,
+                'availability_status' => $data->status === EmployeeStatus::Terminated
+                    ? EmployeeAvailabilityStatus::Inactive : $data->availabilityStatus,
                 'default_hourly_rate' => $this->math->normalize($data->defaultHourlyRate),
                 'default_daily_rate' => $this->math->normalize($data->defaultDailyRate),
                 'default_service_rate' => $this->math->normalize($data->defaultServiceRate),
@@ -98,7 +102,7 @@ final class EmployeeCreationService
             $this->statuses->recordInitial($employee, $data->createdBy);
 
             return $employee->refresh()->load($this->relations());
-        });
+        }, attempts: 3);
     }
 
     private function relations(): array

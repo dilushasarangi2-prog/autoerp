@@ -20,4 +20,10 @@ enum PayRunStatus: string
     case Approved = 'approved';
     case Paid = 'paid';
     case Reversed = 'reversed';
+    case Cancelled = 'cancelled';
+
+    public function canCancel(): bool
+    {
+        return in_array($this, [self::Draft, self::Calculated, self::Verified], true);
+    }
 }

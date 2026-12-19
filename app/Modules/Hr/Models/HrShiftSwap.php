@@ -12,7 +12,9 @@ declare(strict_types=1);
 
 namespace Modules\Hr\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Modules\Core\Models\TenantOwnedModel;
 use Modules\Hr\Enums\ShiftSwapStatus;
 use Modules\Hr\Models\Concerns\ScopesHrTenant;
@@ -36,8 +38,8 @@ final class HrShiftSwap extends TenantOwnedModel
             'target_employee_id' => 'integer',
             'requester_shift_id' => 'integer',
             'target_shift_id' => 'integer',
-            'swap_date' => 'date',
-            'target_swap_date' => 'date',
+            'swap_date' => 'date:Y-m-d',
+            'target_swap_date' => 'date:Y-m-d',
             'status' => ShiftSwapStatus::class,
             'peer_actioned_at' => 'datetime',
             'manager_actioned_by' => 'integer',
@@ -68,5 +70,18 @@ final class HrShiftSwap extends TenantOwnedModel
     public function managerActioner(): BelongsTo
     {
         return $this->belongsTo(UserModel::class, 'manager_actioned_by');
+    }
+
+    public function schedule(): HasOne
+    {
+        return $this->hasOne(HrShiftSwapSchedule::class, 'shift_swap_id');
+    }
+
+    /** @param list<int> $employeeIds */
+    public function scopeForParticipantsOn(Builder $query, array $employeeIds, string $date): Builder
+    {
+        return $query->where(static fn (Builder $roles) => $roles
+            ->where(static fn (Builder $requesters) => $requesters->whereIn('requester_employee_id', $employeeIds)->where('swap_date', $date))
+            ->orWhere(static fn (Builder $targets) => $targets->whereIn('target_employee_id', $employeeIds)->where('target_swap_date', $date)));
     }
 }

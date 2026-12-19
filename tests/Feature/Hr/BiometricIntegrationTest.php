@@ -25,11 +25,15 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use LogicException;
 use Mockery;
+use Modules\Configuration\Contracts\ConfigurationResolverInterface;
 use Modules\Hr\Biometric\Adapters\HikvisionIsapiAdapter;
+use Modules\Hr\Biometric\Adapters\UsbImportAdapter;
+use Modules\Hr\Biometric\Adapters\ZkTecoPushAdapter;
 use Modules\Hr\Biometric\Services\BiometricDeviceService;
 use Modules\Hr\Biometric\Services\BiometricLogIngestionService;
 use Modules\Hr\DTOs\BiometricDeviceData;
 use Modules\Hr\DTOs\RawBiometricPunchData;
+use Modules\Hr\Enums\BiometricDeviceStatus;
 use Modules\Hr\Enums\BiometricProtocol;
 use Modules\Hr\Enums\BiometricPunchState;
 use Modules\Hr\Enums\BiometricVerifyMethod;
@@ -50,8 +54,70 @@ final class BiometricIntegrationTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_text_adapters_keep_timestamp_offsets_and_reject_invalid_calendar_values(): void
+    {
+        $data = "\"101\",\"2026-11-20T00:01:00+05:30\",0,1\n102,2026-02-30 08:00:00,1,1\n103,,1,1\n";
+        $request = \Illuminate\Http\Request::create('/', 'POST', content: $data);
+
+        foreach ([new UsbImportAdapter, app(ZkTecoPushAdapter::class)] as $adapter) {
+            $result = $adapter->parseIncomingPush(new HrBiometricDevice, $request);
+            self::assertTrue($result->isSuccess);
+            self::assertSame(1, $result->fetchedCount);
+            self::assertSame('101', $result->punches[0]->biometricUserId);
+            self::assertSame('2026-11-20T00:01:00+05:30', $result->punches[0]->punchTime);
+        }
+    }
+
+    public function test_text_adapters_preserve_overtime_states_and_skip_malformed_columns(): void
+    {
+        $data = "\xEF\xBB\xBFPIN,Time,State,Verify\r\n"
+            ."201,2026-12-07 06:00:00,4,1\r\n"
+            ."201\t2026-12-07 07:00:00\t5\t4\r\n"
+            ."201,2026-12-07 08:00:00,typo,1\r\n"
+            ."201,2026-12-07 09:00:00,1,typo\r\n";
+        $request = \Illuminate\Http\Request::create('/', 'POST', content: $data);
+
+        foreach ([new UsbImportAdapter, app(ZkTecoPushAdapter::class)] as $adapter) {
+            $result = $adapter->parseIncomingPush(new HrBiometricDevice, $request);
+            self::assertTrue($result->isSuccess);
+            self::assertSame(2, $result->fetchedCount);
+            self::assertSame([BiometricPunchState::OvertimeIn, BiometricPunchState::OvertimeOut], array_column($result->punches, 'punchState'));
+            self::assertSame([BiometricVerifyMethod::Fingerprint, BiometricVerifyMethod::Card], array_column($result->punches, 'verifyMethod'));
+            self::assertSame(2, $result->rejectedCount);
+        }
+    }
+
+    public function test_adms_diagnostics_use_real_contact_and_do_not_refresh_it(): void
+    {
+        $this->travelTo(now()->setDate(2026, 12, 8)->setTime(12, 0));
+        $tenantId = $this->tenant();
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $device = HrBiometricDevice::query()->create([
+                'tenant_id' => $tenantId, 'device_code' => 'ADMS-STATUS', 'name' => 'ADMS terminal',
+                'protocol' => BiometricProtocol::ZkTecoPush, 'serial_number' => 'ADMS-STATUS-FIXTURE',
+                'auth_token' => 'test-adms-status-token', 'last_sync_at' => now()->subMinutes(20),
+            ]);
+            $service = app(BiometricDeviceService::class);
+            self::assertFalse($service->testConnection($device->refresh())->isReachable);
+            self::assertNull($device->refresh()->last_ping_at);
+        });
+
+        $this->withHeader('X-Device-Token', 'test-adms-status-token')
+            ->get('/iclock/getrequest?SN=ADMS-STATUS-FIXTURE')->assertOk();
+
+        $this->withTenantExecutionContext($tenantId, function (): void {
+            $device = HrBiometricDevice::query()->where('device_code', 'ADMS-STATUS')->firstOrFail();
+            self::assertTrue(app(BiometricDeviceService::class)->testConnection($device)->isReachable);
+            self::assertSame(now()->toIso8601String(), $device->refresh()->last_ping_at?->toIso8601String());
+            $this->travel(4)->minutes();
+            self::assertFalse(app(BiometricDeviceService::class)->testConnection($device)->isReachable);
+            self::assertSame(4.0, now()->diffInMinutes($device->refresh()->last_ping_at, true));
+        });
+    }
+
     public function test_zkteco_socket_polling_downloads_a_punch_instead_of_reporting_an_empty_success(): void
     {
+        $this->mock(ConfigurationResolverInterface::class)->shouldReceive('value')->andReturn('America/New_York');
         $tenantId = $this->tenant();
         $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
             $device = app(BiometricDeviceService::class)->createDevice($tenantId, new BiometricDeviceData(
@@ -63,9 +129,11 @@ final class BiometricIntegrationTest extends TestCase
 
             $codec = new PacketCodec();
             $stamp = DeviceClock::encode(CarbonImmutable::parse('2026-12-07T09:00:00Z'));
-            $record = pack('v', 1).str_pad('ZK-EMP', 24, "\0").chr(1).$stamp.chr(0).str_repeat("\0", 8);
+            $repeatedStamp = DeviceClock::encode(CarbonImmutable::parse('2026-11-01T01:15:00Z'));
+            $recordFor = static fn (string $clock): string => pack('v', 1).str_pad('ZK-EMP', 24, "\0").chr(1).$clock.chr(0).str_repeat("\0", 8);
+            $records = $recordFor($stamp).$recordFor($repeatedStamp);
             $capacity = array_fill(0, 20, 0);
-            $capacity[8] = 1;
+            $capacity[8] = 2;
 
             $transport = Mockery::mock(Transport::class);
             $transport->expects('open')->once();
@@ -78,17 +146,19 @@ final class BiometricIntegrationTest extends TestCase
             $transport->shouldReceive('read')->times(4)->andReturn(
                 $codec->encode(Opcode::AckOk, '', 10, 0),
                 $codec->encode(Opcode::AckOk, pack('V*', ...$capacity), 10, 1),
-                $codec->encode(Opcode::DataChunk, pack('V', strlen($record)).$record, 10, 2),
+                $codec->encode(Opcode::DataChunk, pack('V', strlen($records)).$records, 10, 2),
                 $codec->encode(Opcode::AckOk, '', 10, 3),
             );
             $this->app->bind(ZkDevice::class, static fn ($app, array $parameters): ZkDevice => new ZkDevice($parameters['config'], $transport));
 
             $result = app(BiometricDeviceService::class)->syncDeviceLogs($device);
             self::assertTrue($result->isSuccess, $result->errorMessage ?? '');
-            self::assertSame(1, $result->fetchedCount);
+            self::assertSame(2, $result->fetchedCount);
+            self::assertSame(1, $result->ingestionStats['invalid_times'] ?? null);
             self::assertSame([Opcode::Connect->value, Opcode::ReadCapacity->value, Opcode::PrepareBuffer->value, Opcode::Disconnect->value], $commands);
-            $raw = $device->rawPunches()->firstOrFail();
+            $raw = $device->rawPunches()->sole();
             self::assertSame('ZK-EMP', $raw->biometric_user_id);
+            self::assertSame('2026-12-07T14:00:00+00:00', $raw->punch_time->toImmutable()->utc()->toIso8601String());
             self::assertSame(BiometricPunchState::CheckIn, $raw->punch_state);
             self::assertSame(BiometricVerifyMethod::Fingerprint, $raw->verify_method);
         });
@@ -145,6 +215,7 @@ final class BiometricIntegrationTest extends TestCase
             self::assertTrue($result->isSuccess, $result->errorMessage ?? '');
             self::assertSame(2, $result->fetchedCount);
             $requests = Http::recorded()->map(fn (array $record): array => $record[0]->data()['AcsEventCond']);
+            self::assertSame(['total' => 2, 'processed' => 0, 'duplicates' => 0, 'unmapped' => 2, 'failed' => 0], $result->ingestionStats);
             self::assertSame([0, 2], $requests->pluck('searchResultPosition')->all());
             self::assertCount(1, $requests->pluck('searchID')->unique());
             self::assertSame(
@@ -157,6 +228,36 @@ final class BiometricIntegrationTest extends TestCase
                 new RawBiometricPunchData('100', '2026-12-07T03:30:00Z'),
             ]);
             self::assertSame(1, $retry['duplicates']);
+        });
+    }
+
+    public function test_biometric_poll_discards_response_after_terminal_configuration_changes(): void
+    {
+        $tenantId = $this->tenant();
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $device = app(BiometricDeviceService::class)->createDevice($tenantId, new BiometricDeviceData(
+                deviceCode: 'HK-CHANGED',
+                name: 'Polling terminal',
+                protocol: BiometricProtocol::HikvisionIsapi,
+                ipAddress: '192.0.2.50',
+            ));
+
+            Http::preventStrayRequests();
+            Http::fake(['http://192.0.2.50/ISAPI/AccessControl/*' => function () use ($device) {
+                $device->fresh()->update(['ip_address' => '192.0.2.51', 'row_version' => 2, 'status' => BiometricDeviceStatus::Inactive]);
+
+                return Http::response(['AcsEvent' => ['responseStatusStrg' => 'OK', 'numOfMatches' => 1, 'totalMatches' => 1, 'InfoList' => [
+                    ['employeeNoString' => '100', 'time' => '2026-12-07T09:00:00+05:30'],
+                ]]]);
+            }]);
+
+            $result = app(BiometricDeviceService::class)->syncDeviceLogs($device);
+
+            self::assertFalse($result->isSuccess);
+            self::assertStringContainsString('configuration changed', $result->errorMessage ?? '');
+            self::assertSame(0, $device->rawPunches()->count());
+            self::assertNull($device->refresh()->last_sync_at);
+            self::assertSame(BiometricDeviceStatus::Inactive, $device->status);
         });
     }
 
@@ -173,6 +274,68 @@ final class BiometricIntegrationTest extends TestCase
             && $request->hasHeader('Content-Type', 'application/xml')
             && str_contains($request->body(), '<localTime>2026-12-07T09:00:00</localTime>')
             && str_contains($request->body(), '<timeZone>CST+4:00:00</timeZone>'));
+    }
+
+    public function test_retry_batches_keep_punch_time_and_id_order_when_punches_leave_the_retry_set(): void
+    {
+        $tenantId = $this->tenant();
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $organization = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'code' => 'BIO-BATCH', 'name' => 'Batch Office']);
+            $employee = $this->createEmployee($tenantId, $organization, 'Batch Employee', 'BATCH');
+            $device = app(BiometricDeviceService::class)->createDevice($tenantId, new BiometricDeviceData(
+                deviceCode: 'BATCH-RETRY',
+                name: 'Batch terminal',
+                protocol: BiometricProtocol::UsbImport,
+                organizationUnitId: $organization,
+            ));
+            $stagePunch = static fn (string $pin, string $time) => $device->rawPunches()->create([
+                'tenant_id' => $tenantId,
+                'biometric_user_id' => $pin,
+                'punch_time' => $time,
+                'received_at' => now(),
+                'idempotency_hash' => hash('sha256', "$pin/$time"),
+                'punch_state' => BiometricPunchState::Auto,
+                'sync_status' => RawPunchSyncStatus::UnmappedUser,
+            ]);
+
+            $this->travelTo(now()->setDate(2026, 12, 8)->setTime(13, 0));
+            $closing = $stagePunch('CLOSING', '2026-12-08 12:00:00');
+            for ($index = 1; $index <= 98; $index++) {
+                $stagePunch("UNMATCHED-$index", '2026-12-08 08:00:00');
+            }
+            $firstAtEight = $stagePunch('FIRST', '2026-12-08 08:00:00');
+            $secondAtEight = $stagePunch('SECOND', '2026-12-08 08:00:00');
+            $opening = $stagePunch('OPENING', '2026-12-08 07:00:00');
+
+            foreach ([$opening, $firstAtEight, $secondAtEight, $closing] as $raw) {
+                $device->deviceUsers()->create([
+                    'tenant_id' => $tenantId,
+                    'biometric_user_id' => $raw->biometric_user_id,
+                    'employee_id' => $employee->id,
+                    'is_active' => true,
+                ]);
+            }
+
+            DB::enableQueryLog();
+            try {
+                self::assertSame(4, app(BiometricLogIngestionService::class)->reprocess($device, workspaceId: $organization));
+                $batchReads = collect(DB::getQueryLog())->pluck('query')->filter(
+                    static fn (string $query): bool => preg_match('/^select ["`]id["`], ["`]punch_time["`] from ["`]hr_biometric_raw_punches["`]/i', $query) === 1,
+                );
+                self::assertCount(2, $batchReads);
+            } finally {
+                DB::disableQueryLog();
+                DB::flushQueryLog();
+            }
+
+            $applied = $device->rawPunches()->whereNotNull('attendance_punch_id')->orderBy('attendance_punch_id')->pluck('id')->all();
+            self::assertSame([$opening->id, $firstAtEight->id, $secondAtEight->id, $closing->id], $applied);
+            self::assertSame(
+                [PunchType::In, PunchType::Out, PunchType::In, PunchType::Out],
+                $employee->attendancePunches()->orderBy('id')->get()->pluck('punch_type')->all(),
+            );
+            self::assertSame(98, $device->rawPunches()->where('sync_status', RawPunchSyncStatus::UnmappedUser)->count());
+        });
     }
 
     public function test_biometric_device_lifecycle_and_optimistic_locking(): void
@@ -197,10 +360,15 @@ final class BiometricIntegrationTest extends TestCase
                 name: 'Main Gate Terminal Updated',
                 protocol: BiometricProtocol::ZkTecoPush,
                 serialNumber: 'ZK-SN-12345',
+                status: BiometricDeviceStatus::Inactive,
+                isEnabled: false,
             ), 1);
 
             self::assertSame('Main Gate Terminal Updated', $updated->name);
             self::assertSame(2, (int) $updated->row_version);
+            self::assertFalse($service->testConnection($updated)->isReachable);
+            self::assertSame(BiometricDeviceStatus::Inactive, $updated->refresh()->status);
+            self::assertNull($updated->last_ping_at);
 
             // Stale update throws LogicException
             $this->expectException(LogicException::class);
@@ -263,6 +431,15 @@ final class BiometricIntegrationTest extends TestCase
             // Assert no extra raw punches or attendance records created
             self::assertSame(1, HrBiometricRawPunch::query()->where('tenant_id', $tenantId)->count());
             self::assertSame(1, HrAttendancePunch::query()->where('tenant_id', $tenantId)->count());
+
+            $nearby = $ingestionService->ingest($device, [
+                new RawBiometricPunchData('101', '2026-11-25 08:30:30', BiometricPunchState::CheckIn),
+            ]);
+            self::assertSame(0, $nearby['processed']);
+            self::assertSame(1, $nearby['duplicates']);
+            $duplicate = $device->rawPunches()->where('sync_status', RawPunchSyncStatus::Duplicate)->firstOrFail();
+            self::assertTrue($duplicate->attendancePunch->is_ignored);
+            self::assertSame(1, (int) $device->refresh()->total_punches_synced);
         });
     }
 
@@ -442,6 +619,18 @@ final class BiometricIntegrationTest extends TestCase
         self::assertNotNull($raw);
         self::assertSame('505', $raw->biometric_user_id);
         self::assertSame(RawPunchSyncStatus::Processed, $raw->sync_status);
+
+        $this->mock(ConfigurationResolverInterface::class)->shouldReceive('value')->andReturn('America/New_York');
+        $this->call(
+            'POST',
+            '/api/v1/hr/biometric/push/zkteco/cdata?SN=ZK-SER-9999&table=ATTLOG',
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'text/plain'],
+            "505\t2026-11-01 01:15:00\t0\t1\n",
+        )->assertUnprocessable()->assertSee('punch times could not be resolved')->assertDontSee('OK:');
+        self::assertSame(1, $this->withTenantExecutionContext($tenantId, fn () => HrBiometricRawPunch::query()->count()));
     }
 
     public function test_public_generic_webhook_endpoint(): void

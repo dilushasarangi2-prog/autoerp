@@ -22,6 +22,8 @@ final class HrAuthorizationService
 
     public const DELETE_EMPLOYEES = 'hr.employees.delete';
 
+    public const MANAGE_EMPLOYEE_TAX_IDENTITY = 'hr.employees.tax-identity.manage';
+
     public const VIEW_MASTER_DATA = 'hr.master-data.view';
 
     public const MANAGE_MASTER_DATA = 'hr.master-data.manage';
@@ -58,6 +60,7 @@ final class HrAuthorizationService
             self::CREATE_EMPLOYEES => 'Create HR employees and employee relation graphs.',
             self::UPDATE_EMPLOYEES => 'Update HR employees, status, availability, and employee relations.',
             self::DELETE_EMPLOYEES => 'Archive unreferenced HR employees.',
+            self::MANAGE_EMPLOYEE_TAX_IDENTITY => 'Review, replace, or withdraw employee tax identity details.',
             self::VIEW_MASTER_DATA => 'View HR master data and lookups.',
             self::MANAGE_MASTER_DATA => 'Create, update, and archive HR master data.',
             self::VIEW_SHIFTS => 'View HR shifts, assignments, and roster schedules.',

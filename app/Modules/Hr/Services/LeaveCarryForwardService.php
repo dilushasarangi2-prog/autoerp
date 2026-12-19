@@ -16,6 +16,7 @@ use Carbon\CarbonImmutable;
 use InvalidArgumentException;
 use Modules\Core\Services\DecimalMath;
 use Modules\Hr\Enums\LeaveRequestStatus;
+use Modules\Hr\Exceptions\LeaveBalanceReconciliationException;
 use Modules\Hr\Models\HrLeaveBalance;
 use Modules\Hr\Models\HrLeaveCarryover;
 use Modules\Hr\Models\HrLeavePolicy;
@@ -78,6 +79,9 @@ final class LeaveCarryForwardService
         $unused = $this->unreservedCarry($balance, $credit);
         if (! $this->math->isPositive($unused, self::SCALE)) {
             return;
+        }
+        if ($this->math->compare($this->available($balance), $unused, self::SCALE) < 0) {
+            throw new LeaveBalanceReconciliationException('The carry-forward balance must be reconciled before expiring credit.');
         }
 
         $credit->update([

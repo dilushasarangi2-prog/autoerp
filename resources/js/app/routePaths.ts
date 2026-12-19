@@ -8,4 +8,5 @@
 
 export const DASHBOARD_PATH = "/dashboard";
 export const PLATFORM_HOME_PATH = "/administration/saas-tenants";
+export const MY_TAX_CERTIFICATES_PATH = "/my-tax-certificates";
 

@@ -7,9 +7,10 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { DASHBOARD_PATH, PLATFORM_HOME_PATH } from '@/app/routePaths';
+import { Link, useNavigate } from 'react-router-dom';
+import { DASHBOARD_PATH, MY_TAX_CERTIFICATES_PATH, PLATFORM_HOME_PATH } from '@/app/routePaths';
 import { useAuth } from '@/modules/auth/AuthProvider';
+import { useTenantRouteAccess } from '@/modules/auth/useTenantRouteAccess';
 import { Button } from '@/shared/components/Button';
 import type { NavigationMatch, NavigationSection } from '@/app/navigation/navigationTypes';
 import { Breadcrumbs } from './Breadcrumbs';
@@ -36,6 +37,7 @@ export function AppHeader({
     onOpenMobile: () => void;
 }) {
     const auth = useAuth();
+    const canOpenTaxCertificates = useTenantRouteAccess(MY_TAX_CERTIFICATES_PATH);
     const navigate = useNavigate();
     const [loggingOut, setLoggingOut] = useState(false);
     const profileRef = useRef<HTMLDetailsElement>(null);
@@ -134,6 +136,10 @@ export function AppHeader({
                     <p className="mt-2 truncate text-sm font-semibold text-slate-900">{auth.user?.name ?? 'AutoERP user'}</p>
                     <p className="truncate text-xs text-slate-500">{auth.user?.email ?? 'No email address'}</p>
                     <div className="mt-3 border-t border-slate-100 pt-2">
+                        {mode === 'tenant' && canOpenTaxCertificates && <Link to={MY_TAX_CERTIFICATES_PATH}
+                            className="flex min-h-10 items-center rounded-lg px-3 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-500">
+                            My tax certificates
+                        </Link>}
                         <Button
                             variant="ghost"
                             loading={loggingOut}

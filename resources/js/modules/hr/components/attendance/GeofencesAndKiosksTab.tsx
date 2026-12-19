@@ -392,7 +392,7 @@ export function GeofencesAndKiosksTab({ canManage, onKiosksChanged }: Props) {
                 closeDisabled={gfSubmitting}
             >
                 <form onSubmit={handleSaveGeofence} className="space-y-4">
-                    <ErrorAlert error={modalError} inline />
+                    <ErrorAlert error={modalError} inline showToast={false} />
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <div>
                             <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Code</label>
@@ -501,7 +501,7 @@ export function GeofencesAndKiosksTab({ canManage, onKiosksChanged }: Props) {
                 closeDisabled={kioskSubmitting}
             >
                 <form onSubmit={handleSaveKiosk} className="space-y-4">
-                    <ErrorAlert error={modalError} inline />
+                    <ErrorAlert error={modalError} inline showToast={false} />
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <div>
                             <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Kiosk Code</label>

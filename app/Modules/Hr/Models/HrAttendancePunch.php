@@ -34,7 +34,7 @@ final class HrAttendancePunch extends TenantOwnedModel
             'organization_unit_id' => 'integer',
             'attendance_record_id' => 'integer',
             'employee_id' => 'integer',
-            'attendance_date' => 'date',
+            'attendance_date' => 'date:Y-m-d',
             'punch_time' => 'datetime',
             'punch_type' => PunchType::class,
             'punch_source' => PunchSource::class,

@@ -35,7 +35,7 @@ final class HrShiftReallocation extends TenantOwnedModel
             'absent_employee_id' => 'integer',
             'cover_employee_id' => 'integer',
             'shift_id' => 'integer',
-            'reallocation_date' => 'date',
+            'reallocation_date' => 'date:Y-m-d',
             'reason_code' => ShiftReallocationReason::class,
             'reallocated_by' => 'integer',
         ]);

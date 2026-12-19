@@ -20,7 +20,7 @@ import { Route, RouterProvider, createBrowserRouter, createRoutesFromElements } 
 import { AppLayout } from "./layout/AppLayout";
 import { PlatformLayout } from "./layout/PlatformLayout";
 import { PositiveIntegerRouteParamsBoundary } from "./routing/PositiveIntegerRouteParamsBoundary";
-import { DASHBOARD_PATH, PLATFORM_HOME_PATH } from "./routePaths";
+import { DASHBOARD_PATH, MY_TAX_CERTIFICATES_PATH, PLATFORM_HOME_PATH } from "./routePaths";
 import { ProtectedRoute } from "@/modules/auth/ProtectedRoute";
 import { TenantRoute } from "@/modules/auth/TenantRoute";
 import { TenantEntitlementRoute } from "@/modules/auth/TenantEntitlementRoute";
@@ -443,6 +443,7 @@ const EmployeeDetailPage = lazy(
 const RosterSchedulerPage = lazy(() => import("@/modules/hr/RosterSchedulerPage"));
 const AttendanceManagementPage = lazy(() => import("@/modules/hr/AttendanceManagementPage"));
 const AttendanceKioskPunchPage = lazy(() => import("@/modules/hr/components/KioskPunchForm"));
+const MyTaxCertificatesPage = lazy(() => import("@/modules/payroll/MyTaxCertificatesPage"));
 const LeaveManagementPage = lazy(() => import("@/modules/hr/LeaveManagementPage"));
 const BiometricDeviceManagementPage = lazy(() => import("@/modules/hr/BiometricDeviceManagementPage"));
 const SalaryStructurePage = lazy(() => import("@/modules/payroll/SalaryStructurePage"));
@@ -451,6 +452,8 @@ const PayrollLoanManagementPage = lazy(() =>
     import("@/modules/payroll/PayrollLoanManagementPage").then((m) => ({ default: m.PayrollLoanManagementPage })),
 );
 const EmployeePayslipPage = lazy(() => import("@/modules/payroll/EmployeePayslipPage"));
+const PayrollAdjustmentPage = lazy(() => import("@/modules/payroll/PayrollAdjustmentPage"));
+const PayrollTerminalBenefitsPage = lazy(() => import("@/modules/payroll/PayrollTerminalBenefitsPage"));
 const VehicleServiceJobListPage = lazy(
     () => import("@/modules/vehicle-service/pages/VehicleServiceJobListPage"),
 );
@@ -521,6 +524,7 @@ const appRouter = createBrowserRouter(
                         <Route element={<TenantEntitlementRoute />}>
                             <Route element={<PositiveIntegerRouteParamsBoundary />}>
                         <Route path={DASHBOARD_PATH} element={<DashboardPage />} />
+                        <Route path={MY_TAX_CERTIFICATES_PATH} element={<MyTaxCertificatesPage />} />
                         <Route path="/access/users" element={<UserListPage />} />
                         <Route
                             path="/access/users/create"
@@ -1169,6 +1173,14 @@ const appRouter = createBrowserRouter(
                         <Route
                             path="/payroll/loans"
                             element={<PayrollLoanManagementPage />}
+                        />
+                        <Route
+                            path="/payroll/adjustments"
+                            element={<PayrollAdjustmentPage />}
+                        />
+                        <Route
+                            path="/payroll/terminal-benefits"
+                            element={<PayrollTerminalBenefitsPage />}
                         />
                         <Route
                             path="/payroll/payslips"

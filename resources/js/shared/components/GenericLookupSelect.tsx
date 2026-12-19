@@ -333,7 +333,7 @@ export function GenericLookupSelect<T extends NamedResource>({
                         <button
                             type="button"
                             aria-label={label ? `Clear ${label}` : 'Clear selection'}
-                            className="flex h-5 w-5 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
+                            className="flex size-6 items-center justify-center rounded-full text-slate-600 hover:bg-slate-100 hover:text-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
                             onMouseDown={(event) => {
                                 event.preventDefault();
                             }}

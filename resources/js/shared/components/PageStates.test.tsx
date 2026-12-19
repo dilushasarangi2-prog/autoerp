@@ -10,6 +10,7 @@ import { render, screen } from '@testing-library/react';
 import { TestRouter } from '@/test/TestRouter';
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '@/shared/api/apiError';
+import { AppToastContainer } from '@/shared/notifications/appToast';
 import { DataTable } from './DataTable';
 import { ErrorAlert } from './ErrorAlert';
 import { LoadingState } from './LoadingState';
@@ -40,5 +41,16 @@ describe('shared page states', () => {
         expect(screen.getByRole('alert')).toHaveTextContent('Retry after checking platform health.');
         expect(screen.getByRole('alert')).toHaveTextContent('01JSUPPORTREFERENCE');
         expect(screen.getByRole('alert')).toHaveTextContent('UNEXPECTED_ERROR');
+    });
+
+    it('keeps inline-only validation feedback inside the form', () => {
+        render(<>
+            <AppToastContainer />
+            <ErrorAlert error={new ApiError('Enter a valid start date.', 422, 'VALIDATION_FAILED', 'validation')}
+                inline showToast={false} />
+        </>);
+        const alerts = screen.getAllByRole('alert').filter(alert => alert.textContent?.includes('Enter a valid start date.'));
+        expect(alerts).toHaveLength(1);
+        expect(alerts[0]).not.toHaveClass('Toastify__toast');
     });
 });
