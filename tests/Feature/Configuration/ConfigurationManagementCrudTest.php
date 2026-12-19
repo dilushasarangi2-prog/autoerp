@@ -479,7 +479,7 @@ final class ConfigurationManagementCrudTest extends TestCase
         self::assertSame('Apex Logistics Ltd', $preferences->companyName);
         self::assertSame('DD/MM/YYYY', $preferences->dateFormat);
         self::assertSame(120, $preferences->sessionTimeoutMinutes);
-        self::assertSame('UTC', $preferences->timezone);
+        self::assertSame(config('app.timezone'), $preferences->timezone);
         self::assertSame('USD', $preferences->currency);
     }
 

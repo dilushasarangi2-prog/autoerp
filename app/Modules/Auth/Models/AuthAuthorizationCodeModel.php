@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace Modules\Auth\Models;
 
+use Modules\Auth\Casts\UtcImmutableDateTime;
 use Modules\Core\Models\TenantOwnedModel;
 
 final class AuthAuthorizationCodeModel extends TenantOwnedModel
@@ -29,9 +30,9 @@ final class AuthAuthorizationCodeModel extends TenantOwnedModel
     protected function casts(): array
     {
         return array_merge(parent::casts(), [
-            'scopes' => 'array', 'issued_at' => 'immutable_datetime',
-            'expires_at' => 'immutable_datetime', 'consumed_at' => 'immutable_datetime',
-            'revoked_at' => 'immutable_datetime',
+            'scopes' => 'array', 'issued_at' => UtcImmutableDateTime::class,
+            'expires_at' => UtcImmutableDateTime::class, 'consumed_at' => UtcImmutableDateTime::class,
+            'revoked_at' => UtcImmutableDateTime::class,
         ]);
     }
 }

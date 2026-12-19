@@ -109,6 +109,7 @@ Generic token issuance, public token introspection, generic verification challen
 - one table per migration file;
 - portable Laravel schema APIs;
 - mandatory expiry for active sessions/tokens/codes;
+- UTC storage and hydration for session, token and authorization-code timestamps through the Auth UTC cast;
 - composite tenant/principal/session foreign keys;
 - `RESTRICT` for retained security history;
 - explicit refresh lineage and processed-event idempotency;

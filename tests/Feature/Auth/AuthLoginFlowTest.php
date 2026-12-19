@@ -12,9 +12,11 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Auth;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Testing\TestResponse;
 use Modules\Auth\Services\Credentials\PasswordCredentialService;
 use Modules\Tenant\Constants\TenantStatus;
 use Modules\User\Constants\PlatformOperatorStatus;
@@ -30,6 +32,25 @@ final class AuthLoginFlowTest extends TestCase
     use RefreshDatabase;
 
     private const PASSWORD = 'Valid-Test-Password-2026!';
+
+    private string $originalTimezone;
+
+    protected function setUp(): void
+    {
+        $this->originalTimezone = date_default_timezone_get();
+        parent::setUp();
+
+        config(['app.timezone' => 'Asia/Colombo']);
+        date_default_timezone_set('Asia/Colombo');
+    }
+
+    protected function tearDown(): void
+    {
+        $this->travelBack();
+        date_default_timezone_set($this->originalTimezone);
+
+        parent::tearDown();
+    }
 
     public function test_tenant_login_returns_complete_session_and_supports_me_and_logout(): void
     {
@@ -98,7 +119,9 @@ final class AuthLoginFlowTest extends TestCase
             ->assertOk()
             ->assertJsonPath('user.email', $email);
 
-        $this->withToken($token)
+        $replacement = $this->refreshAfterExpiry($login, '/api/v1/auth', 'tenant_refresh', $tenantId);
+
+        $this->withToken($replacement)
             ->withHeader('X-Tenant-Id', (string) $tenantId)
             ->postJson('/api/v1/auth/logout')
             ->assertOk();
@@ -158,7 +181,11 @@ final class AuthLoginFlowTest extends TestCase
             ->assertJsonPath('user.email', $email)
             ->assertJsonPath('is_platform_operator', true);
 
-        $this->withToken($token)
+        $this->withToken($token)->getJson('/api/v1/currencies/lookup')->assertOk();
+
+        $replacement = $this->refreshAfterExpiry($login, '/api/v1/platform/auth', 'platform_refresh');
+
+        $this->withToken($replacement)
             ->postJson('/api/v1/platform/auth/logout')
             ->assertOk();
 
@@ -166,6 +193,33 @@ final class AuthLoginFlowTest extends TestCase
             'platform_operator_id' => $operatorId,
             'status' => 'revoked',
         ]);
+    }
+
+    private function refreshAfterExpiry(TestResponse $login, string $authPath, string $cookieConfig, ?int $tenantId = null): string
+    {
+        $expiresAt = CarbonImmutable::parse($login->json('token_expires_at'));
+        $this->travelTo($expiresAt->subSecond());
+        $this->getJson($authPath.'/me')->assertOk();
+
+        $this->travelTo($expiresAt);
+        $this->getJson($authPath.'/me')->assertUnauthorized();
+
+        $cookieName = (string) config('module-auth.cookies.'.$cookieConfig.'.name');
+        $cookie = $login->getCookie($cookieName, false);
+        self::assertNotNull($cookie);
+
+        $headers = ['HTTP_ACCEPT' => 'application/json'];
+        if ($tenantId !== null) {
+            $headers['HTTP_X_TENANT_ID'] = (string) $tenantId;
+        }
+        $refresh = $this->call('POST', $authPath.'/refresh', [], [$cookieName => $cookie->getValue()], [], $headers)
+            ->assertOk();
+
+        $replacement = (string) $refresh->json('token');
+        self::assertNotSame('', $replacement);
+        $this->withToken($replacement)->getJson($authPath.'/me')->assertOk();
+
+        return $replacement;
     }
 
     private function createActiveTenant(string $code): int
