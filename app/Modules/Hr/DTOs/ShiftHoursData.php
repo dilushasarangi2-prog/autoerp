@@ -12,6 +12,8 @@ declare(strict_types=1);
 
 namespace Modules\Hr\DTOs;
 
+use Carbon\CarbonImmutable;
+
 final readonly class ShiftHoursData
 {
     public string $startTime;
@@ -22,5 +24,16 @@ final readonly class ShiftHoursData
     {
         $this->startTime = str_pad($startTime, 8, ':00');
         $this->endTime = str_pad($endTime, 8, ':00');
+    }
+
+    /** @return array{CarbonImmutable, CarbonImmutable} */
+    public function scheduledBounds(string $date, string $timezone): array
+    {
+        $endDate = $this->isOvernight ? CarbonImmutable::parse($date, 'UTC')->addDay()->toDateString() : $date;
+
+        return [
+            CarbonImmutable::parse("{$date} {$this->startTime}", $timezone),
+            CarbonImmutable::parse("{$endDate} {$this->endTime}", $timezone),
+        ];
     }
 }

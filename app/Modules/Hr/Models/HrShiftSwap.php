@@ -77,11 +77,22 @@ final class HrShiftSwap extends TenantOwnedModel
         return $this->hasOne(HrShiftSwapSchedule::class, 'shift_swap_id');
     }
 
+    public function reversal(): HasOne
+    {
+        return $this->hasOne(HrShiftSwapReversal::class, 'shift_swap_id');
+    }
+
+    public function scopeEffectiveForSide(Builder $query, bool $requester): Builder
+    {
+        return $query->whereDoesntHave('reversal', static fn (Builder $reversals) => $reversals
+            ->where($requester ? 'requester_restored' : 'target_restored', true));
+    }
+
     /** @param list<int> $employeeIds */
     public function scopeForParticipantsOn(Builder $query, array $employeeIds, string $date): Builder
     {
         return $query->where(static fn (Builder $roles) => $roles
-            ->where(static fn (Builder $requesters) => $requesters->whereIn('requester_employee_id', $employeeIds)->where('swap_date', $date))
-            ->orWhere(static fn (Builder $targets) => $targets->whereIn('target_employee_id', $employeeIds)->where('target_swap_date', $date)));
+            ->where(static fn (Builder $requesters) => $requesters->whereIn('requester_employee_id', $employeeIds)->where('swap_date', $date)->effectiveForSide(true))
+            ->orWhere(static fn (Builder $targets) => $targets->whereIn('target_employee_id', $employeeIds)->where('target_swap_date', $date)->effectiveForSide(false)));
     }
 }

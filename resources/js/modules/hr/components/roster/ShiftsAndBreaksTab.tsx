@@ -6,9 +6,11 @@
  * Phone: +94713525253
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/shared/components/Button';
 import { useConfirmDialog } from '@/shared/components/ConfirmDialog';
+import { DataTable, type DataColumn } from '@/shared/components/DataTable';
+import { ErrorAlert } from '@/shared/components/ErrorAlert';
 import { Input } from '@/shared/components/Input';
 import { LoadingState } from '@/shared/components/LoadingState';
 import { Modal } from '@/shared/components/Modal';
@@ -17,7 +19,6 @@ import { Select } from '@/shared/components/Select';
 import { StatusBadge } from '@/shared/components/StatusBadge';
 import { Textarea } from '@/shared/components/Textarea';
 import { useApi } from '@/shared/hooks/useApi';
-import type { PaginationMeta } from '@/shared/types/pagination';
 import { formatShiftTime } from '../../formatShiftTime';
 import {
     createShift,
@@ -64,10 +65,8 @@ const emptyShiftForm = (): HrShiftPayload => ({
 export function ShiftsAndBreaksTab({ canManage }: ShiftsAndBreaksTabProps) {
     const { confirm, confirmDialog } = useConfirmDialog();
 
-    const [shifts, setShifts] = useState<HrShift[]>([]);
-    const [meta, setMeta] = useState<PaginationMeta | undefined>();
     const [page, setPage] = useState(1);
-    const [loading, setLoading] = useState(false);
+    const shifts = useApi((signal) => listShifts({ page, per_page: 25 }, signal), [page]);
     const [error, setError] = useState<string | null>(null);
     const [modalError, setModalError] = useState<string | null>(null);
 
@@ -76,6 +75,9 @@ export function ShiftsAndBreaksTab({ canManage }: ShiftsAndBreaksTabProps) {
     const [editingShift, setEditingShift] = useState<HrShift | null>(null);
     const [shiftForm, setShiftForm] = useState<HrShiftPayload>(emptyShiftForm);
     const [savingShift, setSavingShift] = useState(false);
+    const formError = useRef<HTMLDivElement>(null);
+
+    useLayoutEffect(() => { if (modalError) formError.current?.focus(); }, [modalError]);
 
     // Breaks modal / panel
     const [selectedShiftForBreaks, setSelectedShiftForBreaks] = useState<HrShift | null>(null);
@@ -95,24 +97,6 @@ export function ShiftsAndBreaksTab({ canManage }: ShiftsAndBreaksTabProps) {
     const [breakIsPaid, setBreakIsPaid] = useState(false);
     const [breakIsMandatory, setBreakIsMandatory] = useState(true);
     const [savingBreak, setSavingBreak] = useState(false);
-
-    const fetchShifts = useCallback((targetPage = page) => {
-        setLoading(true);
-        setError(null);
-        listShifts({ page: targetPage, per_page: 25 })
-            .then((res) => {
-                setShifts(res.data);
-                setMeta(res.meta);
-            })
-            .catch((err) => setError(extractHrApiError(err, 'Failed to load shifts')))
-            .finally(() => setLoading(false));
-    }, [page]);
-
-    useEffect(() => {
-        queueMicrotask(() => {
-            fetchShifts(page);
-        });
-    }, [fetchShifts, page]);
 
     const openCreateShift = () => {
         setEditingShift(null);
@@ -165,7 +149,8 @@ export function ShiftsAndBreaksTab({ canManage }: ShiftsAndBreaksTabProps) {
                 });
             }
             setShowShiftModal(false);
-            fetchShifts(page);
+            if (editingShift || page === 1) shifts.reload();
+            else setPage(1);
         } catch (err) {
             setModalError(extractHrApiError(err, 'Failed to save shift'));
         } finally {
@@ -183,7 +168,8 @@ export function ShiftsAndBreaksTab({ canManage }: ShiftsAndBreaksTabProps) {
         setError(null);
         try {
             await deleteShift(shift.id, shift.row_version);
-            fetchShifts(page);
+            if (page > 1 && shifts.data?.data.length === 1) setPage(page - 1);
+            else shifts.reload();
         } catch (err) {
             setError(extractHrApiError(err, 'Failed to delete shift'));
         }
@@ -243,7 +229,7 @@ export function ShiftsAndBreaksTab({ canManage }: ShiftsAndBreaksTabProps) {
             }
             resetBreakForm();
             breakRequest.reload();
-            fetchShifts(page);
+            shifts.reload();
         } catch (err) {
             setModalError(extractHrApiError(err, 'Failed to save shift break'));
         } finally {
@@ -265,7 +251,7 @@ export function ShiftsAndBreaksTab({ canManage }: ShiftsAndBreaksTabProps) {
             await deleteShiftBreak(selectedShiftForBreaks.id, brk.id, brk.row_version);
             if (editingBreak?.id === brk.id) resetBreakForm();
             breakRequest.reload();
-            fetchShifts(page);
+            shifts.reload();
         } catch (err) {
             setModalError(extractHrApiError(err, 'Failed to delete shift break'));
         } finally {
@@ -273,115 +259,62 @@ export function ShiftsAndBreaksTab({ canManage }: ShiftsAndBreaksTabProps) {
         }
     };
 
+    const shiftActions = (shift: HrShift) => <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="secondary" size="sm" onClick={() => openBreaksModal(shift)}>Breaks</Button>
+        {canManage && <>
+            <Button variant="secondary" size="sm" onClick={() => openEditShift(shift)}>Edit</Button>
+            <Button variant="danger" size="sm" onClick={() => void handleDeleteShift(shift)}>Delete</Button>
+        </>}
+    </div>;
+    const shiftColumns: DataColumn<HrShift>[] = [
+        { key: 'shift', header: 'Shift', render: (shift) => <div className="flex min-w-0 items-center gap-2">
+            <span aria-hidden="true" className="size-3 shrink-0 rounded-full" style={{ backgroundColor: shift.color || DEFAULT_SHIFT_COLOR }} />
+            <div className="min-w-0 wrap-anywhere">
+                <div className="font-semibold text-slate-900">{shift.name}</div>
+                <div className="text-xs text-slate-600">{shift.code}</div>
+            </div>
+        </div> },
+        { key: 'timing', header: 'Timing', render: (shift) => <>
+            <div>{formatShiftTime(shift.start_time)} to {formatShiftTime(shift.end_time)}</div>
+            <div className="text-xs text-slate-600">{(shift.ends_next_day ?? shift.is_overnight) ? 'Ends next day' : 'Same day'}{shift.is_flexible ? ' · Flexible' : ''}</div>
+        </> },
+        { key: 'grace', header: 'Grace (in / out)', render: (shift) => `${shift.grace_in_minutes}m / ${shift.grace_out_minutes}m` },
+        { key: 'thresholds', header: 'Thresholds (half / full day)', render: (shift) => `${shift.half_day_threshold_minutes}m / ${shift.full_day_threshold_minutes}m` },
+        { key: 'breaks', header: 'Breaks', render: (shift) => shift.breaks?.length ?? '—' },
+        { key: 'status', header: 'Status', render: (shift) => <StatusBadge status={shift.status} /> },
+        { key: 'actions', header: 'Actions', mobile: false, className: 'text-right', render: shiftActions },
+    ];
+
     return (
         <div className="space-y-4">
             {confirmDialog}
             {error && <div className="rounded-md border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700" role="alert">{error}</div>}
 
-            <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-white p-4 shadow-2xs">
-                <div>
-                    <h3 className="text-base font-semibold text-slate-900">Shift Definitions &amp; Breaks</h3>
-                    <p className="text-xs text-slate-500">Configure shift timings, grace periods, thresholds, and scheduled breaks.</p>
-                </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
+                <h2 className="text-base font-semibold text-slate-900">Shift templates</h2>
                 {canManage && (
                     <Button variant="primary" size="sm" onClick={openCreateShift}>
-                        + New Shift
+                        New shift
                     </Button>
                 )}
             </div>
 
-            {loading ? (
-                <LoadingState label="Loading shifts..." />
-            ) : (
-                <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-2xs">
-                    <table className="min-w-full divide-y divide-slate-200 text-sm">
-                        <thead className="bg-slate-50">
-                            <tr>
-                                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Shift</th>
-                                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Timing</th>
-                                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Grace (In/Out)</th>
-                                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Thresholds</th>
-                                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Breaks</th>
-                                <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-700">Status</th>
-                                <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-700">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-200">
-                            {shifts.length === 0 ? (
-                                <tr>
-                                    <td colSpan={7} className="py-8 text-center text-slate-500">No shifts configured yet.</td>
-                                </tr>
-                            ) : (
-                                shifts.map((shift) => (
-                                    <tr key={shift.id} className="hover:bg-slate-50">
-                                        <td className="px-4 py-3">
-                                            <div className="flex items-center gap-2">
-                                                <span
-                                                    className="inline-block h-3 w-3 shrink-0 rounded-full"
-                                                    style={{ backgroundColor: shift.color || DEFAULT_SHIFT_COLOR }}
-                                                />
-                                                <div>
-                                                    <div className="font-semibold text-slate-900">{shift.name}</div>
-                                                    <div className="text-xs text-slate-500">{shift.code}</div>
-                                                </div>
-                                            </div>
-                                        </td>
-                                        <td className="px-4 py-3 text-slate-700">
-                                            <div>{formatShiftTime(shift.start_time)} - {formatShiftTime(shift.end_time)}</div>
-                                            <div className="text-xs text-slate-600">
-                                                {(shift.ends_next_day ?? shift.is_overnight) ? 'Ends next day' : 'Same day'}{shift.is_flexible ? ' • Flexible' : ''}
-                                            </div>
-                                        </td>
-                                        <td className="px-4 py-3 text-slate-700">
-                                            {shift.grace_in_minutes}m / {shift.grace_out_minutes}m
-                                        </td>
-                                        <td className="px-4 py-3 text-slate-700">
-                                            Half: {shift.half_day_threshold_minutes}m / Full: {shift.full_day_threshold_minutes}m
-                                        </td>
-                                        <td className="px-4 py-3">
-                                            <button
-                                                type="button"
-                                                className="text-xs font-medium text-blue-600 hover:underline"
-                                                onClick={() => openBreaksModal(shift)}
-                                            >
-                                                {shift.breaks ? `${shift.breaks.length} break(s)` : 'Manage Breaks'}
-                                            </button>
-                                        </td>
-                                        <td className="px-4 py-3">
-                                            <StatusBadge status={shift.status} />
-                                        </td>
-                                        <td className="px-4 py-3 text-right">
-                                            <div className="flex justify-end gap-2">
-                                                <Button variant="secondary" size="sm" onClick={() => openBreaksModal(shift)}>
-                                                    Breaks
-                                                </Button>
-                                                {canManage && (
-                                                    <>
-                                                        <Button variant="secondary" size="sm" onClick={() => openEditShift(shift)}>
-                                                            Edit
-                                                        </Button>
-                                                        <Button variant="danger" size="sm" onClick={() => handleDeleteShift(shift)}>
-                                                            Delete
-                                                        </Button>
-                                                    </>
-                                                )}
-                                            </div>
-                                        </td>
-                                    </tr>
-                                ))
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            )}
-
-            <Pagination meta={meta} onPageChange={setPage} disabled={loading} />
+            {shifts.error && <div className="space-y-2">
+                <ErrorAlert error={shifts.error} title="Shift templates could not be loaded" inline showToast={false} />
+                <Button variant="secondary" onClick={shifts.reload}>Retry shifts</Button>
+            </div>}
+            {shifts.loading && <LoadingState label="Loading shifts..." />}
+            {shifts.data && <>
+                <DataTable rows={shifts.data.data} columns={shiftColumns} rowKey={(shift) => shift.id}
+                    emptyMessage="No shifts configured yet." mobileActions={shiftActions} />
+                <Pagination meta={shifts.data.meta} onPageChange={setPage} disabled={shifts.loading} />
+            </>}
 
             {/* Create / Edit Shift Modal */}
             <Modal open={showShiftModal} title={editingShift ? `Edit Shift: ${editingShift.code}` : 'Create Shift'}
                 onClose={() => setShowShiftModal(false)} closeDisabled={savingShift}>
                 <form onSubmit={handleSaveShift} className="space-y-4">
-                    {modalError && <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
+                    {modalError && <div ref={formError} tabIndex={-1} className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                         <Input label="Code" value={shiftForm.code} maxLength={32} required
                             onChange={(event) => setShiftForm((form) => ({ ...form, code: event.target.value }))} />
@@ -478,7 +411,7 @@ export function ShiftsAndBreaksTab({ canManage }: ShiftsAndBreaksTabProps) {
             >
                 <div className="space-y-4">
                     {selectedShiftForBreaks && <p className="text-sm text-slate-600">Shift code {selectedShiftForBreaks.code}</p>}
-                    {modalError && <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
+                    {modalError && <div ref={formError} tabIndex={-1} className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
                     {breakRequest.error ? (
                         <div className="space-y-2">
                             <p className="text-sm text-rose-700" role="alert">{extractHrApiError(breakRequest.error, 'Failed to load shift breaks')}</p>

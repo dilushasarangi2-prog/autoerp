@@ -15,14 +15,17 @@ namespace Modules\Payroll\Providers;
 use Illuminate\Support\ServiceProvider;
 use Modules\Core\Contracts\PermissionDefinitionRegistryInterface;
 use Modules\Finance\Contracts\FinanceJournalReversalGuardInterface;
+use Modules\Hr\Contracts\EmployeeArchiveBlockerInterface;
 use Modules\Payroll\Services\PayrollApitRemittanceReversalGuard;
 use Modules\Payroll\Services\PayrollAuthorizationService;
+use Modules\Payroll\Services\PayrollEmployeeArchiveBlocker;
 use Modules\Payroll\Services\PayrollTerminalBenefitMatchReversalGuard;
 
 final class PayrollServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        $this->app->tag([PayrollEmployeeArchiveBlocker::class], EmployeeArchiveBlockerInterface::TAG);
         $this->app->tag([
             PayrollTerminalBenefitMatchReversalGuard::class, PayrollApitRemittanceReversalGuard::class,
         ], FinanceJournalReversalGuardInterface::TAG);

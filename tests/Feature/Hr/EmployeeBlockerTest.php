@@ -17,6 +17,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Modules\Customer\Models\Customer;
 use Modules\Hr\Models\HrEmployee;
+use Modules\Hr\Models\HrLeaveType;
 use Modules\Hr\Models\HrShift;
 use Modules\Hr\Models\HrShiftReallocation;
 use Modules\Hr\Models\HrShiftSwap;
@@ -231,6 +232,24 @@ final class EmployeeBlockerTest extends TestCase
                 }
                 $this->assertNotSoftDeleted($employee);
             }
+        });
+    }
+
+    public function test_accrued_leave_balance_prevents_employee_deletion(): void
+    {
+        $tenantId = $this->tenant();
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $office = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Leave office', 'code' => 'LEAVE']);
+            $employee = $this->createEmployee($tenantId, $office, 'Worker with accrued leave', 'BALANCE-EMP');
+            $type = HrLeaveType::query()->create(['tenant_id' => $tenantId, 'name' => 'Annual leave', 'code' => 'ANNUAL']);
+            $employee->leaveBalances()->create([
+                'tenant_id' => $tenantId, 'organization_unit_id' => $office, 'leave_type_id' => $type->id,
+                'calendar_year' => 2026, 'accrued_days' => '3.25', 'current_balance' => '3.25',
+            ]);
+
+            $this->expectException(ConflictHttpException::class);
+            $this->expectExceptionMessage('Employee cannot be deleted while referenced by HR operations.');
+            app(EmployeeQueryService::class)->delete($employee, $employee->row_version);
         });
     }
 

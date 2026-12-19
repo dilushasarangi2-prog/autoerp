@@ -20,10 +20,13 @@ use Illuminate\Validation\ValidationException;
 use Modules\Core\Http\Requests\TenantScopedRequest;
 use Modules\Hr\Models\HrHoliday;
 use Modules\Hr\Models\HrHolidayCalendar;
+use Modules\Hr\Services\ShiftRosterService;
 use Modules\Tenant\Models\TenantModel;
 
 final class HrHolidayController
 {
+    public function __construct(private readonly ShiftRosterService $roster) {}
+
     public function indexCalendars(TenantScopedRequest $request): JsonResponse
     {
         $validated = $request->validate([
@@ -56,21 +59,29 @@ final class HrHolidayController
 
         $calendar = DB::transaction(function () use ($request, $tenantId, $validated): HrHolidayCalendar {
             TenantModel::query()->whereKey($tenantId)->lockForUpdate()->firstOrFail();
+            $organizationId = $request->organizationUnitId();
+            $year = (int) $validated['calendar_year'];
             $isDefault = (bool) ($validated['is_default'] ?? false);
-            if ($isDefault) {
-                $this->clearDefaultCalendars($tenantId, $request->organizationUnitId(), (int) $validated['calendar_year']);
-            }
+            $create = function () use ($validated, $tenantId, $organizationId, $year, $isDefault): HrHolidayCalendar {
+                if ($isDefault) {
+                    $this->clearDefaultCalendars($tenantId, $organizationId, $year);
+                }
 
-            return HrHolidayCalendar::create([
-                'tenant_id' => $tenantId,
-                'organization_unit_id' => $request->organizationUnitId(),
-                'code' => $validated['code'],
-                'name' => $validated['name'],
-                'calendar_year' => (int) $validated['calendar_year'],
-                'is_default' => $isDefault,
-                'row_version' => 1,
-            ]);
-        });
+                return HrHolidayCalendar::query()->create([
+                    'tenant_id' => $tenantId,
+                    'organization_unit_id' => $organizationId,
+                    'code' => $validated['code'],
+                    'name' => $validated['name'],
+                    'calendar_year' => $year,
+                    'is_default' => $isDefault,
+                    'row_version' => 1,
+                ]);
+            };
+
+            return $isDefault || $organizationId !== null
+                ? $this->roster->changeHolidayCalendarRoster($tenantId, $organizationId, [$year], $create)
+                : $create();
+        }, attempts: 3);
 
         return response()->json(['data' => $calendar], 201);
     }
@@ -113,24 +124,32 @@ final class HrHolidayController
 
             $isDefault = $request->has('is_default') ? (bool) $validated['is_default'] : (bool) $model->is_default;
             $year = $request->has('calendar_year') ? (int) $validated['calendar_year'] : (int) $model->calendar_year;
-            if ($year !== $model->calendar_year && $model->holidays()->exists()) {
+            $yearChanged = $year !== $model->calendar_year;
+            $selectionChanged = $yearChanged || $isDefault !== $model->is_default;
+            if ($yearChanged && $model->holidays()->sharedLock()->first(['id']) !== null) {
                 throw ValidationException::withMessages(['calendar_year' => ['Move or remove the existing holidays before changing the calendar year.']]);
             }
 
-            if ($isDefault) {
-                $this->clearDefaultCalendars($tenantId, $model->organization_unit_id, $year, (int) $model->getKey());
-            }
+            $save = function () use ($request, $tenantId, $model, $validated, $isDefault, $year, $selectionChanged): HrHolidayCalendar {
+                if ($isDefault && $selectionChanged) {
+                    $this->clearDefaultCalendars($tenantId, $model->organization_unit_id, $year, (int) $model->getKey());
+                }
 
-            $model->update([
-                'row_version' => $model->row_version + 1,
-                'code' => $request->has('code') ? (string) $validated['code'] : $model->code,
-                'name' => $request->has('name') ? (string) $validated['name'] : $model->name,
-                'calendar_year' => $year,
-                'is_default' => $isDefault,
-            ]);
+                $model->update([
+                    'row_version' => $model->row_version + 1,
+                    'code' => $request->has('code') ? (string) $validated['code'] : $model->code,
+                    'name' => $request->has('name') ? (string) $validated['name'] : $model->name,
+                    'calendar_year' => $year,
+                    'is_default' => $isDefault,
+                ]);
 
-            return $model->refresh();
-        });
+                return $model->refresh();
+            };
+
+            return $selectionChanged
+                ? $this->roster->changeHolidayCalendarRoster($tenantId, $model->organization_unit_id, [$model->calendar_year, $year], $save)
+                : $save();
+        }, attempts: 3);
 
         if ($updated === null) {
             return response()->json(['message' => 'Holiday calendar was changed by someone else. Reload before saving.'], 409);
@@ -148,8 +167,10 @@ final class HrHolidayController
         $expectedVersion = (int) $validated['expected_version'];
 
         $deleted = DB::transaction(function () use ($request, $calendar, $expectedVersion): bool {
+            $tenantId = $request->tenantId();
+            TenantModel::query()->whereKey($tenantId)->lockForUpdate()->firstOrFail();
             $model = HrHolidayCalendar::query()
-                ->forTenant($request->tenantId(), $request->organizationUnitId())
+                ->forTenant($tenantId, $request->organizationUnitId())
                 ->where('id', $calendar)
                 ->lockForUpdate()
                 ->firstOrFail();
@@ -158,10 +179,8 @@ final class HrHolidayController
                 return false;
             }
 
-            $model->delete();
-
-            return true;
-        });
+            return $this->roster->changeHolidayCalendarRoster($tenantId, $model->organization_unit_id, [$model->calendar_year], static fn (): bool => $model->delete());
+        }, attempts: 3);
 
         if (! $deleted) {
             return response()->json(['message' => 'Holiday calendar was changed by someone else. Reload before deleting.'], 409);
@@ -203,10 +222,11 @@ final class HrHolidayController
         ]);
 
         $holiday = DB::transaction(function () use ($request, $calendar, $tenantId, $validated): HrHoliday {
+            TenantModel::query()->whereKey($tenantId)->lockForUpdate()->firstOrFail();
             $model = HrHolidayCalendar::query()->forTenant($tenantId, $request->organizationUnitId())->lockForUpdate()->findOrFail($calendar);
             $this->validateHolidayDate($model, $validated['holiday_date']);
 
-            return $model->holidays()->create([
+            return $this->roster->changeHolidayRoster($tenantId, $model->organization_unit_id, [$validated['holiday_date']], static fn (): HrHoliday => $model->holidays()->create([
                 'tenant_id' => $tenantId,
                 'organization_unit_id' => $model->organization_unit_id,
                 'name' => $validated['name'],
@@ -215,8 +235,8 @@ final class HrHolidayController
                 'is_comp_off_eligible' => (bool) ($validated['is_comp_off_eligible'] ?? true),
                 'overtime_multiplier' => (string) ($validated['overtime_multiplier'] ?? '2.00'),
                 'description' => $validated['description'] ?? null,
-            ])->refresh();
-        });
+            ])->refresh());
+        }, attempts: 3);
 
         return response()->json(['data' => $holiday], 201);
     }
@@ -242,7 +262,8 @@ final class HrHolidayController
         $normalizedDate = $validated['holiday_date'] ?? null;
         $expectedVersion = (int) $validated['expected_version'];
 
-        $updated = DB::transaction(function () use ($request, $existing, $holiday, $validated, $expectedVersion, $normalizedDate): ?HrHoliday {
+        $updated = DB::transaction(function () use ($request, $tenantId, $existing, $holiday, $validated, $expectedVersion, $normalizedDate): ?HrHoliday {
+            TenantModel::query()->whereKey($tenantId)->lockForUpdate()->firstOrFail();
             $calendar = $existing->calendar()->lockForUpdate()->firstOrFail();
             $model = $calendar->holidays()->lockForUpdate()->findOrFail($holiday);
 
@@ -253,18 +274,28 @@ final class HrHolidayController
                 $this->validateHolidayDate($calendar, $normalizedDate, $holiday);
             }
 
-            $model->update([
-                'row_version' => $model->row_version + 1,
-                'name' => $request->has('name') ? (string) $validated['name'] : $model->name,
-                'holiday_date' => $normalizedDate ?? $model->holiday_date->toDateString(),
-                'is_mandatory' => $request->has('is_mandatory') ? (bool) $validated['is_mandatory'] : (bool) $model->is_mandatory,
-                'is_comp_off_eligible' => $request->has('is_comp_off_eligible') ? (bool) $validated['is_comp_off_eligible'] : (bool) $model->is_comp_off_eligible,
-                'overtime_multiplier' => $request->has('overtime_multiplier') ? (string) ($validated['overtime_multiplier'] ?? '2.00') : (string) $model->overtime_multiplier,
-                'description' => $request->has('description') ? ($validated['description'] ?? null) : $model->description,
-            ]);
+            $previousDate = $model->holiday_date->toDateString();
+            $save = function () use ($request, $model, $validated, $normalizedDate, $previousDate): HrHoliday {
+                $model->update([
+                    'row_version' => $model->row_version + 1,
+                    'name' => $request->has('name') ? (string) $validated['name'] : $model->name,
+                    'holiday_date' => $normalizedDate ?? $previousDate,
+                    'is_mandatory' => $request->has('is_mandatory') ? (bool) $validated['is_mandatory'] : (bool) $model->is_mandatory,
+                    'is_comp_off_eligible' => $request->has('is_comp_off_eligible') ? (bool) $validated['is_comp_off_eligible'] : (bool) $model->is_comp_off_eligible,
+                    'overtime_multiplier' => $request->has('overtime_multiplier') ? (string) ($validated['overtime_multiplier'] ?? '2.00') : (string) $model->overtime_multiplier,
+                    'description' => $request->has('description') ? ($validated['description'] ?? null) : $model->description,
+                ]);
 
-            return $model->refresh();
-        });
+                return $model->refresh();
+            };
+
+            if ($normalizedDate !== null || $request->has('is_comp_off_eligible') || $request->has('overtime_multiplier')) {
+                return $this->roster->changeHolidayRoster($tenantId, $calendar->organization_unit_id,
+                    array_values(array_unique([$previousDate, $normalizedDate ?? $previousDate])), $save);
+            }
+
+            return $save();
+        }, attempts: 3);
 
         if ($updated === null) {
             return response()->json(['message' => 'Holiday was changed by someone else. Reload before saving.'], 409);
@@ -282,8 +313,10 @@ final class HrHolidayController
         $expectedVersion = (int) $validated['expected_version'];
 
         $deleted = DB::transaction(function () use ($request, $holiday, $expectedVersion): bool {
+            $tenantId = $request->tenantId();
+            TenantModel::query()->whereKey($tenantId)->lockForUpdate()->firstOrFail();
             $model = HrHoliday::query()
-                ->forTenant($request->tenantId(), $request->organizationUnitId())
+                ->forTenant($tenantId, $request->organizationUnitId())
                 ->where('id', $holiday)
                 ->lockForUpdate()
                 ->firstOrFail();
@@ -292,10 +325,8 @@ final class HrHolidayController
                 return false;
             }
 
-            $model->delete();
-
-            return true;
-        });
+            return $this->roster->changeHolidayRoster($tenantId, $model->organization_unit_id, [$model->holiday_date->toDateString()], static fn (): bool => $model->delete());
+        }, attempts: 3);
 
         if (! $deleted) {
             return response()->json(['message' => 'Holiday was changed by someone else. Reload before deleting.'], 409);
@@ -319,7 +350,7 @@ final class HrHolidayController
             throw ValidationException::withMessages(['holiday_date' => ['The holiday date must be within the calendar year.']]);
         }
         if ($calendar->holidays()->whereDate('holiday_date', $date)
-            ->when($exceptId !== null, static fn ($query) => $query->whereKeyNot($exceptId))->exists()) {
+            ->when($exceptId !== null, static fn ($query) => $query->whereKeyNot($exceptId))->sharedLock()->first(['id']) !== null) {
             throw ValidationException::withMessages(['holiday_date' => ['The holiday date has already been taken for this calendar.']]);
         }
     }

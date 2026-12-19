@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace Modules\Hr\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -53,6 +54,15 @@ final class HrLeaveBalance extends TenantOwnedModel
     public function leaveType(): BelongsTo
     {
         return $this->belongsTo(HrLeaveType::class, 'leave_type_id');
+    }
+
+    public function scopeVisibleInWorkspace(Builder $query, int $tenantId, int $workspaceId): Builder
+    {
+        return $query->where(static fn (Builder $balances) => $balances
+            ->where(static fn (Builder $shared) => $shared->whereRelation('leaveType', 'organization_unit_id', null)
+                ->whereHas('employee', static fn (Builder $employees) => $employees->forTenant($tenantId, $workspaceId)))
+            ->orWhere(static fn (Builder $local) => $local->forTenant($tenantId, $workspaceId)
+                ->whereRelation('leaveType', 'organization_unit_id', $workspaceId)));
     }
 
     public function installments(): HasMany

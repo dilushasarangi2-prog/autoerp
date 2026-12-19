@@ -113,6 +113,11 @@ export interface HrShiftBreak {
 
 export type HrShiftBreakPayload = Omit<HrShiftBreak, 'id' | 'row_version' | 'tenant_id' | 'organization_unit_id' | 'shift_id'>;
 
+export type RosterStaffingIssue =
+    | 'cover_outside_employment' | 'cover_unavailable' | 'absent_outside_employment'
+    | 'requester_outside_employment' | 'requester_unavailable'
+    | 'target_outside_employment' | 'target_unavailable';
+
 export interface HrRosterRow {
     employee: { id: number; employee_number: string; display_name: string };
     days: Record<string, {
@@ -122,6 +127,8 @@ export interface HrRosterRow {
         is_holiday: boolean;
         holiday_name: string | null;
         source: string;
+        staffing_issues?: RosterStaffingIssue[];
+        finalized?: boolean;
     }>;
 }
 
@@ -162,12 +169,14 @@ export interface HrShiftSwap {
     requester_shift_id?: number | null; target_shift_id?: number | null;
     swap_date: string; target_swap_date: string; reason: string;
     status: ShiftSwapStatus;
+    staffing_issues?: RosterStaffingIssue[];
     manager_notes?: string | null;
     peer_actioned_at?: string | null;
     manager_actioned_at?: string | null;
     requester_employee?: EmployeeIdentity; target_employee?: EmployeeIdentity;
     requester_shift?: HrShift | null; target_shift?: HrShift | null;
-    actions?: { respond: boolean; review: boolean; withdraw: boolean };
+    actions?: { respond: boolean; review: boolean; withdraw: boolean; reverse_approval?: boolean; approval_blocked?: boolean };
+    reversal?: { requester_restored: boolean; target_restored: boolean; reason: string; reversed_at: string } | null;
     schedule?: {
         requester_start_time: string; requester_end_time: string; requester_ends_next_day: boolean;
         target_start_time: string; target_end_time: string; target_ends_next_day: boolean;
@@ -184,6 +193,8 @@ export interface HrShiftReallocation {
     shift_id: number;
     reallocation_date: string;
     reason_code: ShiftReallocationReason;
+    staffing_issues?: RosterStaffingIssue[];
+    attendance_finalized?: boolean;
     notes?: string | null;
     absent_employee?: EmployeeIdentity;
     cover_employee?: EmployeeIdentity;

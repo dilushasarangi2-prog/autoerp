@@ -6,7 +6,7 @@
  * Phone: +94713525253
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Button } from '@/shared/components/Button';
 import { DataTable, type DataColumn } from '@/shared/components/DataTable';
 import { ErrorAlert } from '@/shared/components/ErrorAlert';
@@ -43,7 +43,12 @@ interface ShiftAssignmentsTabProps {
 export function ShiftAssignmentsTab({ canManage }: ShiftAssignmentsTabProps) {
     const [page, setPage] = useState(1);
     const [modalError, setModalError] = useState<string | null>(null);
+    const assignmentError = useRef<HTMLDivElement>(null);
     const [notice, setNotice] = useState('');
+
+    useEffect(() => {
+        if (modalError) assignmentError.current?.focus();
+    }, [modalError]);
 
     // Filters
     const [filterEmployee, setFilterEmployee] = useState<EmployeeIdentity | null>(null);
@@ -256,7 +261,7 @@ export function ShiftAssignmentsTab({ canManage }: ShiftAssignmentsTabProps) {
             {/* Create / Edit Modal */}
             <Modal open={showModal} title={editing ? 'Edit Shift Assignment' : 'Assign Shift'} onClose={() => { if (!saving) setShowModal(false); }}>
                 <form onSubmit={handleSave} className="space-y-4">
-                    {modalError && <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
+                    {modalError && <div ref={assignmentError} tabIndex={-1} className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
                     <EmployeeLookupSelect label="Employee" value={employee} onChange={setEmployee} loadEmployees={searchShiftSwapPeers} />
                     <HrShiftSelect label="Shift" value={shift} onChange={setShift} />
                     <Select label="Assignment type" value={assignmentType} placeholder={null} options={[...SHIFT_ASSIGNMENT_TYPE_OPTIONS]}
@@ -316,7 +321,7 @@ export function ShiftAssignmentsTab({ canManage }: ShiftAssignmentsTabProps) {
             {/* Cancel Assignment Modal */}
             <Modal open={cancellingItem !== null} title="Cancel Shift Assignment" onClose={() => { if (!cancelling) setCancellingItem(null); }}>
                 <form onSubmit={handleCancelConfirm} className="space-y-4">
-                    {modalError && <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
+                    {modalError && <div ref={assignmentError} tabIndex={-1} className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
                     <p className="text-sm text-slate-600">
                         Cancel shift assignment for <span className="font-semibold text-slate-900">{cancellingItem?.employee?.display_name}</span>?
                     </p>

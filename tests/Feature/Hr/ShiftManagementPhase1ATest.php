@@ -15,9 +15,14 @@ namespace Tests\Feature\Hr;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Modules\Configuration\Models\OrganizationUnitConfigurationValue;
 use Modules\Core\Contracts\PermissionCheckerInterface;
+use Modules\Core\Contracts\TimezoneResolverInterface;
 use Modules\Hr\DTOs\PunchData;
+use Modules\Hr\DTOs\ShiftAssignmentData;
 use Modules\Hr\DTOs\ShiftReallocationData;
+use Modules\Hr\DTOs\ShiftSwapData;
+use Modules\Hr\DTOs\UpdateEmployeeData;
 use Modules\Hr\Enums\EmployeeStatus;
 use Modules\Hr\Enums\LeaveDurationType;
 use Modules\Hr\Enums\LeaveRequestStatus;
@@ -39,6 +44,8 @@ use Modules\Hr\Models\HrShiftRotation;
 use Modules\Hr\Models\HrShiftRotationStep;
 use Modules\Hr\Models\HrShiftSwap;
 use Modules\Hr\Services\AttendanceCalculationEngine;
+use Modules\Hr\Services\AttendancePeriodService;
+use Modules\Hr\Services\EmployeeUpdateService;
 use Modules\Hr\Services\HrAuthorizationService;
 use Modules\Hr\Services\ShiftRosterService;
 use Modules\Payroll\Services\PayrollAttendanceIntegrationService;
@@ -92,6 +99,89 @@ final class ShiftManagementPhase1ATest extends TestCase
             $this->getJson("/api/v1/hr/roster?{$scope}&start_date=2026-12-01&end_date=2026-12-02")->assertOk()
                 ->assertJsonPath('data.0.days.2026-12-01.shift.ends_next_day', true)
                 ->assertJsonPath('data.0.days.2026-12-02.shift.ends_next_day', false);
+        });
+    }
+
+    public function test_extending_employment_dates_rejects_new_overnight_overlaps(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'employment-handoffs@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Employment handoffs', 'code' => 'EMP-HANDOFF']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $night = HrShift::query()->create($scope + ['code' => 'EMP-NIGHT', 'name' => 'Overnight', 'start_time' => '22:00', 'end_time' => '06:00']);
+            $early = HrShift::query()->create($scope + ['code' => 'EMP-EARLY', 'name' => 'Early', 'start_time' => '05:00', 'end_time' => '13:00']);
+            $ending = $this->createEmployee($tenantId, $org, 'Last day handoff', 'EMP-END');
+            $ending->update(['resigned_date' => '2026-12-10']);
+            $joining = $this->createEmployee($tenantId, $org, 'First day handoff', 'EMP-START');
+            $joining->update(['joined_date' => '2026-12-11', 'resigned_date' => '2026-12-12']);
+
+            $assignmentPath = '/api/v1/hr/shift-assignments';
+            $earlyAssignment = $this->postJson($assignmentPath, $scope + [
+                'employee_id' => $ending->id, 'assignment_type' => 'recurring', 'day_of_week' => 5,
+                'shift_id' => $early->id, 'start_date' => '2026-12-01',
+            ])->assertCreated()->json('data.id');
+            $this->postJson($assignmentPath, $scope + [
+                'employee_id' => $ending->id, 'assignment_type' => 'specific_date', 'shift_id' => $night->id, 'start_date' => '2026-12-10',
+            ])->assertCreated();
+            $this->postJson($assignmentPath, $scope + [
+                'employee_id' => $joining->id, 'assignment_type' => 'recurring', 'day_of_week' => 4,
+                'shift_id' => $night->id, 'start_date' => '2026-12-01',
+            ])->assertCreated();
+            $this->postJson($assignmentPath, $scope + [
+                'employee_id' => $joining->id, 'assignment_type' => 'specific_date', 'shift_id' => $early->id, 'start_date' => '2026-12-11',
+            ])->assertCreated();
+
+            $endingPath = "/api/v1/hr/employees/{$ending->id}";
+            $joiningPath = "/api/v1/hr/employees/{$joining->id}";
+            $version = $scope + ['row_version' => 1];
+            $conflict = 'The roster change would overlap a scheduled shift across 2026-12-10 and 2026-12-11.';
+            $this->patchJson($endingPath, $version + ['resigned_date' => '2026-12-11', 'display_name' => 'Proposed name'])
+                ->assertUnprocessable()->assertJsonPath('errors.resigned_date.0', $conflict);
+            $this->patchJson($endingPath, $version + ['resigned_date' => null])->assertUnprocessable()->assertJsonPath('errors.resigned_date.0', $conflict);
+            $this->patchJson($joiningPath, $version + ['joined_date' => '2026-12-10'])->assertUnprocessable()->assertJsonPath('errors.joined_date.0', $conflict);
+            $this->patchJson($joiningPath, $version + ['joined_date' => null])->assertUnprocessable()->assertJsonPath('errors.joined_date.0', $conflict);
+            $ending->refresh();
+            $this->assertSame('2026-12-10', $ending->resigned_date->toDateString());
+            $this->assertSame('Last day handoff Staff', $ending->display_name);
+            $this->assertSame(1, $ending->row_version);
+            $this->assertSame('2026-12-11', $joining->refresh()->joined_date->toDateString());
+            $this->assertSame(1, $joining->row_version);
+
+            $this->travelTo(now()->setDate(2026, 12, 19));
+            $historyCount = $ending->statusHistories()->count();
+            $termination = $version + ['resigned_date' => '2026-12-11', 'status' => 'terminated', 'reason' => 'Employment ended'];
+            $this->patchJson("{$endingPath}/status", $termination)->assertUnprocessable()->assertJsonPath('errors.resigned_date.0', $conflict);
+            $this->assertSame($historyCount, $ending->statusHistories()->count());
+            $this->assertSame(EmployeeStatus::Active, $ending->refresh()->status);
+            $this->assertSame(1, $ending->row_version);
+
+            $this->patchJson("{$assignmentPath}/{$earlyAssignment}", $scope + [
+                'expected_version' => 1, 'is_custom_timing' => true, 'custom_start_time' => '06:00', 'custom_end_time' => '13:00',
+            ])->assertOk();
+            $this->patchJson("{$endingPath}/status", $termination)->assertOk()->assertJsonPath('data.status', 'terminated')->assertJsonPath('data.row_version', 2);
+            $this->assertSame($historyCount + 1, $ending->statusHistories()->count());
+            $this->patchJson($joiningPath, $version + ['joined_date' => '2026-12-13', 'resigned_date' => '2026-12-14'])->assertOk()->assertJsonPath('data.row_version', 2);
+
+            $cover = $this->createEmployee($tenantId, $org, 'Employment cover', 'EMP-COVER');
+            $absent = $this->createEmployee($tenantId, $org, 'Absent staff', 'EMP-ABSENT');
+            $this->postJson('/api/v1/hr/shift-reallocations', $scope + [
+                'absent_employee_id' => $absent->id, 'cover_employee_id' => $cover->id,
+                'shift_id' => $night->id, 'reallocation_date' => '2027-01-07',
+            ])->assertCreated();
+            $coverPath = "/api/v1/hr/employees/{$cover->id}";
+            $this->patchJson($coverPath, $version + ['resigned_date' => '2027-01-07'])->assertOk()->assertJsonPath('data.row_version', 2);
+            $this->postJson($assignmentPath, $scope + [
+                'employee_id' => $cover->id, 'assignment_type' => 'recurring', 'day_of_week' => 5,
+                'shift_id' => $early->id, 'start_date' => '2027-01-01',
+            ])->assertCreated();
+            $this->patchJson($coverPath, $scope + ['row_version' => 2, 'resigned_date' => null])->assertUnprocessable()
+                ->assertJsonPath('errors.resigned_date.0', 'The roster change would overlap a cover shift across 2027-01-07 and 2027-01-08.');
         });
     }
 
@@ -797,7 +887,9 @@ final class ShiftManagementPhase1ATest extends TestCase
                 ])->assertUnprocessable()->assertJsonPath('message', 'A participant has an approved shift swap on the reallocation date.');
             }
 
-            $template->update(['start_time' => '09:00', 'end_time' => '18:00']);
+            $this->patchJson('/api/v1/hr/shifts/'.$template->id, $scope + [
+                'expected_version' => 1, 'start_time' => '09:00', 'end_time' => '18:00',
+            ])->assertOk()->assertJsonPath('data.row_version', 2);
             $peerAssignment->update(['custom_end_time' => '08:30:30']);
             $roster = app(ShiftRosterService::class);
             $batch = $roster->resolveRosterBatch($tenantId, [$requester->id, $peer->id], '2026-12-10', '2026-12-11');
@@ -873,6 +965,945 @@ final class ShiftManagementPhase1ATest extends TestCase
         });
     }
 
+    public function test_roster_and_staffing_lists_flag_approved_arrangements_outside_employment(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'staffing-review@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Staffing review', 'code' => 'STAFFING-REVIEW']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $night = HrShift::query()->create($scope + ['code' => 'REVIEW-NIGHT', 'name' => 'Overnight', 'start_time' => '22:00', 'end_time' => '06:00']);
+            $day = HrShift::query()->create($scope + ['code' => 'REVIEW-DAY', 'name' => 'Day shift', 'start_time' => '08:00', 'end_time' => '16:00']);
+            $absent = $this->createEmployee($tenantId, $org, 'Absent staff', 'REVIEW-ABSENT');
+            $cover = $this->createEmployee($tenantId, $org, 'Cover staff', 'REVIEW-COVER');
+            $requested = $this->createEmployee($tenantId, $org, 'Swap requester', 'REVIEW-REQUESTER');
+            $target = $this->createEmployee($tenantId, $org, 'Swap target', 'REVIEW-TARGET');
+
+            $coverId = $this->postJson('/api/v1/hr/shift-reallocations', $scope + [
+                'absent_employee_id' => $absent->id, 'cover_employee_id' => $cover->id,
+                'shift_id' => $night->id, 'reallocation_date' => '2027-01-07',
+            ])->assertCreated()->json('data.id');
+            foreach ([[$requested, $day, '2027-01-14'], [$target, $night, '2027-01-21']] as [$employee, $shift, $date]) {
+                $this->postJson('/api/v1/hr/shift-assignments', $scope + [
+                    'employee_id' => $employee->id, 'shift_id' => $shift->id, 'assignment_type' => 'specific_date', 'start_date' => $date,
+                ])->assertCreated();
+            }
+            $service = app(ShiftRosterService::class);
+            $swap = $service->requestSwap($tenantId, new ShiftSwapData(
+                requesterEmployeeId: $requested->id, targetEmployeeId: $target->id,
+                swapDate: '2027-01-14', targetSwapDate: '2027-01-21', reason: 'Staffing review fixture', organizationUnitId: $org,
+            ));
+            $swap = $service->managerActionSwap($service->peerActionSwap($swap, $target->id, true), $userId, true);
+            $approvedVersion = $swap->row_version;
+
+            $coverPath = "/api/v1/hr/shift-reallocations/{$coverId}?".http_build_query($scope);
+            $swapPath = "/api/v1/hr/shift-swaps/{$swap->id}?".http_build_query($scope);
+            $this->getJson($coverPath)->assertOk()->assertJsonPath('data.staffing_issues', []);
+            $this->getJson($swapPath)->assertOk()->assertJsonPath('data.staffing_issues', []);
+            $this->patchJson("/api/v1/hr/employees/{$cover->id}", $scope + ['row_version' => 1, 'resigned_date' => '2027-01-07'])->assertOk();
+            $this->patchJson("/api/v1/hr/employees/{$requested->id}", $scope + ['row_version' => 1, 'resigned_date' => '2027-01-14'])->assertOk();
+
+            $this->getJson($coverPath)->assertOk()->assertJsonPath('data.staffing_issues', ['cover_outside_employment'])
+                ->assertJsonMissingPath('data.cover_employee.resigned_date');
+            $this->getJson('/api/v1/hr/shift-reallocations?'.http_build_query($scope))->assertOk()
+                ->assertJsonPath('data.0.staffing_issues', ['cover_outside_employment']);
+            $this->getJson($swapPath)->assertOk()->assertJsonPath('data.staffing_issues', ['requester_outside_employment'])
+                ->assertJsonPath('data.status', 'manager_approved')->assertJsonMissingPath('data.requester_employee.resigned_date');
+            $this->getJson('/api/v1/hr/shift-swaps?'.http_build_query($scope))->assertOk()
+                ->assertJsonPath('data.0.staffing_issues', ['requester_outside_employment']);
+
+            foreach ([[$absent->id, '2027-01-07', 'cover_outside_employment'], [$cover->id, '2027-01-07', 'cover_outside_employment'],
+                [$target->id, '2027-01-21', 'requester_outside_employment']] as [$employeeId, $date, $issue]) {
+                $query = http_build_query($scope + ['employee_ids' => [$employeeId], 'start_date' => $date, 'end_date' => $date]);
+                $this->getJson('/api/v1/hr/roster?'.$query)->assertOk()->assertJsonPath("data.0.days.{$date}.staffing_issues", [$issue]);
+            }
+
+            $this->patchJson("/api/v1/hr/employees/{$cover->id}", $scope + ['row_version' => 2, 'resigned_date' => '2027-01-06'])->assertOk();
+            $query = http_build_query($scope + ['employee_ids' => [$absent->id], 'start_date' => '2027-01-07', 'end_date' => '2027-01-07']);
+            $this->getJson('/api/v1/hr/roster?'.$query)->assertOk()->assertJsonPath('data.0.days.2027-01-07.staffing_issues', ['cover_outside_employment'])
+                ->assertJsonPath('data.0.days.2027-01-07.source', 'reallocation_absent');
+            $this->patchJson("/api/v1/hr/shift-reallocations/{$coverId}", $scope + ['expected_version' => 1, 'cover_employee_id' => $target->id])
+                ->assertOk()->assertJsonPath('data.row_version', 2);
+            $this->getJson($coverPath)->assertOk()->assertJsonPath('data.staffing_issues', []);
+            $this->getJson('/api/v1/hr/roster?'.$query)->assertOk()->assertJsonPath('data.0.days.2027-01-07.staffing_issues', []);
+            $this->assertSame(ShiftSwapStatus::ManagerApproved, $swap->refresh()->status);
+            $this->assertSame($approvedVersion, $swap->row_version);
+
+            $this->travelTo(now()->setDate(2027, 1, 18));
+            $reverse = "/api/v1/hr/shift-swaps/{$swap->id}/reversal";
+            $this->postJson($reverse, $scope + ['expected_version' => $approvedVersion, 'reason' => 'Restore the peer’s future shift'])
+                ->assertCreated()->assertJsonPath('data.status', 'manager_approved')
+                ->assertJsonPath('data.reversal.requester_restored', false)->assertJsonPath('data.reversal.target_restored', true);
+            $this->assertSame('swap', $service->resolveShift($tenantId, $requested->id, '2027-01-14')->resolutionSource);
+            $this->assertSame('specific_date', $service->resolveShift($tenantId, $target->id, '2027-01-21')->resolutionSource);
+            $this->getJson('/api/v1/hr/roster?'.http_build_query($scope + [
+                'employee_ids' => [$target->id], 'start_date' => '2027-01-21', 'end_date' => '2027-01-21',
+            ]))->assertOk()->assertJsonPath('data.0.days.2027-01-21.staffing_issues', []);
+        });
+    }
+
+    public function test_roster_flags_leave_approved_after_cover_and_swaps_are_arranged(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $this->travelTo(now()->setDate(2027, 1, 3));
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'staffing-leave@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Leave review', 'code' => 'STAFFING-LEAVE']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $night = HrShift::query()->create($scope + ['code' => 'LEAVE-NIGHT', 'name' => 'Overnight', 'start_time' => '22:00', 'end_time' => '06:00']);
+            $untilMidnight = HrShift::query()->create($scope + ['code' => 'LEAVE-MIDNIGHT', 'name' => 'Until midnight', 'start_time' => '20:00', 'end_time' => '00:00']);
+            $day = HrShift::query()->create($scope + ['code' => 'LEAVE-DAY', 'name' => 'Day shift', 'start_time' => '08:00', 'end_time' => '16:00']);
+            $type = HrLeaveType::query()->create($scope + ['code' => 'STAFFING-UNPAID', 'name' => 'Unpaid', 'is_paid' => false]);
+            $absent = $this->createEmployee($tenantId, $org, 'Absent staff', 'LEAVE-ABSENT');
+            $cover = $this->createEmployee($tenantId, $org, 'Cover staff', 'LEAVE-COVER', $userId);
+            $requester = $this->createEmployee($tenantId, $org, 'Swap requester', 'LEAVE-REQUESTER');
+            $target = $this->createEmployee($tenantId, $org, 'Swap peer', 'LEAVE-TARGET');
+
+            foreach ([[$requester, $untilMidnight, '2027-01-14'], [$requester, $day, '2027-01-15'],
+                [$target, $night, '2027-01-21'], [$target, $day, '2027-01-22']] as [$employee, $shift, $date]) {
+                $this->postJson('/api/v1/hr/shift-assignments', $scope + [
+                    'employee_id' => $employee->id, 'shift_id' => $shift->id, 'assignment_type' => 'specific_date', 'start_date' => $date,
+                ])->assertCreated();
+            }
+            $coverId = $this->postJson('/api/v1/hr/shift-reallocations', $scope + [
+                'absent_employee_id' => $absent->id, 'cover_employee_id' => $cover->id,
+                'shift_id' => $night->id, 'reallocation_date' => '2027-01-07',
+            ])->assertCreated()->json('data.id');
+            $service = app(ShiftRosterService::class);
+            $swap = $service->requestSwap($tenantId, new ShiftSwapData(
+                requesterEmployeeId: $requester->id, targetEmployeeId: $target->id,
+                swapDate: '2027-01-14', targetSwapDate: '2027-01-21', reason: 'Approved before leave', organizationUnitId: $org,
+            ));
+            $swap = $service->managerActionSwap($service->peerActionSwap($swap, $target->id, true), $userId, true);
+            $coverPath = "/api/v1/hr/shift-reallocations/{$coverId}?".http_build_query($scope);
+            $swapPath = "/api/v1/hr/shift-swaps/{$swap->id}?".http_build_query($scope);
+
+            foreach ([[$cover, '2027-01-07'], [$requester, '2027-01-15'], [$target, '2027-01-22']] as [$employee, $date]) {
+                $id = $this->postJson('/api/v1/hr/leave-requests', $scope + [
+                    'employee_id' => $employee->id, 'leave_type_id' => $type->id,
+                    'start_date' => $date, 'end_date' => $date, 'reason' => 'Staffing test leave',
+                ])->assertCreated()->json('data.id');
+                if ($employee->is($cover)) {
+                    $coverLeaveId = $id;
+                    $this->getJson($coverPath)->assertOk()->assertJsonPath('data.staffing_issues', []);
+                }
+                $this->patchJson("/api/v1/hr/leave-requests/{$id}/action", $scope + [
+                    'expected_version' => 1, 'approve' => true,
+                ])->assertOk();
+            }
+
+            $this->getJson($coverPath)->assertOk()->assertJsonPath('data.staffing_issues', ['cover_unavailable'])
+                ->assertJsonMissing(['reason' => 'Staffing test leave']);
+            $this->getJson($swapPath)->assertOk()->assertJsonPath('data.staffing_issues', ['requester_unavailable'])
+                ->assertJsonPath('data.status', 'manager_approved')->assertJsonPath('data.row_version', $swap->row_version);
+            foreach ([[$absent, '2027-01-07', 'cover_unavailable'], [$target, '2027-01-21', 'requester_unavailable']] as [$employee, $date, $warning]) {
+                $query = http_build_query($scope + ['employee_ids' => [$employee->id], 'start_date' => $date, 'end_date' => $date]);
+                $this->getJson('/api/v1/hr/roster?'.$query)->assertOk()->assertJsonPath("data.0.days.{$date}.staffing_issues", [$warning]);
+            }
+
+            $this->postJson("/api/v1/hr/leave-requests/{$coverLeaveId}/cancel", $scope + [
+                'expected_version' => 2, 'reason' => 'Employee is available again',
+            ])->assertOk();
+            $this->getJson($coverPath)->assertOk()->assertJsonPath('data.staffing_issues', []);
+
+            $oldLeave = $cover->leaveRequests()->create($scope + [
+                'leave_type_id' => $type->id, 'start_date' => '2027-01-06', 'end_date' => '2027-01-08',
+                'total_days' => '1.00', 'status' => LeaveRequestStatus::Approved, 'reason' => 'Recorded leave before the cover shift',
+            ]);
+            $oldLeave->days()->create(['tenant_id' => $tenantId, 'leave_date' => '2027-01-06', 'days' => '1.00', 'is_paid' => false]);
+            $this->getJson($coverPath)->assertOk()->assertJsonPath('data.staffing_issues', []);
+            $cover->leaveRequests()->create($scope + [
+                'leave_type_id' => $type->id, 'start_date' => '2027-01-08', 'end_date' => '2027-01-08',
+                'total_days' => '1.00', 'status' => LeaveRequestStatus::Approved, 'reason' => 'Legacy request without recorded days',
+            ]);
+            $this->getJson($coverPath)->assertOk()->assertJsonPath('data.staffing_issues', ['cover_unavailable']);
+
+            $this->postJson("/api/v1/hr/shift-swaps/{$swap->id}/reversal", $scope + [
+                'expected_version' => $swap->row_version, 'reason' => 'Arrange coverage for the approved leave',
+            ])->assertCreated()->assertJsonPath('data.reversal.requester_restored', true)->assertJsonPath('data.reversal.target_restored', true);
+            $this->getJson($swapPath)->assertOk()->assertJsonPath('data.staffing_issues', []);
+            $midnightCover = $this->postJson('/api/v1/hr/shift-reallocations', $scope + [
+                'absent_employee_id' => $absent->id, 'cover_employee_id' => $target->id,
+                'shift_id' => $untilMidnight->id, 'reallocation_date' => '2027-01-21',
+            ])->assertCreated()->json('data.id');
+            $this->getJson("/api/v1/hr/shift-reallocations/{$midnightCover}?".http_build_query($scope))
+                ->assertOk()->assertJsonPath('data.staffing_issues', []);
+        });
+    }
+
+    public function test_saved_cover_and_swaps_follow_updated_employee_availability(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $this->travelTo(now()->setDate(2027, 1, 4));
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'staffing-availability@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Availability review', 'code' => 'STAFF-AVAIL']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            OrganizationUnitConfigurationValue::query()->create($scope + [
+                'key' => 'localization.timezone', 'definition_version' => 1, 'value' => json_encode('Asia/Colombo', JSON_THROW_ON_ERROR), 'value_type' => 'string',
+            ]);
+            $night = HrShift::query()->create($scope + ['code' => 'AVAIL-NIGHT', 'name' => 'Overnight', 'start_time' => '22:00', 'end_time' => '06:00']);
+            $day = HrShift::query()->create($scope + ['code' => 'AVAIL-DAY', 'name' => 'Day shift', 'start_time' => '08:00', 'end_time' => '16:00']);
+            $absent = $this->createEmployee($tenantId, $org, 'Absent', 'AVAIL-ABSENT');
+            $cover = $this->createEmployee($tenantId, $org, 'Cover', 'AVAIL-COVER');
+            $requester = $this->createEmployee($tenantId, $org, 'Requester', 'AVAIL-REQUESTER');
+            $target = $this->createEmployee($tenantId, $org, 'Target', 'AVAIL-TARGET');
+            $base = '/api/v1/hr/shift-reallocations';
+            $payload = $scope + ['absent_employee_id' => $absent->id, 'cover_employee_id' => $cover->id, 'shift_id' => $night->id];
+            $coverId = $this->postJson($base, $payload + ['reallocation_date' => '2027-01-07'])->assertCreated()->json('data.id');
+            $coverPath = "{$base}/{$coverId}?".http_build_query($scope);
+
+            foreach ([[$requester, $day, '2027-01-14'], [$target, $night, '2027-01-21']] as [$employee, $shift, $date]) {
+                $this->postJson('/api/v1/hr/shift-assignments', $scope + [
+                    'employee_id' => $employee->id, 'shift_id' => $shift->id, 'assignment_type' => 'specific_date', 'start_date' => $date,
+                ])->assertCreated();
+            }
+            $service = app(ShiftRosterService::class);
+            $swap = $service->requestSwap($tenantId, new ShiftSwapData(
+                requesterEmployeeId: $requester->id, targetEmployeeId: $target->id,
+                swapDate: '2027-01-14', targetSwapDate: '2027-01-21', reason: 'Approved before availability changed', organizationUnitId: $org,
+            ));
+            $swap = $service->managerActionSwap($service->peerActionSwap($swap, $target->id, true), $userId, true);
+            $swapPath = "/api/v1/hr/shift-swaps/{$swap->id}?".http_build_query($scope);
+            $recordAvailability = function (HrEmployee $employee, array $entry) use ($scope): void {
+                $this->postJson("/api/v1/hr/employees/{$employee->id}/availability", $scope + $entry + [
+                    'row_version' => $employee->refresh()->row_version, 'availability_status' => 'unavailable', 'reason' => 'Private availability details',
+                ])->assertCreated();
+            };
+
+            $recordAvailability($cover, ['availability_date' => '2027-01-08']);
+            $this->getJson($coverPath)->assertOk()->assertJsonPath('data.staffing_issues', ['cover_unavailable'])
+                ->assertJsonMissing(['reason' => 'Private availability details']);
+            $query = http_build_query($scope + ['employee_ids' => [$absent->id], 'start_date' => '2027-01-07', 'end_date' => '2027-01-07']);
+            $this->getJson('/api/v1/hr/roster?'.$query)->assertOk()->assertJsonPath('data.0.days.2027-01-07.staffing_issues', ['cover_unavailable']);
+
+            $recordAvailability($cover, ['availability_date' => '2027-01-08', 'availability_status' => 'available']);
+            $recordAvailability($cover, ['starts_at' => '2027-01-08 06:00:01', 'ends_at' => '2027-01-08 08:00:00']);
+            $this->getJson($coverPath)->assertOk()->assertJsonPath('data.staffing_issues', []);
+            $this->patchJson("{$base}/{$coverId}", $scope + ['expected_version' => 1, 'notes' => 'Available through end of shift'])
+                ->assertOk()->assertJsonPath('data.row_version', 2);
+            $recordAvailability($cover, ['starts_at' => '2027-01-08 06:00:00', 'ends_at' => '2027-01-08 08:00:00']);
+            $this->getJson($coverPath)->assertOk()->assertJsonPath('data.staffing_issues', ['cover_unavailable']);
+
+            $recordAvailability($requester, ['starts_at' => '2027-01-15 05:45:00', 'ends_at' => '2027-01-15 06:15:00']);
+            $recordAvailability($target, ['starts_at' => '2027-01-21 16:00:01', 'ends_at' => '2027-01-21 17:00:00']);
+            $this->getJson($swapPath)->assertOk()->assertJsonPath('data.staffing_issues', ['requester_unavailable'])
+                ->assertJsonPath('data.status', 'manager_approved')->assertJsonPath('data.row_version', $swap->row_version);
+
+            $this->travelTo(now()->setDate(2027, 1, 22));
+            $this->getJson($swapPath)->assertOk()->assertJsonPath('data.staffing_issues', []);
+        });
+    }
+
+    public function test_only_managers_can_reverse_approved_swaps_and_restored_shifts_must_fit(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $manage = true;
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnUsing(static function () use (&$manage): bool {
+            return $manage;
+        });
+        $tenantId = $this->tenant();
+        $this->travelTo(now()->setDate(2026, 12, 19));
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId, &$manage): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'swap-reversal@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Swap reversal', 'code' => 'SWAP-REVERSE']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $requester = $this->createEmployee($tenantId, $org, 'Requester', 'RESTORE-A');
+            $target = $this->createEmployee($tenantId, $org, 'Target', 'RESTORE-B');
+            $early = HrShift::query()->create($scope + ['code' => 'RESTORE-E', 'name' => 'Early', 'start_time' => '05:00', 'end_time' => '13:00']);
+            $day = HrShift::query()->create($scope + ['code' => 'RESTORE-D', 'name' => 'Day', 'start_time' => '08:00', 'end_time' => '16:00']);
+            $night = HrShift::query()->create($scope + ['code' => 'RESTORE-N', 'name' => 'Night', 'start_time' => '22:00', 'end_time' => '06:00']);
+            $assignments = '/api/v1/hr/shift-assignments';
+            foreach ([[$requester, $early, '2027-01-14'], [$target, $day, '2027-01-21']] as [$employee, $shift, $date]) {
+                $this->postJson($assignments, $scope + [
+                    'employee_id' => $employee->id, 'shift_id' => $shift->id, 'assignment_type' => 'specific_date', 'start_date' => $date,
+                ])->assertCreated();
+            }
+            $roster = app(ShiftRosterService::class);
+            $request = new ShiftSwapData($requester->id, $target->id, '2027-01-14', '2027-01-21', 'Swap fixture', organizationUnitId: $org);
+            $swap = $roster->requestSwap($tenantId, $request);
+            $swap = $roster->managerActionSwap($roster->peerActionSwap($swap, $target->id, true), $userId, true, 'Original approval');
+            $version = $swap->row_version;
+            $protected = $swap->only(['status', 'manager_notes', 'manager_actioned_by', 'manager_actioned_at']);
+            $hours = $swap->schedule()->firstOrFail()->getAttributes();
+            $nightAssignment = $this->postJson($assignments, $scope + [
+                'employee_id' => $requester->id, 'shift_id' => $night->id, 'assignment_type' => 'specific_date', 'start_date' => '2027-01-13',
+            ])->assertCreated()->json('data.id');
+            $approvePath = "/api/v1/hr/shift-swaps/{$swap->id}/reversal";
+            $input = $scope + ['expected_version' => $version, 'reason' => 'Staffing arrangement changed'];
+            $manage = false;
+            $this->postJson($approvePath, $input)->assertForbidden();
+            $manage = true;
+            $this->postJson($approvePath, array_replace($input, ['expected_version' => $version + 1]))->assertConflict();
+            $this->postJson($approvePath, $input)->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->assertFalse($swap->reversal()->exists());
+            $this->assertSame($version, $swap->fresh()->row_version);
+
+            $this->deleteJson("{$assignments}/{$nightAssignment}", $scope + ['expected_version' => 1, 'reason' => 'Correct overnight handoff'])->assertOk();
+            $this->postJson($approvePath, $input)->assertCreated()->assertJsonPath('data.row_version', $version + 1)
+                ->assertJsonPath('data.reversal.requester_restored', true)->assertJsonPath('data.reversal.target_restored', true)
+                ->assertJsonPath('data.reversal.reason', 'Staffing arrangement changed');
+            $this->postJson($approvePath, $input)->assertConflict();
+            $this->postJson($approvePath, array_replace($input, ['expected_version' => $version + 1]))->assertUnprocessable();
+            $this->assertEquals($protected, $swap->fresh()->only(array_keys($protected)));
+            $this->assertSame($hours, $swap->schedule()->firstOrFail()->getAttributes());
+            $this->assertSame($early->id, $roster->resolveShift($tenantId, $requester->id, '2027-01-14')->shift->id);
+            $this->assertSame($day->id, $roster->resolveRosterBatch($tenantId, [$target->id], '2027-01-21', '2027-01-21')[$target->id]['2027-01-21']->shift->id);
+            $second = $roster->requestSwap($tenantId, $request);
+            $this->assertSame(ShiftSwapStatus::PendingPeer, $second->status);
+            $second = $roster->managerActionSwap($roster->peerActionSwap($second, $target->id, true), $userId, true);
+            $attendance = $requester->attendanceRecords()->create($scope + [
+                'attendance_date' => '2027-01-14', 'lock_status' => 'finalized', 'shift_id' => $day->id,
+            ]);
+            $this->postJson("/api/v1/hr/shift-swaps/{$second->id}/reversal", $scope + [
+                'expected_version' => $second->row_version, 'reason' => 'Attendance already finalized for the requester',
+            ])->assertCreated()->assertJsonPath('data.reversal.requester_restored', false)->assertJsonPath('data.reversal.target_restored', true);
+            $this->assertSame('swap', $roster->resolveShift($tenantId, $requester->id, '2027-01-14')->resolutionSource);
+            $this->assertSame($day->id, $attendance->refresh()->shift_id);
+        });
+    }
+
+    public function test_reallocation_edits_and_removal_reject_conflicting_restored_shifts(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'reallocation-handoffs@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Reallocation handoffs', 'code' => 'REALLOC-HANDOFFS']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $absent = $this->createEmployee($tenantId, $org, 'Absent', 'REALLOC-ABSENT');
+            $cover = $this->createEmployee($tenantId, $org, 'Original cover', 'REALLOC-COVER');
+            $replacement = $this->createEmployee($tenantId, $org, 'Replacement', 'REALLOC-NEW');
+            $night = HrShift::query()->create($scope + ['code' => 'REALLOC-NIGHT', 'name' => 'Overnight', 'start_time' => '22:00', 'end_time' => '06:00']);
+            $early = HrShift::query()->create($scope + ['code' => 'REALLOC-EARLY', 'name' => 'Early', 'start_time' => '05:00', 'end_time' => '13:00']);
+            $handoff = HrShift::query()->create($scope + ['code' => 'REALLOC-HANDOFF', 'name' => 'Handoff', 'start_time' => '06:00', 'end_time' => '14:00']);
+            $assignments = '/api/v1/hr/shift-assignments';
+            $reallocations = '/api/v1/hr/shift-reallocations';
+
+            $this->postJson($assignments, $scope + ['employee_id' => $cover->id, 'shift_id' => $night->id, 'assignment_type' => 'specific_date', 'start_date' => '2027-01-07'])->assertCreated();
+            $id = $this->postJson($reallocations, $scope + [
+                'absent_employee_id' => $absent->id, 'cover_employee_id' => $cover->id, 'shift_id' => $handoff->id, 'reallocation_date' => '2027-01-08',
+            ])->assertCreated()->json('data.id');
+            $earlyAssignment = $this->postJson($assignments, $scope + [
+                'employee_id' => $cover->id, 'shift_id' => $early->id, 'assignment_type' => 'specific_date', 'start_date' => '2027-01-08',
+            ])->assertCreated()->json('data.id');
+            $url = "{$reallocations}/{$id}";
+            $version = $scope + ['expected_version' => 1];
+            $conflict = 'The roster change would overlap a scheduled shift across 2027-01-07 and 2027-01-08.';
+            $this->patchJson($url, $version + ['cover_employee_id' => $replacement->id, 'notes' => 'Rejected draft'])
+                ->assertUnprocessable()->assertJsonPath('errors.schedule.0', $conflict);
+            $this->patchJson($url, $version + ['reallocation_date' => '2027-01-09'])->assertUnprocessable()->assertJsonPath('errors.schedule.0', $conflict);
+            $this->deleteJson($url, $version)->assertUnprocessable()->assertJsonPath('errors.schedule.0', $conflict);
+            $this->getJson($url.'?'.http_build_query($scope))->assertOk()->assertJsonPath('data.cover_employee_id', $cover->id)
+                ->assertJsonPath('data.row_version', 1)->assertJsonPath('data.notes', null)->assertJsonPath('data.reallocation_date', '2027-01-08');
+
+            $this->patchJson("{$assignments}/{$earlyAssignment}", $version + [
+                'is_custom_timing' => true, 'custom_start_time' => '06:00', 'custom_end_time' => '13:00',
+            ])->assertOk();
+            $this->patchJson($url, $version + ['cover_employee_id' => $replacement->id])->assertOk()->assertJsonPath('data.row_version', 2);
+            $this->deleteJson($url, $version)->assertConflict();
+            $this->deleteJson($url, $scope + ['expected_version' => 2])->assertNoContent();
+
+            $this->postJson($assignments, $scope + ['employee_id' => $absent->id, 'shift_id' => $night->id, 'assignment_type' => 'specific_date', 'start_date' => '2027-01-14'])->assertCreated();
+            $second = $this->postJson($reallocations, $scope + [
+                'absent_employee_id' => $absent->id, 'cover_employee_id' => $cover->id, 'shift_id' => $handoff->id, 'reallocation_date' => '2027-01-15',
+            ])->assertCreated()->json('data.id');
+            $this->postJson($assignments, $scope + [
+                'employee_id' => $absent->id, 'shift_id' => $early->id, 'assignment_type' => 'specific_date', 'start_date' => '2027-01-15',
+            ])->assertCreated();
+            $absentConflict = 'The roster change would overlap a scheduled shift across 2027-01-14 and 2027-01-15.';
+            $this->patchJson("{$reallocations}/{$second}", $version + ['absent_employee_id' => $replacement->id])
+                ->assertUnprocessable()->assertJsonPath('errors.schedule.0', $absentConflict);
+            $this->deleteJson("{$reallocations}/{$second}", $version)->assertUnprocessable()->assertJsonPath('errors.schedule.0', $absentConflict);
+        });
+    }
+
+    public function test_shift_cover_changes_respect_closed_attendance_and_finalized_records(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $this->travelTo(now()->setDate(2027, 1, 23)->startOfDay());
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'closed-cover@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Closed cover', 'code' => 'CLOSED-COVER']);
+            $otherOrg = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Other cover', 'code' => 'OTHER-COVER']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $absent = $this->createEmployee($tenantId, $org, 'Absent', 'CLOSED-ABSENT');
+            $cover = $this->createEmployee($tenantId, $org, 'Cover', 'CLOSED-COVER');
+            $shift = HrShift::query()->create($scope + ['code' => 'PROTECTED-COVER', 'name' => 'Day shift', 'start_time' => '09:00', 'end_time' => '17:00']);
+            $coverPath = '/api/v1/hr/shift-reallocations';
+            $payload = $scope + ['absent_employee_id' => $absent->id, 'cover_employee_id' => $cover->id, 'shift_id' => $shift->id];
+            $closedDate = '2027-01-20';
+            $openDate = '2027-01-21';
+            $protected = $this->postJson($coverPath, $payload + ['reallocation_date' => $closedDate])->assertCreated()->json('data.id');
+
+            $this->postJson('/api/v1/hr/attendance/lock', $scope + ['start_date' => $closedDate, 'end_date' => $closedDate])->assertOk();
+            $this->postJson('/api/v1/hr/attendance/lock', ['tenant_id' => $tenantId, 'organization_unit_id' => $otherOrg,
+                'start_date' => $openDate, 'end_date' => $openDate])->assertOk();
+            $open = $this->postJson($coverPath, $payload + ['reallocation_date' => $openDate])->assertCreated()->json('data.id');
+
+            $version = $scope + ['expected_version' => 1];
+            $this->patchJson("{$coverPath}/{$protected}", $version + ['reallocation_date' => '2027-01-22'])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->deleteJson("{$coverPath}/{$protected}", $version)
+                ->assertUnprocessable()->assertJsonPath('errors.schedule.0', "Attendance for {$closedDate} is finalized. Shift cover can only be changed on dates with open attendance.");
+            $this->patchJson("{$coverPath}/{$open}", $version + ['reallocation_date' => $closedDate])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->postJson($coverPath, $payload + ['reallocation_date' => $closedDate])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+
+            $this->getJson("{$coverPath}/{$protected}?".http_build_query($scope))
+                ->assertOk()->assertJsonPath('data.row_version', 1)->assertJsonPath('data.reallocation_date', $closedDate)->assertJsonPath('data.attendance_finalized', true);
+            $this->getJson($coverPath.'?'.http_build_query($scope))->assertOk()
+                ->assertJsonPath('data.0.attendance_finalized', false)->assertJsonPath('data.1.attendance_finalized', true);
+            $this->assertSame('reallocation', app(ShiftRosterService::class)->resolveShift($tenantId, $cover->id, $closedDate)->resolutionSource);
+            $this->deleteJson("{$coverPath}/{$open}", $version)->assertNoContent();
+
+            $cover->attendanceRecords()->create($scope + ['attendance_date' => '2027-01-22', 'shift_id' => $shift->id, 'lock_status' => 'finalized']);
+            $this->postJson($coverPath, $payload + ['reallocation_date' => '2027-01-22'])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $absent->update(['organization_unit_id' => $otherOrg]);
+            $cover->update(['organization_unit_id' => $otherOrg]);
+            $this->deleteJson("{$coverPath}/{$protected}", $version)->assertUnprocessable()->assertJsonValidationErrors('schedule');
+        });
+    }
+
+    public function test_closed_attendance_preserves_assignments_and_blocks_swap_approval(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $this->travelTo(now()->setDate(2027, 1, 28));
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'closed-schedule@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Closed schedules', 'code' => 'CLOSED-SCHEDULE']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $version = $scope + ['expected_version' => 1];
+            $requester = $this->createEmployee($tenantId, $org, 'Requester', 'CLOSED-REQUEST');
+            $peer = $this->createEmployee($tenantId, $org, 'Peer', 'CLOSED-PEER');
+            $recurringEmployee = $this->createEmployee($tenantId, $org, 'Recurring', 'CLOSED-RECURRING');
+            $early = HrShift::query()->create($scope + ['code' => 'CLOSED-EARLY', 'name' => 'Early', 'start_time' => '07:00', 'end_time' => '15:00']);
+            $late = HrShift::query()->create($scope + ['code' => 'CLOSED-LATE', 'name' => 'Late', 'start_time' => '12:00', 'end_time' => '20:00']);
+            $assignments = '/api/v1/hr/shift-assignments';
+            $closedDate = '2027-01-18';
+            $openDate = '2027-01-21';
+            $specific = $this->postJson($assignments, $scope + [
+                'employee_id' => $requester->id, 'shift_id' => $early->id, 'assignment_type' => 'specific_date', 'start_date' => $closedDate,
+            ])->assertCreated()->json('data.id');
+            $this->postJson($assignments, $scope + [
+                'employee_id' => $peer->id, 'shift_id' => $late->id, 'assignment_type' => 'specific_date', 'start_date' => $openDate,
+            ])->assertCreated();
+            $recurring = $this->postJson($assignments, $scope + [
+                'employee_id' => $recurringEmployee->id, 'shift_id' => $early->id, 'assignment_type' => 'recurring',
+                'day_of_week' => 1, 'start_date' => '2027-01-11', 'end_date' => '2027-02-01',
+            ])->assertCreated()->json('data.id');
+            $roster = app(ShiftRosterService::class);
+            $swap = $roster->requestSwap($tenantId, new ShiftSwapData(
+                requesterEmployeeId: $requester->id, targetEmployeeId: $peer->id, swapDate: $closedDate, targetSwapDate: $openDate,
+                reason: 'Requested before close', organizationUnitId: $org,
+            ));
+            $swap = $roster->peerActionSwap($swap, $peer->id, true);
+            $swapPath = "/api/v1/hr/shift-swaps/{$swap->id}";
+
+            $this->postJson('/api/v1/hr/attendance/lock', $scope + ['start_date' => $closedDate, 'end_date' => $closedDate])->assertOk()
+                ->assertJsonPath('data.locked_count', 0);
+            $this->getJson($swapPath.'?'.http_build_query($scope))->assertOk()
+                ->assertJsonPath('data.actions.approval_blocked', true)->assertJsonPath('data.actions.review', true);
+            $decision = $scope + ['expected_version' => $swap->row_version];
+            $this->patchJson($swapPath.'/manager-action', $decision + ['approve' => true])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->assertSame(ShiftSwapStatus::PeerAccepted, $swap->refresh()->status);
+            $this->patchJson($swapPath.'/manager-action', $decision + ['approve' => false])
+                ->assertOk()->assertJsonPath('data.status', 'manager_rejected');
+
+            $this->deleteJson("{$assignments}/{$specific}", $version + ['reason' => 'Cancel closed commitment'])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->patchJson("{$assignments}/{$specific}", $version + ['start_date' => '2027-01-19'])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->postJson($assignments, $scope + [
+                'employee_id' => $peer->id, 'shift_id' => $late->id, 'assignment_type' => 'specific_date', 'start_date' => $closedDate,
+            ])->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->patchJson("{$assignments}/{$recurring}", $version + ['end_date' => $closedDate])
+                ->assertOk()->assertJsonPath('data.row_version', 2);
+            $this->deleteJson("{$assignments}/{$recurring}", $scope + ['expected_version' => 2, 'reason' => 'Cancel recurring shift'])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->assertSame($early->id, $roster->resolveShift($tenantId, $requester->id, $closedDate)->shift?->id);
+            $this->assertSame($early->id, $roster->resolveShift($tenantId, $recurringEmployee->id, $closedDate)->shift?->id);
+            $this->assertSame('rest_day', $roster->resolveShift($tenantId, $recurringEmployee->id, '2027-01-25')->resolutionSource);
+        });
+    }
+
+    public function test_removing_cover_refreshes_open_attendance_created_by_approved_leave(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $this->travelTo(now()->setDate(2027, 1, 28));
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'cover-attendance-refresh@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Cover attendance', 'code' => 'COVER-ATTEND']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $original = $this->createEmployee($tenantId, $org, 'Original', 'REFRESH-ORIGINAL');
+            $cover = $this->createEmployee($tenantId, $org, 'Cover', 'REFRESH-COVER');
+            $night = HrShift::query()->create($scope + ['code' => 'REFRESH-NIGHT', 'name' => 'Night shift', 'start_time' => '22:00', 'end_time' => '06:00']);
+            $type = HrLeaveType::query()->create($scope + ['code' => 'REFRESH-UNPAID', 'name' => 'Unpaid leave', 'is_paid' => false]);
+            $date = '2027-01-19';
+            $roster = app(ShiftRosterService::class);
+            $roster->assignShift($tenantId, new ShiftAssignmentData(
+                employeeId: $original->id, shiftId: $night->id, assignmentType: ShiftAssignmentType::SpecificDate,
+                startDate: $date, organizationUnitId: $org,
+            ));
+            $engine = app(AttendanceCalculationEngine::class);
+            $originalAttendance = $engine->recalculateDailyRecord($tenantId, $original->id, $date);
+            $reallocation = $this->postJson('/api/v1/hr/shift-reallocations', $scope + [
+                'absent_employee_id' => $original->id, 'cover_employee_id' => $cover->id, 'shift_id' => $night->id, 'reallocation_date' => $date,
+            ])->assertCreated()->json('data.id');
+            $this->assertSame(0, $originalAttendance->refresh()->scheduled_minutes);
+            $leave = $this->postJson('/api/v1/hr/leave-requests', $scope + [
+                'employee_id' => $cover->id, 'leave_type_id' => $type->id, 'start_date' => $date, 'end_date' => $date, 'reason' => 'Booked leave',
+            ])->assertCreated()->json('data.id');
+            $this->patchJson("/api/v1/hr/leave-requests/{$leave}/action", $scope + ['expected_version' => 1, 'approve' => true])->assertOk();
+            $record = $cover->attendanceRecords()->where('attendance_date', $date)->sole();
+            $this->assertSame($night->id, $record->shift_id);
+            $this->assertSame(480, $record->scheduled_minutes);
+            $attendancePath = "/api/v1/hr/attendance/records/{$record->id}";
+            $this->postJson($attendancePath.'/direct-adjust', $scope + [
+                'expected_version' => $record->row_version, 'new_status' => 'present', 'new_worked_minutes' => 300,
+                'new_overtime_minutes' => 0, 'adjustment_reason' => 'Verified work log',
+            ])->assertCreated();
+            $coverPath = "/api/v1/hr/shift-reallocations/{$reallocation}";
+            $this->deleteJson($coverPath, $scope + ['expected_version' => 1])->assertUnprocessable()
+                ->assertJsonPath('errors.schedule.0', "Attendance for {$date} has an approved manual correction. Its scheduled shift cannot be changed.");
+            $this->assertSame(300, $record->refresh()->total_worked_minutes);
+            $this->assertSame('reallocation', $roster->resolveShift($tenantId, $cover->id, $date)->resolutionSource);
+            $this->postJson($attendancePath.'/use-recorded-punches', $scope + [
+                'expected_version' => $record->row_version, 'reason' => 'Reconcile the recorded schedule',
+            ])->assertOk();
+            $oldVersion = $record->refresh()->row_version;
+            $this->deleteJson($coverPath, $scope + ['expected_version' => 1])->assertNoContent();
+
+            $this->assertNull($record->refresh()->shift_id);
+            $this->assertSame(0, $record->scheduled_minutes);
+            $this->assertGreaterThan($oldVersion, $record->row_version);
+            $this->assertSame($night->id, $originalAttendance->refresh()->shift_id);
+            $this->assertSame(480, $originalAttendance->scheduled_minutes);
+            $this->assertSame(LeaveRequestStatus::Approved, HrLeaveRequest::query()->findOrFail($leave)->status);
+        });
+    }
+
+    public function test_swap_approval_and_reversal_refresh_existing_open_attendance(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $this->travelTo(now()->setDate(2027, 1, 5));
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'swap-attendance-refresh@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Swap attendance', 'code' => 'SWAP-ATTEND']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $requester = $this->createEmployee($tenantId, $org, 'Requester', 'REFRESH-SWAP-REQUESTER');
+            $peer = $this->createEmployee($tenantId, $org, 'Peer', 'REFRESH-SWAP-PEER');
+            $early = HrShift::query()->create($scope + ['code' => 'REFRESH-SWAP-EARLY', 'name' => 'Early', 'start_time' => '07:00', 'end_time' => '15:00']);
+            $late = HrShift::query()->create($scope + ['code' => 'REFRESH-SWAP-LATE', 'name' => 'Late', 'start_time' => '12:00', 'end_time' => '18:00']);
+            $requesterDate = '2027-01-14';
+            $peerDate = '2027-01-21';
+            $roster = app(ShiftRosterService::class);
+            $engine = app(AttendanceCalculationEngine::class);
+            $requesterRecord = $engine->recalculateDailyRecord($tenantId, $requester->id, $requesterDate);
+            foreach ([[$requester, $early, $requesterDate], [$peer, $late, $peerDate]] as [$employee, $shift, $date]) {
+                $roster->assignShift($tenantId, new ShiftAssignmentData(
+                    employeeId: $employee->id, shiftId: $shift->id, assignmentType: ShiftAssignmentType::SpecificDate,
+                    startDate: $date, organizationUnitId: $org,
+                ));
+            }
+            $this->assertSame($early->id, $requesterRecord->refresh()->shift_id);
+            $peerRecord = $engine->recalculateDailyRecord($tenantId, $peer->id, $peerDate);
+            $swap = $roster->requestSwap($tenantId, new ShiftSwapData(
+                requesterEmployeeId: $requester->id, targetEmployeeId: $peer->id, swapDate: $requesterDate, targetSwapDate: $peerDate,
+                reason: 'Valid shift exchange', organizationUnitId: $org,
+            ));
+            $swap = $roster->peerActionSwap($swap, $peer->id, true);
+            $path = "/api/v1/hr/shift-swaps/{$swap->id}";
+            $newVersion = $this->patchJson($path.'/manager-action', $scope + ['expected_version' => $swap->row_version, 'approve' => true])
+                ->assertOk()->assertJsonPath('data.status', 'manager_approved')->json('data.row_version');
+            $this->assertSame($late->id, $requesterRecord->refresh()->shift_id);
+            $this->assertSame(360, $requesterRecord->scheduled_minutes);
+            $this->assertSame($early->id, $peerRecord->refresh()->shift_id);
+            $this->assertSame(480, $peerRecord->scheduled_minutes);
+
+            $this->postJson($path.'/reversal', $scope + ['expected_version' => $newVersion, 'reason' => 'Restore original shifts'])
+                ->assertCreated()->assertJsonPath('data.reversal.target_restored', true)->assertJsonPath('data.reversal.requester_restored', true);
+            $this->assertSame($early->id, $requesterRecord->refresh()->shift_id);
+            $this->assertSame(480, $requesterRecord->scheduled_minutes);
+            $this->assertSame($late->id, $peerRecord->refresh()->shift_id);
+            $this->assertSame(360, $peerRecord->scheduled_minutes);
+        });
+    }
+
+    public function test_shift_template_and_branch_break_changes_preserve_finalized_attendance(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $this->travelTo(now()->setDate(2027, 1, 23));
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'shift-settings-attendance@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $closedOrg = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Closed branch', 'code' => 'CLOSED-SHIFT']);
+            $openOrg = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Open branch', 'code' => 'OPEN-SHIFT']);
+            $closedScope = ['tenant_id' => $tenantId, 'organization_unit_id' => $closedOrg];
+            $openScope = ['tenant_id' => $tenantId, 'organization_unit_id' => $openOrg];
+            $closedEmployee = $this->createEmployee($tenantId, $closedOrg, 'Closed staff', 'CLOSED-SHIFT-STAFF');
+            $openEmployee = $this->createEmployee($tenantId, $openOrg, 'Open staff', 'OPEN-SHIFT-STAFF');
+            $shift = HrShift::query()->create(['tenant_id' => $tenantId, 'code' => 'SHARED-CLOSED', 'name' => 'Shared 8 hours', 'start_time' => '09:00', 'end_time' => '17:00']);
+            $date = '2027-01-18';
+            $roster = app(ShiftRosterService::class);
+            foreach ([$closedEmployee, $openEmployee] as $employee) {
+                $roster->assignShift($tenantId, new ShiftAssignmentData(
+                    employeeId: $employee->id, shiftId: $shift->id, assignmentType: ShiftAssignmentType::SpecificDate,
+                    startDate: $date, organizationUnitId: $employee->organization_unit_id,
+                ));
+            }
+            $shiftPath = "/api/v1/hr/shifts/{$shift->id}";
+            $breakPath = $shiftPath.'/breaks';
+            $break = $this->postJson($breakPath, $closedScope + ['name' => 'Existing break', 'duration_minutes' => 15])
+                ->assertCreated()->json('data.id');
+            $this->postJson('/api/v1/hr/attendance/lock', $closedScope + ['start_date' => $date, 'end_date' => $date])
+                ->assertOk()->assertJsonPath('data.locked_count', 0);
+            $this->patchJson($shiftPath, $closedScope + ['expected_version' => 1, 'end_time' => '18:00'])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->patchJson($shiftPath, $closedScope + ['expected_version' => 1, 'grace_in_minutes' => 25])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->patchJson($shiftPath, $closedScope + ['expected_version' => 1, 'name' => 'Shared day'])
+                ->assertOk()->assertJsonPath('data.row_version', 2);
+            $this->postJson($breakPath, $closedScope + ['name' => 'Another break', 'duration_minutes' => 20])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->patchJson("{$breakPath}/{$break}", $closedScope + ['expected_version' => 1, 'duration_minutes' => 25])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->deleteJson("{$breakPath}/{$break}", $closedScope + ['expected_version' => 1])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->patchJson("{$breakPath}/{$break}", $closedScope + ['expected_version' => 1, 'name' => 'Lunch break'])
+                ->assertOk()->assertJsonPath('data.row_version', 2)->assertJsonPath('data.duration_minutes', 15);
+
+            $engine = app(AttendanceCalculationEngine::class);
+            $engine->recordPunch($tenantId, new PunchData($openEmployee->id, PunchType::In, $date.' 09:00:00'));
+            $engine->recordPunch($tenantId, new PunchData($openEmployee->id, PunchType::Out, $date.' 17:00:00'));
+            $record = $openEmployee->attendanceRecords()->where('attendance_date', $date)->sole();
+            $this->assertSame(480, $record->total_worked_minutes);
+            $openBreak = $this->postJson($breakPath, $openScope + ['name' => 'Open branch break', 'duration_minutes' => 30])
+                ->assertCreated()->json('data.id');
+            $this->assertSame(450, $record->refresh()->total_worked_minutes);
+            $this->patchJson("{$breakPath}/{$openBreak}", $openScope + ['expected_version' => 1, 'is_paid' => true])->assertOk();
+            $this->assertSame(480, $record->refresh()->total_worked_minutes);
+            $this->assertSame(2, $record->punches()->count());
+            $this->assertSame('17:00:00', $roster->resolveShift($tenantId, $closedEmployee->id, $date)->hours()?->endTime);
+
+            $openShift = HrShift::query()->create($openScope + ['code' => 'CHANGE-OPEN', 'name' => 'Open shift', 'start_time' => '09:00', 'end_time' => '17:00']);
+            $nextDate = '2027-01-19';
+            $roster->assignShift($tenantId, new ShiftAssignmentData(
+                employeeId: $openEmployee->id, shiftId: $openShift->id, assignmentType: ShiftAssignmentType::SpecificDate,
+                startDate: $nextDate, organizationUnitId: $openOrg,
+            ));
+            $openRecord = $engine->recalculateDailyRecord($tenantId, $openEmployee->id, $nextDate);
+            $this->patchJson("/api/v1/hr/shifts/{$openShift->id}", $openScope + ['expected_version' => 1, 'end_time' => '18:00'])
+                ->assertOk()->assertJsonPath('data.row_version', 2);
+            $this->assertSame(540, $openRecord->refresh()->scheduled_minutes);
+        });
+    }
+
+    public function test_holiday_changes_check_both_dates_and_refresh_open_attendance(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $this->travelTo(now()->setDate(2027, 1, 25));
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'holiday-settings-attendance@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Holiday branch', 'code' => 'CLOSED-HOLIDAY']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $employee = $this->createEmployee($tenantId, $org, 'Holiday staff', 'CLOSED-HOLIDAY-STAFF');
+            $shift = HrShift::query()->create($scope + ['code' => 'HOL-ATTEND', 'name' => 'Day shift', 'start_time' => '09:00', 'end_time' => '17:00']);
+            $roster = app(ShiftRosterService::class);
+            $closed = '2027-01-18';
+            $open = '2027-01-19';
+            $roster->assignShift($tenantId, new ShiftAssignmentData(
+                employeeId: $employee->id, shiftId: $shift->id, assignmentType: ShiftAssignmentType::DateRange,
+                startDate: $closed, endDate: $open, organizationUnitId: $org,
+            ));
+            $calendar = $this->postJson('/api/v1/hr/holiday-calendars', $scope + [
+                'code' => 'ATTENDANCE-CALENDAR', 'name' => 'Attendance calendar', 'calendar_year' => 2027, 'is_default' => true,
+            ])->assertCreated()->json('data.id');
+            $path = "/api/v1/hr/holiday-calendars/{$calendar}/holidays";
+            $this->postJson('/api/v1/hr/attendance/lock', $scope + ['start_date' => $closed, 'end_date' => $closed])
+                ->assertOk()->assertJsonPath('data.locked_count', 0);
+            $this->postJson($path, $scope + ['name' => 'Closed insertion', 'holiday_date' => $closed])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $record = app(AttendanceCalculationEngine::class)->recalculateDailyRecord($tenantId, $employee->id, $open);
+            $holiday = $this->postJson($path, $scope + ['name' => 'Open insertion', 'holiday_date' => $open])
+                ->assertCreated()->json('data.id');
+            $this->assertSame('holiday', $record->refresh()->status->value);
+            $this->assertSame(0, $record->scheduled_minutes);
+            $holidayPath = "/api/v1/hr/holidays/{$holiday}";
+            $this->patchJson($holidayPath, $scope + ['expected_version' => 1, 'holiday_date' => $closed])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->assertSame('holiday', $record->refresh()->status->value);
+            $this->assertSame($shift->id, $roster->resolveShift($tenantId, $employee->id, $closed)->shift?->id);
+            $this->deleteJson($holidayPath, $scope + ['expected_version' => 1])->assertNoContent();
+            $this->assertSame($shift->id, $record->refresh()->shift_id);
+            $this->assertSame(480, $record->scheduled_minutes);
+        });
+    }
+
+    public function test_rotation_changes_preserve_finalized_dates_and_refresh_an_open_day_when_shortened(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $this->travelTo(now()->setDate(2027, 1, 23));
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'rotation-settings-attendance@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Rotation branch', 'code' => 'CLOSED-ROTATION']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $employee = $this->createEmployee($tenantId, $org, 'Rotation staff', 'CLOSED-ROTATION-STAFF');
+            $shift = HrShift::query()->create($scope + ['code' => 'ROT-ATTEND', 'name' => 'Day shift', 'start_time' => '09:00', 'end_time' => '17:00']);
+            $roster = app(ShiftRosterService::class);
+            $rotation = $roster->createRotation($tenantId, $scope + ['code' => 'ROT-CLOSED', 'name' => 'Daily rotation', 'cycle_days' => 1]);
+            $step = $roster->addRotationStep($rotation, 1, $shift->id);
+            $closed = '2027-01-18';
+            $open = '2027-01-19';
+            $assignment = $roster->assignRotation($tenantId, $employee->id, $rotation->id, $closed, $open, $org);
+            $record = app(AttendanceCalculationEngine::class)->recalculateDailyRecord($tenantId, $employee->id, $open);
+            $this->postJson('/api/v1/hr/attendance/lock', $scope + ['start_date' => $closed, 'end_date' => $closed])
+                ->assertOk()->assertJsonPath('data.locked_count', 0);
+            $rotationPath = "/api/v1/hr/shift-rotations/{$rotation->id}";
+            $assignmentPath = "/api/v1/hr/shift-rotation-assignments/{$assignment->id}";
+            $this->patchJson("{$rotationPath}/steps/{$step->id}", $scope + ['expected_version' => $step->row_version, 'shift_id' => null])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->patchJson($rotationPath, $scope + ['expected_version' => $rotation->refresh()->row_version, 'status' => 'inactive'])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->patchJson($assignmentPath, $scope + ['expected_version' => $assignment->row_version, 'anchor_date' => $open])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->deleteJson($assignmentPath, $scope + ['expected_version' => $assignment->row_version])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->patchJson($assignmentPath, $scope + ['expected_version' => $assignment->row_version, 'end_date' => $closed])
+                ->assertOk()->assertJsonPath('data.row_version', 2);
+            $this->assertSame($shift->id, $roster->resolveShift($tenantId, $employee->id, $closed)->shift?->id);
+            $this->assertNull($record->refresh()->shift_id);
+            $this->assertSame(0, $record->scheduled_minutes);
+        });
+    }
+
+    public function test_employee_transfer_preserves_the_finalized_day_in_its_original_workspace(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $this->travelTo(now()->setDate(2027, 1, 25));
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'finalized-roster-transfer@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $from = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Origin office', 'code' => 'ROSTER-ORIGIN']);
+            $to = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Destination office', 'code' => 'ROSTER-DESTINATION']);
+            $origin = ['tenant_id' => $tenantId, 'organization_unit_id' => $from];
+            $destination = ['tenant_id' => $tenantId, 'organization_unit_id' => $to];
+            foreach ([[$origin, 'Asia/Colombo'], [$destination, 'America/Los_Angeles']] as [$scope, $timezone]) {
+                OrganizationUnitConfigurationValue::query()->create($scope + [
+                    'key' => 'localization.timezone', 'definition_version' => 1, 'value' => json_encode($timezone, JSON_THROW_ON_ERROR), 'value_type' => 'string',
+                ]);
+            }
+            $department = HrDepartment::query()->create($origin + ['name' => 'Original department', 'code' => 'ROSTER-DEPT']);
+            $employee = $this->createEmployee($tenantId, $from, 'Transferred worker', 'ROSTER-MOVED');
+            $employee->update(['department_id' => $department->id]);
+            $shift = HrShift::query()->create($origin + ['code' => 'ROSTER-SAVED', 'name' => 'Recorded shift', 'start_time' => '22:00', 'end_time' => '06:00']);
+            $closed = '2027-01-18';
+            $open = '2027-01-19';
+            $roster = app(ShiftRosterService::class);
+            $roster->assignShift($tenantId, new ShiftAssignmentData(
+                employeeId: $employee->id, shiftId: $shift->id, assignmentType: ShiftAssignmentType::DateRange,
+                startDate: $closed, endDate: $open, organizationUnitId: $from,
+            ));
+            $calendar = HrHolidayCalendar::query()->create($destination + [
+                'name' => 'Destination calendar', 'code' => 'ROSTER-TRANSFER-HOLIDAYS', 'calendar_year' => 2027, 'is_default' => true,
+            ]);
+            foreach ([$closed, $open] as $date) {
+                $calendar->holidays()->create($destination + ['name' => 'Destination holiday', 'holiday_date' => $date]);
+            }
+            $attendance = app(AttendanceCalculationEngine::class);
+            $openRecord = $attendance->recalculateDailyRecord($tenantId, $employee->id, $open);
+            $this->postJson('/api/v1/hr/attendance/lock', $origin + ['start_date' => $closed, 'end_date' => $closed])->assertOk()
+                ->assertJsonPath('data.locked_count', 0);
+
+            $moved = app(EmployeeUpdateService::class)->update($employee, new UpdateEmployeeData(
+                rowVersion: $employee->refresh()->row_version, provided: ['organization_unit_id', 'department_id'],
+                organizationUnitId: $to,
+            ));
+            $this->assertSame($to, $moved->organization_unit_id);
+            $retainedShift = $roster->resolveShift($tenantId, $employee->id, $closed);
+            $this->assertSame('date_range', $retainedShift->resolutionSource);
+            $this->assertSame('2027-01-19 00:30:00', $retainedShift->scheduledEnd('America/Los_Angeles')?->utc()->toDateTimeString());
+            $this->assertSame('holiday', $roster->resolveShift($tenantId, $employee->id, $open)->resolutionSource);
+            $this->assertSame('holiday', $openRecord->refresh()->status->value);
+            $this->assertSame(0, $openRecord->scheduled_minutes);
+            $frozen = $employee->finalizedRosterDays()->sole();
+            $this->assertSame($from, $frozen->organization_unit_id);
+            $this->assertSame($department->id, $frozen->department_id);
+            $interval = ['start_date' => $closed, 'end_date' => $open, 'employee_ids' => [$employee->id]];
+            $this->getJson('/api/v1/hr/roster?'.http_build_query($origin + $interval + ['department_id' => $department->id]))
+                ->assertOk()->assertJsonPath("data.0.days.{$closed}.shift.code", 'ROSTER-SAVED')
+                ->assertJsonPath("data.0.days.{$closed}.finalized", true)->assertJsonMissingPath("data.0.days.{$open}");
+            $this->getJson('/api/v1/hr/roster?'.http_build_query($destination + $interval))
+                ->assertOk()->assertJsonMissingPath("data.0.days.{$closed}")->assertJsonPath("data.0.days.{$open}.source", 'holiday');
+            $searchDates = ['start_date' => $closed, 'end_date' => $open];
+            $this->getJson('/api/v1/hr/roster?'.http_build_query($origin + $searchDates + ['search' => 'Transferred worker']))
+                ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.employee.id', $employee->id)
+                ->assertJsonPath("data.0.days.{$closed}.finalized", true)->assertJsonMissingPath("data.0.days.{$open}");
+            $this->getJson('/api/v1/hr/roster?'.http_build_query($destination + $searchDates + ['search' => 'ROSTER-MOVED']))
+                ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.employee.id', $employee->id)
+                ->assertJsonMissingPath("data.0.days.{$closed}")->assertJsonPath("data.0.days.{$open}.source", 'holiday');
+            $this->getJson('/api/v1/hr/roster?'.http_build_query($origin + ['start_date' => $open, 'end_date' => $open, 'search' => 'ROSTER-MOVED']))
+                ->assertOk()->assertJsonCount(0, 'data');
+            $this->getJson('/api/v1/hr/roster?'.http_build_query($destination + ['start_date' => $closed, 'end_date' => $closed, 'search' => 'ROSTER-MOVED']))
+                ->assertOk()->assertJsonCount(0, 'data');
+            $this->getJson('/api/v1/hr/roster?'.http_build_query($origin + $searchDates + ['search' => 'Unrelated name']))
+                ->assertOk()->assertJsonCount(0, 'data');
+            $this->assertTrue(app(AttendancePeriodService::class)->includesAny($employee->refresh(), [$closed]));
+            // The origin's night shift already ended at 16:30 the previous day in the destination.
+            $punch = $attendance->recordPunch($tenantId, new PunchData(
+                employeeId: $employee->id, punchType: PunchType::In, punchTime: $open.'T05:00:00-08:00', organizationUnitId: $to,
+            ));
+            $this->assertSame($open, $punch->attendance_date->toDateString());
+            $this->assertSame($to, $punch->organization_unit_id);
+            $this->expectException(\LogicException::class);
+            $frozen->delete();
+        });
+    }
+
+    public function test_shortening_employment_preserves_finalized_roster_and_refreshes_open_attendance(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $this->travelTo(now()->setDate(2027, 1, 25));
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'finalized-roster-employment@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Former staff office', 'code' => 'ROSTER-FORMER']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $employee = $this->createEmployee($tenantId, $org, 'Former worker', 'ROSTER-ENDED');
+            $shift = HrShift::query()->create($scope + ['code' => 'ROSTER-FORMER', 'name' => 'Historical working day', 'start_time' => '09:00', 'end_time' => '17:00']);
+            $closed = '2027-01-18';
+            $open = '2027-01-19';
+            $roster = app(ShiftRosterService::class);
+            $roster->assignShift($tenantId, new ShiftAssignmentData(
+                employeeId: $employee->id, shiftId: $shift->id, assignmentType: ShiftAssignmentType::DateRange,
+                startDate: $closed, endDate: $open, organizationUnitId: $org,
+            ));
+            $engine = app(AttendanceCalculationEngine::class);
+            $closedRecord = $engine->recalculateDailyRecord($tenantId, $employee->id, $closed);
+            $openRecord = $engine->recalculateDailyRecord($tenantId, $employee->id, $open);
+            $this->postJson('/api/v1/hr/attendance/lock', $scope + ['start_date' => $closed, 'end_date' => $closed])
+                ->assertOk()->assertJsonPath('data.locked_count', 1);
+            $closedVersion = $closedRecord->refresh()->row_version;
+            $path = "/api/v1/hr/employees/{$employee->id}";
+            $this->patchJson($path, $scope + ['row_version' => $employee->refresh()->row_version, 'resigned_date' => '2027-01-17'])
+                ->assertOk()->assertJsonPath('data.resigned_date', '2027-01-17');
+            $this->assertSame('date_range', $roster->resolveShift($tenantId, $employee->id, $closed)->resolutionSource);
+            $this->assertSame('outside_employment', $roster->resolveShift($tenantId, $employee->id, $open)->resolutionSource);
+            $this->assertSame($closedVersion, $closedRecord->refresh()->row_version);
+            $this->assertSame(480, $closedRecord->scheduled_minutes);
+            $this->assertNull($openRecord->refresh()->shift_id);
+            $this->assertSame(0, $openRecord->scheduled_minutes);
+
+            $this->patchJson($path, $scope + ['row_version' => $employee->refresh()->row_version, 'resigned_date' => $open])
+                ->assertOk()->assertJsonPath('data.resigned_date', $open);
+            $this->assertSame(1, $employee->finalizedRosterDays()->count());
+            $this->assertSame($shift->id, $openRecord->refresh()->shift_id);
+            $this->getJson('/api/v1/hr/roster?'.http_build_query($scope + [
+                'start_date' => $closed, 'end_date' => $open, 'employee_ids' => [$employee->id],
+            ]))->assertOk()->assertJsonPath("data.0.days.{$closed}.finalized", true)
+                ->assertJsonPath("data.0.days.{$open}.finalized", false);
+        });
+    }
+
+    public function test_cover_removal_can_shorten_an_existing_overlap_on_the_local_clock(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'reallocation-clock@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Local handoffs', 'code' => 'LOCAL-COVER']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            OrganizationUnitConfigurationValue::query()->create($scope + [
+                'key' => 'localization.timezone', 'definition_version' => 1, 'value' => json_encode('Asia/Colombo', JSON_THROW_ON_ERROR), 'value_type' => 'string',
+            ]);
+            $this->assertSame('Asia/Colombo', app(TimezoneResolverInterface::class)->resolve($tenantId, $org));
+            $absent = $this->createEmployee($tenantId, $org, 'Local absent', 'LOCAL-ABSENT');
+            $cover = $this->createEmployee($tenantId, $org, 'Local cover', 'LOCAL-COVER');
+            $night = HrShift::query()->create($scope + ['code' => 'LOCAL-NIGHT', 'name' => 'Overnight', 'start_time' => '22:00', 'end_time' => '06:00']);
+            $shorter = HrShift::query()->create($scope + ['code' => 'LOCAL-SHORT', 'name' => 'Shorter night', 'start_time' => '22:00', 'end_time' => '05:30']);
+            $early = HrShift::query()->create($scope + ['code' => 'LOCAL-EARLY', 'name' => 'Early', 'start_time' => '05:00', 'end_time' => '13:00']);
+            $reallocation = $this->postJson('/api/v1/hr/shift-reallocations', $scope + [
+                'absent_employee_id' => $absent->id, 'cover_employee_id' => $cover->id, 'shift_id' => $night->id, 'reallocation_date' => '2027-01-07',
+            ])->assertCreated()->json('data.id');
+            foreach ([['2027-01-07', $shorter->id], ['2027-01-08', $early->id]] as [$date, $shiftId]) {
+                $cover->shiftAssignments()->create($scope + ['assignment_type' => ShiftAssignmentType::SpecificDate, 'start_date' => $date, 'shift_id' => $shiftId]);
+            }
+
+            $this->deleteJson("/api/v1/hr/shift-reallocations/{$reallocation}", $scope + ['expected_version' => 1])->assertNoContent();
+        });
+    }
+
     public function test_direct_assignment_changes_preserve_existing_overnight_cover(): void
     {
         $this->withoutMiddleware();
@@ -929,6 +1960,186 @@ final class ShiftManagementPhase1ATest extends TestCase
             ])->assertOk()->assertJsonPath('data.row_version', 2);
             $this->patchJson("{$endpoint}/{$legacy->id}", $scope + ['expected_version' => 2, 'custom_start_time' => '05:15'])
                 ->assertUnprocessable()->assertJsonPath('errors.schedule.0', $message);
+        });
+    }
+
+    public function test_ordinary_shift_assignments_reject_new_overnight_overlaps(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'ordinary-overlap@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Weekly roster', 'code' => 'ORDINARY-ROSTER']);
+            $employee = $this->createEmployee($tenantId, $org, 'Staff', 'ORDINARY-STAFF');
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $night = HrShift::query()->create($scope + ['code' => 'ORDINARY-NIGHT', 'name' => 'Overnight', 'start_time' => '22:00', 'end_time' => '06:00']);
+            $early = HrShift::query()->create($scope + ['code' => 'ORDINARY-EARLY', 'name' => 'Early', 'start_time' => '05:00', 'end_time' => '13:00']);
+            $handoff = ['is_custom_timing' => true, 'custom_start_time' => '06:00', 'custom_end_time' => '13:00'];
+            $endpoint = '/api/v1/hr/shift-assignments';
+            $base = $scope + ['employee_id' => $employee->id];
+
+            $this->postJson($endpoint, $base + ['shift_id' => $night->id, 'assignment_type' => 'specific_date', 'start_date' => '2026-12-10'])->assertCreated();
+            $morning = $base + ['shift_id' => $early->id, 'assignment_type' => 'specific_date', 'start_date' => '2026-12-11'];
+            $message = 'The roster change would overlap a scheduled shift across 2026-12-10 and 2026-12-11.';
+            $this->postJson($endpoint, $morning)->assertUnprocessable()->assertJsonPath('errors.schedule.0', $message);
+            $this->assertSame(1, $employee->shiftAssignments()->count());
+            $this->postJson($endpoint, $morning + $handoff)->assertCreated();
+            $this->patchJson('/api/v1/hr/shifts/'.$night->id, $scope + ['expected_version' => 1, 'end_time' => '06:00:01'])
+                ->assertUnprocessable()->assertJsonPath('errors.schedule.0', $message);
+
+            $friday = $base + ['shift_id' => $early->id, 'assignment_type' => 'recurring', 'day_of_week' => 5, 'start_date' => '2027-01-01'];
+            $this->postJson($endpoint, $friday)->assertCreated();
+            $thursday = $base + ['shift_id' => $night->id, 'assignment_type' => 'recurring', 'day_of_week' => 4, 'start_date' => '2027-01-01'];
+            $this->postJson($endpoint, $thursday)->assertUnprocessable()->assertJsonPath('errors.schedule.0',
+                'The roster change would overlap a scheduled shift across 2027-01-07 and 2027-01-08.');
+
+            $bounded = $base + ['shift_id' => $night->id, 'assignment_type' => 'date_range', 'start_date' => '2027-01-03', 'end_date' => '2027-01-07'];
+            $this->postJson($endpoint, $bounded)->assertUnprocessable()->assertJsonPath('errors.schedule.0',
+                'The roster change would overlap a scheduled shift across 2027-01-07 and 2027-01-08.');
+
+            $exception = $this->postJson($endpoint, $base + [
+                'shift_id' => $early->id, 'assignment_type' => 'specific_date', 'start_date' => '2027-01-08',
+            ] + $handoff)->assertCreated()->json('data.id');
+            $this->postJson($endpoint, $thursday)->assertUnprocessable()->assertJsonPath('errors.schedule.0',
+                'The roster change would overlap a scheduled shift across 2027-01-14 and 2027-01-15.');
+            $this->postJson($endpoint, $bounded)->assertCreated();
+            $this->deleteJson("{$endpoint}/{$exception}", $scope + ['expected_version' => 1, 'reason' => 'Remove handoff exception'])
+                ->assertUnprocessable()->assertJsonPath('errors.schedule.0', 'The roster change would overlap a scheduled shift across 2027-01-07 and 2027-01-08.');
+
+            $rotation = $this->postJson('/api/v1/hr/shift-rotations', $scope + ['code' => 'ORDINARY-CYCLE', 'name' => 'Nine-day cycle', 'cycle_days' => 9])
+                ->assertCreated()->json('data.id');
+            $step = $this->postJson("/api/v1/hr/shift-rotations/{$rotation}/steps", $scope + ['day_sequence' => 9, 'shift_id' => $night->id])
+                ->assertCreated()->json('data.id');
+            $rotationAssignment = $scope + ['employee_id' => $employee->id, 'shift_rotation_id' => $rotation, 'anchor_date' => '2027-01-01'];
+            $this->postJson('/api/v1/hr/shift-rotation-assignments', $rotationAssignment)
+                ->assertUnprocessable()->assertJsonPath('errors.schedule.0', 'The roster change would overlap a scheduled shift across 2027-03-04 and 2027-03-05.');
+            $this->postJson('/api/v1/hr/shift-rotation-assignments', $rotationAssignment + ['end_date' => '2027-03-03'])->assertCreated();
+            $this->patchJson("/api/v1/hr/shift-rotations/{$rotation}/steps/{$step}", $scope + ['expected_version' => 1, 'day_sequence' => 1])
+                ->assertUnprocessable()->assertJsonPath('errors.schedule.0', 'The roster change would overlap a scheduled shift across 2027-01-28 and 2027-01-29.');
+            $this->getJson("/api/v1/hr/shift-rotations/{$rotation}?".http_build_query($scope))->assertOk()
+                ->assertJsonPath('data.steps.0.day_sequence', 9)->assertJsonPath('data.steps.0.row_version', 1);
+        });
+    }
+
+    public function test_rotation_cycle_anchor_and_activation_reject_ordinary_overnight_overlaps(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'rotation-handoffs@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Rotation handoffs', 'code' => 'ROTATION-HANDOFFS']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $night = HrShift::query()->create($scope + ['code' => 'HND-NIGHT', 'name' => 'Overnight', 'start_time' => '22:00', 'end_time' => '06:00']);
+            $early = HrShift::query()->create($scope + ['code' => 'HND-EARLY', 'name' => 'Early', 'start_time' => '05:00', 'end_time' => '13:00']);
+            $employee = $this->createEmployee($tenantId, $org, 'Rotating staff', 'HND-STAFF');
+            $rotations = '/api/v1/hr/shift-rotations';
+            $assignments = '/api/v1/hr/shift-rotation-assignments';
+            $friday = $scope + ['assignment_type' => 'recurring', 'day_of_week' => 5, 'start_date' => '2027-01-01', 'shift_id' => $early->id];
+            $this->postJson('/api/v1/hr/shift-assignments', $friday + ['employee_id' => $employee->id])->assertCreated();
+            $rotation = $this->postJson($rotations, $scope + ['code' => 'HND-WEEK', 'name' => 'Weekly cycle', 'cycle_days' => 7])->assertCreated()->json('data.id');
+            $rotationUrl = "{$rotations}/{$rotation}";
+            $this->postJson("{$rotationUrl}/steps", $scope + ['day_sequence' => 1, 'shift_id' => $night->id])->assertCreated();
+            $assignment = $this->postJson($assignments, $scope + ['employee_id' => $employee->id, 'shift_rotation_id' => $rotation, 'anchor_date' => '2027-01-01'])
+                ->assertCreated()->json('data.id');
+            $assignmentUrl = "{$assignments}/{$assignment}";
+            $week = $scope + ['expected_version' => 2];
+            $assignmentVersion = $scope + ['expected_version' => 1];
+
+            $this->patchJson($assignmentUrl, $assignmentVersion + ['anchor_date' => '2027-01-07'])->assertUnprocessable()
+                ->assertJsonPath('errors.schedule.0', 'The roster change would overlap a scheduled shift across 2027-01-07 and 2027-01-08.');
+            $this->patchJson($rotationUrl, $week + ['cycle_days' => 9])->assertUnprocessable()
+                ->assertJsonPath('errors.schedule.0', 'The roster change would overlap a scheduled shift across 2027-01-28 and 2027-01-29.');
+            $this->patchJson($rotationUrl, $week + ['status' => 'inactive'])->assertOk()->assertJsonPath('data.cycle_days', 7);
+            $this->patchJson($assignmentUrl, $assignmentVersion + ['is_active' => false])->assertOk()->assertJsonPath('data.anchor_date', '2027-01-01');
+            $this->patchJson($rotationUrl, $scope + ['expected_version' => 3, 'status' => 'active'])->assertOk();
+            $this->patchJson($assignmentUrl, $scope + ['expected_version' => 2, 'is_active' => true, 'anchor_date' => '2027-01-07'])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->patchJson($assignmentUrl, $scope + ['expected_version' => 2, 'is_active' => true, 'anchor_date' => '2027-01-02'])
+                ->assertOk()->assertJsonPath('data.row_version', 3);
+            $replacement = $this->postJson($rotations, $scope + ['code' => 'HND-SIX', 'name' => 'Six-day cycle', 'cycle_days' => 6])->assertCreated()->json('data.id');
+            $this->postJson("{$rotations}/{$replacement}/steps", $scope + ['day_sequence' => 1, 'shift_id' => $night->id])->assertCreated();
+            $this->patchJson($assignmentUrl, $scope + ['expected_version' => 3, 'shift_rotation_id' => $replacement])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+
+            $open = $this->postJson($rotations, $scope + ['code' => 'HND-ACT', 'name' => 'Inactive cycle', 'cycle_days' => 7])->assertCreated()->json('data.id');
+            $other = $this->createEmployee($tenantId, $org, 'Reactivated staff', 'HND-REACTIVATED');
+            $this->postJson('/api/v1/hr/shift-assignments', $friday + ['employee_id' => $other->id])->assertCreated();
+            $this->postJson($assignments, $scope + ['employee_id' => $other->id, 'shift_rotation_id' => $open, 'anchor_date' => '2027-01-07'])->assertCreated();
+            $this->patchJson("{$rotations}/{$open}", $scope + ['expected_version' => 1, 'status' => 'inactive'])->assertOk();
+            $this->postJson("{$rotations}/{$open}/steps", $scope + ['day_sequence' => 1, 'shift_id' => $night->id])->assertCreated();
+            $this->patchJson("{$rotations}/{$open}", $scope + ['expected_version' => 3, 'status' => 'active'])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->getJson("{$rotations}/{$open}?".http_build_query($scope))->assertOk()->assertJsonPath('data.status', 'inactive')->assertJsonPath('data.row_version', 3);
+
+            $legacy = $this->createEmployee($tenantId, $org, 'Legacy roster staff', 'HND-LEGACY');
+            $eight = $this->postJson($rotations, $scope + ['code' => 'HND-EIGHT', 'name' => 'Eight-day cycle', 'cycle_days' => 8])->assertCreated()->json('data.id');
+            $this->postJson("{$rotations}/{$eight}/steps", $scope + ['day_sequence' => 1, 'shift_id' => $night->id])->assertCreated();
+            $legacyAssignment = $this->postJson($assignments, $scope + ['employee_id' => $legacy->id, 'shift_rotation_id' => $eight, 'anchor_date' => '2027-01-07'])
+                ->assertCreated()->json('data.id');
+            $legacy->shiftAssignments()->create($friday + ['employee_id' => $legacy->id]);
+            $this->patchJson("{$rotations}/{$eight}", $week + ['cycle_days' => 9])->assertUnprocessable()
+                ->assertJsonPath('errors.schedule.0', 'The roster change would overlap a scheduled shift across 2027-03-11 and 2027-03-12.');
+            $this->patchJson("{$rotations}/{$eight}", $week + ['cycle_days' => 16])->assertOk()->assertJsonPath('data.row_version', 3);
+            $this->patchJson("{$assignments}/{$legacyAssignment}", $assignmentVersion + ['end_date' => '2027-03-10'])->assertOk();
+            $this->patchJson("{$rotations}/{$eight}", $scope + ['expected_version' => 3, 'cycle_days' => 9])->assertOk()->assertJsonPath('data.row_version', 4);
+        });
+    }
+
+    public function test_holiday_changes_do_not_expose_overnight_roster_conflicts(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'holiday-handoff@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Holiday roster', 'code' => 'HOLIDAY-ROSTER']);
+            $employee = $this->createEmployee($tenantId, $org, 'Holiday staff', 'HOLIDAY-STAFF');
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $night = HrShift::query()->create($scope + ['code' => 'HOLIDAY-NIGHT', 'name' => 'Overnight', 'start_time' => '22:00', 'end_time' => '06:00']);
+            $early = HrShift::query()->create($scope + ['code' => 'HOLIDAY-EARLY', 'name' => 'Early', 'start_time' => '05:00', 'end_time' => '13:00']);
+            $calendars = '/api/v1/hr/holiday-calendars';
+            $calendar = $this->postJson($calendars, ['tenant_id' => $tenantId, 'code' => 'DEFAULT', 'name' => 'Default', 'calendar_year' => 2026, 'is_default' => true])
+                ->assertCreated()->json('data.id');
+            $holiday = $this->postJson("{$calendars}/{$calendar}/holidays", ['tenant_id' => $tenantId, 'name' => 'Holiday', 'holiday_date' => '2026-12-11'])
+                ->assertCreated()->json('data.id');
+            $assignments = '/api/v1/hr/shift-assignments';
+            $this->postJson($assignments, $scope + ['employee_id' => $employee->id, 'shift_id' => $night->id, 'assignment_type' => 'specific_date', 'start_date' => '2026-12-10'])->assertCreated();
+            $morning = $this->postJson($assignments, $scope + ['employee_id' => $employee->id, 'shift_id' => $early->id, 'assignment_type' => 'date_range', 'start_date' => '2026-12-11', 'end_date' => '2026-12-11'])
+                ->assertCreated()->json('data.id');
+
+            $version = ['tenant_id' => $tenantId, 'expected_version' => 1];
+            $holidayUrl = '/api/v1/hr/holidays/'.$holiday;
+            $this->patchJson($holidayUrl, $version + ['holiday_date' => '2026-12-12'])->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->deleteJson($holidayUrl, $version)->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->patchJson("{$calendars}/{$calendar}", $version + ['is_default' => false])->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->deleteJson("{$calendars}/{$calendar}", $version)->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $this->postJson($calendars, ['tenant_id' => $tenantId, 'code' => 'NEW-DEFAULT', 'name' => 'Replacement', 'calendar_year' => 2026, 'is_default' => true])
+                ->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $branchCalendar = $scope + ['code' => 'BRANCH', 'name' => 'Branch calendar', 'calendar_year' => 2026];
+            $this->postJson($calendars, $branchCalendar)->assertUnprocessable()->assertJsonValidationErrors('schedule');
+            $otherOrg = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Other branch', 'code' => 'HOLIDAY-OTHER']);
+            $this->postJson($calendars, array_replace($branchCalendar, ['organization_unit_id' => $otherOrg, 'code' => 'OTHER-BRANCH']))->assertCreated();
+
+            $this->getJson("{$calendars}/{$calendar}?tenant_id={$tenantId}")->assertOk()
+                ->assertJsonPath('data.is_default', true)->assertJsonPath('data.row_version', 1)
+                ->assertJsonPath('data.holidays.0.row_version', 1)->assertJsonPath('data.holidays.0.holiday_date', '2026-12-11');
+            $this->patchJson("{$calendars}/{$calendar}", $version + ['name' => 'Named calendar', 'is_default' => true])
+                ->assertOk()->assertJsonPath('data.row_version', 2);
+            $this->patchJson($holidayUrl, $version + ['name' => 'Named holiday'])->assertOk();
+            $this->deleteJson("{$assignments}/{$morning}", $scope + ['expected_version' => 1, 'reason' => 'Remove early shift'])->assertOk();
+            $this->postJson($calendars, $branchCalendar)->assertCreated();
+            $this->deleteJson($holidayUrl, ['tenant_id' => $tenantId, 'expected_version' => 2])->assertNoContent();
         });
     }
 
@@ -1004,6 +2215,51 @@ final class ShiftManagementPhase1ATest extends TestCase
                 ->assertUnprocessable()->assertJsonPath('errors.schedule.0', $message);
             $this->getJson($patternPath.'?'.http_build_query($scope))->assertOk()
                 ->assertJsonPath('data.row_version', 7)->assertJsonCount(1, 'data.steps');
+        });
+    }
+
+    public function test_shift_template_timing_changes_preserve_existing_cover_commitments(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->andReturnTrue();
+        $tenantId = $this->tenant();
+
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId): void {
+            $userId = TenantUserFixture::create(['tenant_id' => $tenantId, 'email' => 'template-overlap@example.test']);
+            $this->actingAs(UserModel::query()->findOrFail($userId));
+            $org = OrganizationUnitFixture::create(['tenant_id' => $tenantId, 'name' => 'Template roster', 'code' => 'TEMPLATE-COVER']);
+            $scope = ['tenant_id' => $tenantId, 'organization_unit_id' => $org];
+            $absent = $this->createEmployee($tenantId, $org, 'Absent', 'TEMPLATE-A');
+            $cover = $this->createEmployee($tenantId, $org, 'Cover', 'TEMPLATE-B');
+            $night = HrShift::query()->create($scope + ['code' => 'TEMPLATE-NIGHT', 'name' => 'Overnight', 'start_time' => '22:00', 'end_time' => '06:00']);
+            $handoff = HrShift::query()->create($scope + ['code' => 'TEMPLATE-HANDOFF', 'name' => 'Handoff', 'start_time' => '06:00', 'end_time' => '14:00']);
+            $this->postJson('/api/v1/hr/shift-reallocations', $scope + [
+                'absent_employee_id' => $absent->id, 'cover_employee_id' => $cover->id, 'shift_id' => $night->id, 'reallocation_date' => '2026-12-10',
+            ])->assertCreated();
+
+            $direct = $this->postJson('/api/v1/hr/shift-assignments', $scope + [
+                'employee_id' => $cover->id, 'shift_id' => $handoff->id, 'assignment_type' => 'specific_date', 'start_date' => '2026-12-11',
+            ])->assertCreated()->json('data.id');
+            $message = 'The roster change would overlap a cover shift across 2026-12-10 and 2026-12-11.';
+            $handoffPath = '/api/v1/hr/shifts/'.$handoff->id;
+            $this->patchJson($handoffPath, $scope + ['expected_version' => 1, 'start_time' => '05:59:59'])
+                ->assertUnprocessable()->assertJsonPath('errors.schedule.0', $message);
+            $this->patchJson('/api/v1/hr/shifts/'.$night->id, $scope + ['expected_version' => 1, 'end_time' => '06:00:01'])
+                ->assertUnprocessable()->assertJsonPath('errors.schedule.0', $message);
+            $this->getJson($handoffPath.'?'.http_build_query($scope))->assertOk()->assertJsonPath('data.row_version', 1);
+
+            $rotationId = $this->postJson('/api/v1/hr/shift-rotations', $scope + ['code' => 'TEMPLATE-ROT', 'name' => 'Template cycle', 'cycle_days' => 1])
+                ->assertCreated()->json('data.id');
+            $this->postJson("/api/v1/hr/shift-rotations/{$rotationId}/steps", $scope + ['day_sequence' => 1, 'shift_id' => $handoff->id])->assertCreated();
+            $this->postJson('/api/v1/hr/shift-rotation-assignments', $scope + [
+                'employee_id' => $cover->id, 'shift_rotation_id' => $rotationId, 'anchor_date' => '2026-12-11',
+            ])->assertCreated();
+            $this->deleteJson('/api/v1/hr/shift-assignments/'.$direct, $scope + ['expected_version' => 1, 'reason' => 'Use assigned rotation'])->assertOk();
+            $this->patchJson($handoffPath, $scope + ['expected_version' => 1, 'start_time' => '05:00'])
+                ->assertUnprocessable()->assertJsonPath('errors.schedule.0', $message);
+            $this->patchJson($handoffPath, $scope + ['expected_version' => 1, 'start_time' => '06:15', 'name' => 'Later handoff'])
+                ->assertOk()->assertJsonPath('data.row_version', 2)->assertJsonPath('data.name', 'Later handoff');
         });
     }
 

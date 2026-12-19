@@ -53,6 +53,7 @@ const hrApiMocks = vi.hoisted(() => ({
     peerActionShiftSwap: vi.fn(),
     reallocateShiftCover: vi.fn(),
     requestShiftSwap: vi.fn(),
+    reverseApprovedShiftSwap: vi.fn(),
     searchShiftSwapPeers: vi.fn(),
     searchShiftSwapRequesters: vi.fn(),
     updateHoliday: vi.fn(),
@@ -204,7 +205,7 @@ describe('RosterSchedulerPage (Phase 1B Shift Management)', () => {
         expect(roster.getByRole('cell', { name: 'Outside employment' })).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('tab', { name: 'Shifts & Breaks' }));
-        expect(await screen.findByRole('cell', { name: '22:00 - 06:00 Ends next day' })).toBeInTheDocument();
+        expect(await screen.findByRole('cell', { name: '22:00 to 06:00 Ends next day' })).toBeInTheDocument();
     });
 
     it('shows the offered hours in the swap list and manager confirmation', async () => {
@@ -319,6 +320,211 @@ describe('RosterSchedulerPage (Phase 1B Shift Management)', () => {
         expect(screen.queryByRole('dialog', { name: 'Night cycle rotation steps' })).toBeNull();
     });
 
+    it('keeps rejection available when finalized attendance prevents swap approval', async () => {
+        hrApiMocks.listShiftSwaps.mockResolvedValue({ data: [{
+            id: 71, row_version: 2, requester_employee: { id: 2, display_name: 'Finalized swap requester' },
+            swap_date: '2027-01-07', target_swap_date: '2027-01-08', status: 'peer_accepted',
+            reason: 'Requested before close', actions: { review: true, approval_blocked: true },
+        }, {
+            id: 72, row_version: 2, requester_employee: { id: 3, display_name: 'Open swap requester' },
+            swap_date: '2027-01-07', target_swap_date: '2027-01-08', status: 'peer_accepted',
+            reason: 'Open dates', actions: { review: true },
+        }] });
+        render(<RosterSchedulerPage />, { wrapper: MemoryRouter });
+
+        fireEvent.click(screen.getByRole('tab', { name: 'Shift Swaps' }));
+        const finalized = within(await screen.findByRole('row', { name: /Finalized swap requester/ }));
+        expect(finalized.getByText('Attendance finalized')).toBeVisible();
+        expect(finalized.queryByRole('button', { name: 'Approve' })).toBeNull();
+        expect(finalized.getByRole('button', { name: 'Reject' })).toBeVisible();
+        const open = within(screen.getByRole('row', { name: /Open swap requester/ }));
+        expect(open.getByRole('button', { name: 'Approve' })).toBeVisible();
+    });
+
+    it('preserves the reversal reason on a roster conflict and shows the retained approval after retry', async () => {
+        const swap = {
+            id: 7, row_version: 2, requester_employee: { id: 2, display_name: 'Swap requester' },
+            swap_date: '2027-01-07', target_swap_date: '2027-01-08', status: 'manager_approved',
+            reason: 'Original request', manager_notes: 'Original approval', actions: { reverse_approval: true },
+        };
+        const message = 'The roster change would overlap a scheduled shift across 2027-01-07 and 2027-01-08.';
+        hrApiMocks.listShiftSwaps.mockResolvedValue({ data: [swap] });
+        hrApiMocks.reverseApprovedShiftSwap
+            .mockRejectedValueOnce(new ApiError('Validation failed.', 422, null, null, { schedule: [message] }))
+            .mockImplementationOnce(async () => {
+                hrApiMocks.listShiftSwaps.mockResolvedValue({ data: [{ ...swap, actions: { reverse_approval: false },
+                    reversal: { requester_restored: false, target_restored: true, reason: 'Employment ended' } }] });
+            });
+        render(<RosterSchedulerPage />, { wrapper: MemoryRouter });
+        fireEvent.click(screen.getByRole('tab', { name: 'Shift Swaps' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Reverse approved swap' }));
+        const dialog = within(screen.getByRole('dialog', { name: 'Reverse approved swap' }));
+        const reason = dialog.getByLabelText('Reversal reason');
+        fireEvent.change(reason, { target: { value: 'Employment ended' } });
+        fireEvent.click(dialog.getByRole('button', { name: 'Restore shifts' }));
+        const alert = await dialog.findByRole('alert');
+        expect(alert).toHaveFocus();
+        expect(alert).toHaveTextContent(message);
+        expect(reason).toHaveValue('Employment ended');
+        fireEvent.click(dialog.getByRole('button', { name: 'Restore shifts' }));
+        expect(await screen.findByText('Peer’s shift restored')).toBeVisible();
+        const row = within(screen.getByRole('row', { name: /Swap requester/ }));
+        expect(row.getByText('Manager Approved')).toBeVisible();
+        expect(row.getByText(/Original approval/)).toBeVisible();
+        expect(hrApiMocks.reverseApprovedShiftSwap).toHaveBeenCalledWith(7, 2, 'Employment ended');
+    });
+
+    it('shows staffing review warnings on the roster, cover and swap lists', async () => {
+        const date = '2027-01-07';
+        const employee = { id: 2, display_name: 'Affected employee', employee_number: 'EMP-02' };
+        hrApiMocks.getRoster.mockImplementation(async ({ start_date }: { start_date: string }) => ({ data: [{
+            employee, days: { [start_date || date]: {
+                source: 'reallocation_absent', shift: null, is_working: false, is_rest_day: false, is_holiday: false,
+                holiday_name: null, staffing_issues: ['cover_outside_employment'],
+            } },
+        }] }));
+        hrApiMocks.listShiftReallocations.mockResolvedValue({ data: [{
+            id: 5, row_version: 1, reallocation_date: date, reason_code: 'sick_cover',
+            staffing_issues: ['cover_outside_employment', 'cover_unavailable'],
+            absent_employee: employee, cover_employee: { id: 3, display_name: 'Cover employee', employee_number: 'EMP-03' },
+        }] });
+        hrApiMocks.listShiftSwaps.mockResolvedValue({ data: [{
+            id: 7, row_version: 2, requester_employee: employee, swap_date: date, target_swap_date: date,
+            status: 'manager_approved', reason: 'Requested handoff',
+            staffing_issues: ['target_outside_employment', 'requester_unavailable'],
+        }] });
+        render(<RosterSchedulerPage />, { wrapper: MemoryRouter });
+
+        const warning = await screen.findByRole('cell', { name: /Cover needed.*Cover shift outside employment/ });
+        expect(warning).toBeVisible();
+        fireEvent.click(screen.getByRole('tab', { name: 'Shift Reallocations' }));
+        const coverRow = within(await screen.findByRole('row', { name: /Affected employee/ }));
+        expect(coverRow.getByText('Cover shift outside employment')).toBeVisible();
+        expect(coverRow.getByText('Cover employee unavailable for the shift')).toBeVisible();
+        fireEvent.click(screen.getByRole('tab', { name: 'Shift Swaps' }));
+        const swapRow = within(await screen.findByRole('row', { name: /Affected employee/ }));
+        expect(swapRow.getByText('Peer’s incoming shift outside employment')).toBeVisible();
+        expect(swapRow.getByText('Swap requester unavailable for the incoming shift')).toBeVisible();
+        expect(swapRow.getByText(/Manager Approved/)).toBeVisible();
+    });
+
+    it('keeps all selected dates when the first employee has only a retained finalized day', async () => {
+        hrApiMocks.getRoster.mockImplementation(async ({ start_date, end_date }: { start_date: string; end_date: string }) => ({ data: [{
+            employee: { id: 20, display_name: 'Transferred employee', employee_number: 'HIST-20' },
+            days: { [start_date]: {
+                shift: { id: 5, name: 'Recorded shift', code: 'HIST-SHIFT', start_time: '09:00', end_time: '17:00', ends_next_day: false },
+                source: 'date_range', is_working: true, is_rest_day: false, is_holiday: false, holiday_name: null, finalized: true,
+            } },
+        }, {
+            employee: { id: 21, display_name: 'Current employee', employee_number: 'OPEN-21' },
+            days: { [end_date]: {
+                shift: { id: 6, name: 'Open shift', code: 'OPEN-SHIFT', start_time: '08:00', end_time: '16:00', ends_next_day: false },
+                source: 'date_range', is_working: true, is_rest_day: false, is_holiday: false, holiday_name: null,
+            } },
+        }] }));
+        render(<RosterSchedulerPage />, { wrapper: MemoryRouter });
+
+        const row = within(await screen.findByRole('row', { name: /Transferred employee/ }));
+        expect(row.getByText('Finalized')).toBeVisible();
+        expect(row.getByText('HIST-SHIFT')).toBeVisible();
+        expect(row.getAllByRole('cell', { name: '–' })).toHaveLength(6);
+        expect(within(screen.getByRole('row', { name: /Current employee/ })).getByText('OPEN-SHIFT')).toBeVisible();
+    });
+
+    it('applies the employee search to the selected dates', async () => {
+        render(<RosterSchedulerPage />, { wrapper: MemoryRouter });
+        await screen.findByText('No employees found for this period.');
+
+        fireEvent.change(screen.getByRole('searchbox', { name: 'Employee name or number' }), { target: { value: '  HIST-20  ' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+
+        expect(await screen.findByText('No employees match this search for the selected dates.')).toBeVisible();
+        expect(hrApiMocks.getRoster).toHaveBeenLastCalledWith({
+            start_date: screen.getByLabelText('From').getAttribute('value'),
+            end_date: screen.getByLabelText('To').getAttribute('value'),
+            search: 'HIST-20', page: 1,
+        }, expect.any(AbortSignal));
+    });
+
+    it('shows finalized cover as read-only and keeps actions on open cover', async () => {
+        hrApiMocks.listShiftReallocations.mockResolvedValue({ data: [{
+            id: 19, row_version: 1, reallocation_date: '2027-01-08', reason_code: 'sick_cover', attendance_finalized: true,
+            absent_employee: { id: 2, display_name: 'Closed cover staff', employee_number: 'CLOSED-02' },
+        }, {
+            id: 20, row_version: 1, reallocation_date: '2027-01-09', reason_code: 'sick_cover', attendance_finalized: false,
+            absent_employee: { id: 3, display_name: 'Open cover staff', employee_number: 'OPEN-03' },
+        }] });
+        render(<RosterSchedulerPage />, { wrapper: MemoryRouter });
+
+        fireEvent.click(screen.getByRole('tab', { name: 'Shift Reallocations' }));
+        const finalized = within(await screen.findByRole('row', { name: /Closed cover staff/ }));
+        expect(finalized.getByText('Attendance finalized')).toBeVisible();
+        expect(finalized.queryByRole('button', { name: 'Edit' })).toBeNull();
+        expect(finalized.queryByRole('button', { name: 'Remove' })).toBeNull();
+        const open = within(screen.getByRole('row', { name: /Open cover staff/ }));
+        expect(open.getByRole('button', { name: 'Edit' })).toBeVisible();
+        expect(open.getByRole('button', { name: 'Remove' })).toBeVisible();
+    });
+
+    it('focuses reallocation conflicts and retains the draft and saved cover', async () => {
+        const conflict = 'The roster change would overlap a scheduled shift across 2027-01-07 and 2027-01-08.';
+        const rejection = new ApiError('Validation failed.', 422, null, null, { schedule: [conflict] });
+        hrApiMocks.listShiftReallocations.mockResolvedValue({ data: [{
+            id: 18, row_version: 4, reallocation_date: '2027-01-08', reason_code: 'sick_cover', notes: null,
+            absent_employee: { id: 2, display_name: 'Absent staff', employee_number: 'ABS-02' },
+            cover_employee: { id: 3, display_name: 'Original cover', employee_number: 'COVER-03' },
+            shift: { id: 9, code: 'MORNING', name: 'Morning shift' },
+        }] });
+        hrApiMocks.updateShiftReallocation.mockRejectedValueOnce(rejection);
+        hrApiMocks.cancelShiftReallocation.mockRejectedValueOnce(rejection);
+        render(<RosterSchedulerPage />, { wrapper: MemoryRouter });
+
+        fireEvent.click(screen.getByRole('tab', { name: 'Shift Reallocations' }));
+        const row = await screen.findByRole('row', { name: /Original cover/ });
+        fireEvent.click(within(row).getByRole('button', { name: 'Edit' }));
+        const edit = within(screen.getByRole('dialog', { name: 'Edit shift cover' }));
+        const date = edit.getByLabelText('Reallocation date');
+        fireEvent.change(date, { target: { value: '2027-01-09' } });
+        fireEvent.click(edit.getByRole('button', { name: 'Save changes' }));
+        const editError = await edit.findByRole('alert');
+        expect(editError).toHaveTextContent(conflict);
+        expect(editError.parentElement).toHaveFocus();
+        expect(date).toHaveValue('2027-01-09');
+        expect(hrApiMocks.updateShiftReallocation).toHaveBeenCalledWith(18, expect.objectContaining({ expected_version: 4, reallocation_date: '2027-01-09' }));
+        fireEvent.click(edit.getByRole('button', { name: 'Cancel' }));
+
+        fireEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+        const confirm = within(screen.getByRole('dialog', { name: 'Remove shift cover' }));
+        fireEvent.click(confirm.getByRole('button', { name: 'Remove cover' }));
+        const removeError = await screen.findByRole('alert');
+        expect(removeError).toHaveTextContent(conflict);
+        expect(removeError.parentElement).toHaveFocus();
+        expect(hrApiMocks.cancelShiftReallocation).toHaveBeenCalledWith(18, 4);
+        expect(await screen.findByRole('row', { name: /Original cover/ })).toBeInTheDocument();
+    });
+
+    it('focuses a rejected rotation edit and explains what shortening a cycle removes', async () => {
+        const rotation = { id: 12, row_version: 3, name: 'Night cycle', code: 'NIGHTS', cycle_days: 9, status: 'active', steps: [] };
+        hrApiMocks.listShiftRotations.mockResolvedValue({ data: [rotation] });
+        const conflict = 'The roster change would overlap a scheduled shift across 2027-03-11 and 2027-03-12.';
+        hrApiMocks.updateShiftRotation.mockRejectedValueOnce(new ApiError('The given data was invalid.', 422, null, null, { schedule: [conflict] }));
+        render(<RosterSchedulerPage />, { wrapper: MemoryRouter });
+
+        fireEvent.click(screen.getByRole('tab', { name: 'Rotations & Assignments' }));
+        fireEvent.click(within(await screen.findByRole('row', { name: /Night cycle/ })).getByRole('button', { name: 'Edit' }));
+        const dialog = within(screen.getByRole('dialog', { name: 'Edit rotation NIGHTS' }));
+        const length = dialog.getByRole('spinbutton', { name: 'Cycle length (days)' });
+        fireEvent.change(length, { target: { value: '8' } });
+        expect(length).toHaveAccessibleDescription('Saving removes any steps after day 8.');
+        fireEvent.click(dialog.getByRole('button', { name: 'Update Rotation' }));
+
+        const alert = await dialog.findByRole('alert');
+        expect(alert).toHaveTextContent(conflict);
+        expect(alert).toHaveFocus();
+        expect(length).toHaveValue(8);
+        expect(hrApiMocks.updateShiftRotation).toHaveBeenCalledWith(12, expect.objectContaining({ cycle_days: 8, expected_version: 3 }));
+    });
+
     it('renders all 7 shift management tabs and preserves precise clocks on shift update', async () => {
         render(<RosterSchedulerPage />, { wrapper: MemoryRouter });
 
@@ -333,11 +539,10 @@ describe('RosterSchedulerPage (Phase 1B Shift Management)', () => {
         fireEvent.click(screen.getByRole('tab', { name: 'Shifts & Breaks' }));
 
         await waitFor(() => {
-            expect(hrApiMocks.listShifts).toHaveBeenCalledWith({ page: 1, per_page: 25 });
-            expect(screen.getByText('Morning Shift')).toBeInTheDocument();
+            expect(hrApiMocks.listShifts).toHaveBeenCalledWith({ page: 1, per_page: 25 }, expect.any(AbortSignal));
         });
 
-        fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+        fireEvent.click(within(await screen.findByRole('row', { name: /Morning Shift/ })).getByRole('button', { name: 'Edit' }));
         const dialog = within(screen.getByRole('dialog', { name: 'Edit Shift: MORNING' }));
         expect(dialog.getByLabelText('Start time')).toHaveValue('08:00:25');
         expect(dialog.getByLabelText('End time')).toHaveValue('17:00:35');
@@ -372,44 +577,91 @@ describe('RosterSchedulerPage (Phase 1B Shift Management)', () => {
                 calendar_year: undefined,
                 page: 1,
                 per_page: 25,
-            });
-            expect(screen.getByText('Sri Lanka 2026')).toBeInTheDocument();
+            }, expect.any(AbortSignal));
+            expect(screen.getAllByText('Sri Lanka 2026').length).toBeGreaterThan(0);
         });
 
         await waitFor(() => {
-            expect(hrApiMocks.listHolidays).toHaveBeenCalledWith(5, { page: 1, per_page: 50 });
-            expect(screen.getByText('New Year')).toBeInTheDocument();
+            expect(hrApiMocks.listHolidays).toHaveBeenCalledWith(5, { page: 1, per_page: 50 }, expect.any(AbortSignal));
+            expect(screen.getAllByText('New Year').length).toBeGreaterThan(0);
         });
 
         expect(screen.queryByRole('button', { name: '+ New Holiday Calendar' })).not.toBeInTheDocument();
     });
 
-    it('displays 409/422 ApiError field messages inside the open modal', async () => {
+    it('ignores holidays from a previous calendar and defaults new dates to the selected year', async () => {
+        hrApiMocks.listHolidayCalendars.mockResolvedValue({ data: [
+            { id: 5, code: 'FIRST', name: 'First calendar', calendar_year: 2026, is_default: true, holidays_count: 1 },
+            { id: 6, code: 'FUTURE', name: 'Future calendar', calendar_year: 2100, is_default: true, holidays_count: 0 },
+        ] });
+        let completeFirst: ((value: { data: { id: number; name: string; holiday_date: string }[] }) => void) | undefined;
+        const first = new Promise<{ data: { id: number; name: string; holiday_date: string }[] }>((resolve) => { completeFirst = resolve; });
+        hrApiMocks.listHolidays.mockImplementation((id: number) => id === 5 ? first : Promise.resolve({ data: [] }));
+        render(<RosterSchedulerPage />, { wrapper: MemoryRouter });
+
+        fireEvent.click(screen.getByRole('tab', { name: 'Holiday Calendars' }));
+        const future = await screen.findByRole('row', { name: /Future calendar/ });
+        await waitFor(() => expect(hrApiMocks.listHolidays).toHaveBeenCalledWith(5, expect.anything(), expect.any(AbortSignal)));
+        const firstSignal = hrApiMocks.listHolidays.mock.calls[0][2] as AbortSignal;
+        fireEvent.click(within(future).getByRole('button', { name: 'View holidays' }));
+        expect(screen.getByRole('heading', { name: /Holidays.*Future calendar/ })).toHaveFocus();
+        await screen.findByText('No holidays added to this calendar yet.');
+        expect(firstSignal.aborted).toBe(true);
+        await act(async () => completeFirst?.({ data: [{ id: 99, name: 'Outdated holiday', holiday_date: '2026-01-01' }] }));
+        expect(screen.queryByText('Outdated holiday')).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: '+ Add Holiday' }));
+        const date = within(screen.getByRole('dialog')).getByLabelText('Date');
+        expect(date).toHaveValue('2100-01-01');
+        expect(date).toHaveAttribute('max', '2100-12-31');
+    });
+
+    it('focuses a rejected holiday change and retains the edited date', async () => {
+        const message = 'The roster change would overlap a scheduled shift across 2025-12-31 and 2026-01-01.';
+        hrApiMocks.updateHoliday.mockRejectedValueOnce(new ApiError('The given data was invalid.', 422, null, null, { schedule: [message] }));
+        render(<RosterSchedulerPage />, { wrapper: MemoryRouter });
+
+        fireEvent.click(screen.getByRole('tab', { name: 'Holiday Calendars' }));
+        const row = await screen.findByRole('row', { name: /New Year/ });
+        fireEvent.click(within(row).getByRole('button', { name: 'Edit New Year' }));
+        const dialog = within(screen.getByRole('dialog'));
+        const date = dialog.getByLabelText('Date');
+        fireEvent.change(date, { target: { value: '2026-01-02' } });
+        fireEvent.click(dialog.getByRole('button', { name: 'Update Holiday' }));
+
+        const error = await dialog.findByRole('alert');
+        expect(error).toHaveTextContent(message);
+        await waitFor(() => expect(error).toHaveFocus());
+        expect(date).toHaveValue('2026-01-02');
+        expect(hrApiMocks.updateHoliday).toHaveBeenCalledWith(21, expect.objectContaining({ holiday_date: '2026-01-02', expected_version: 1 }));
+    });
+
+    it('keeps proposed shift hours visible when the roster rejects an overlap', async () => {
         hrApiMocks.updateShift.mockRejectedValueOnce(
             new ApiError('The given data was invalid.', 422, null, null, {
-                half_day_threshold_minutes: ['Half day threshold minutes must be less than or equal to full day threshold minutes.'],
+                schedule: ['The roster change would overlap a cover shift across 2026-12-10 and 2026-12-11.'],
             }),
         );
 
         render(<RosterSchedulerPage />, { wrapper: MemoryRouter });
         fireEvent.click(screen.getByRole('tab', { name: 'Shifts & Breaks' }));
 
-        await waitFor(() => {
-            expect(screen.getByText('Morning Shift')).toBeInTheDocument();
-        });
-
-        fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+        fireEvent.click(within(await screen.findByRole('row', { name: /Morning Shift/ })).getByRole('button', { name: 'Edit' }));
         const dialog = screen.getByRole('dialog');
+        const start = within(dialog).getByLabelText('Start time');
+        fireEvent.change(start, { target: { value: '05:59:59' } });
         fireEvent.click(within(dialog).getByRole('button', { name: 'Update Shift' }));
 
         await waitFor(() => {
             expect(within(dialog).getByRole('alert')).toHaveTextContent(
-                'Half day threshold minutes must be less than or equal to full day threshold minutes.',
+                'The roster change would overlap a cover shift across 2026-12-10 and 2026-12-11.',
             );
         });
+        expect(start).toHaveValue('05:59:59');
+        expect(within(dialog).getByRole('alert')).toHaveFocus();
     });
 
-    it('updates a break without losing seconds and can also create a break', async () => {
+    it('focuses a rejected break update, keeps the draft, and can save a later change', async () => {
         hrApiMocks.listShiftBreaks.mockResolvedValue([
             {
                 id: 31,
@@ -424,17 +676,16 @@ describe('RosterSchedulerPage (Phase 1B Shift Management)', () => {
                 is_mandatory: true,
             },
         ]);
-        hrApiMocks.updateShiftBreak.mockResolvedValueOnce({});
+        const message = 'Attendance for 2027-01-18 is finalized. Its scheduled shift cannot be changed.';
+        hrApiMocks.updateShiftBreak
+            .mockRejectedValueOnce(new ApiError('Validation failed.', 422, null, null, { schedule: [message] }))
+            .mockResolvedValueOnce({});
         hrApiMocks.createShiftBreak.mockResolvedValueOnce({});
 
         render(<RosterSchedulerPage />, { wrapper: MemoryRouter });
         fireEvent.click(screen.getByRole('tab', { name: 'Shifts & Breaks' }));
 
-        await waitFor(() => {
-            expect(screen.getByText('Morning Shift')).toBeInTheDocument();
-        });
-
-        fireEvent.click(screen.getByRole('button', { name: 'Breaks' }));
+        fireEvent.click(within(await screen.findByRole('row', { name: /Morning Shift/ })).getByRole('button', { name: 'Breaks' }));
 
         const dialog = await screen.findByRole('dialog');
         await waitFor(() => {
@@ -446,6 +697,14 @@ describe('RosterSchedulerPage (Phase 1B Shift Management)', () => {
         fireEvent.click(within(dialog).getByRole('button', { name: 'Edit Lunch' }));
         expect(within(dialog).getByLabelText('Start time (optional)')).toHaveValue('12:00:15');
         expect(within(dialog).getByLabelText('End time (optional)')).toHaveValue('12:30:45');
+        const duration = within(dialog).getByLabelText('Duration (minutes)');
+        fireEvent.change(duration, { target: { value: 35 } });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Update Break' }));
+        const alert = await within(dialog).findByRole('alert');
+        expect(alert).toHaveTextContent(message);
+        expect(alert).toHaveFocus();
+        expect(duration).toHaveValue(35);
+        fireEvent.change(duration, { target: { value: 30 } });
         fireEvent.change(within(dialog).getByLabelText('Break name'), { target: { value: 'Working lunch' } });
         fireEvent.click(within(dialog).getByRole('button', { name: 'Update Break' }));
         await waitFor(() => expect(hrApiMocks.updateShiftBreak).toHaveBeenCalledWith(10, 31, expect.objectContaining({

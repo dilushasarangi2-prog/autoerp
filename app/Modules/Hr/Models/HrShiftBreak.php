@@ -42,6 +42,17 @@ final class HrShiftBreak extends TenantOwnedModel
         return $this->belongsTo(HrShift::class, 'shift_id');
     }
 
+    /** @return array{string, ?string, ?string, int, bool, bool} */
+    public function attendancePolicy(): array
+    {
+        return [
+            $this->break_type,
+            $this->start_time === null ? null : str_pad($this->start_time, 8, ':00'),
+            $this->end_time === null ? null : str_pad($this->end_time, 8, ':00'),
+            $this->duration_minutes, $this->is_paid, $this->is_mandatory,
+        ];
+    }
+
     public function includesStartTime(string $localTime): bool
     {
         if ($this->start_time === null || $this->end_time === null) {

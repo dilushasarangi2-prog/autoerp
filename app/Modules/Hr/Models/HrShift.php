@@ -81,4 +81,9 @@ final class HrShift extends TenantOwnedModel
     {
         return $this->hasMany(HrShiftAssignment::class, 'shift_id');
     }
+
+    public function rotationSteps(): HasMany
+    {
+        return $this->hasMany(HrShiftRotationStep::class, 'shift_id');
+    }
 }

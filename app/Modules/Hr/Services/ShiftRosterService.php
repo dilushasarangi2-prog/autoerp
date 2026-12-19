@@ -15,6 +15,7 @@ namespace Modules\Hr\Services;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonPeriod;
 use Closure;
+use Generator;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Collection;
@@ -28,16 +29,19 @@ use Modules\Hr\DTOs\ShiftData;
 use Modules\Hr\DTOs\ShiftHoursData;
 use Modules\Hr\DTOs\ShiftReallocationData;
 use Modules\Hr\DTOs\ShiftSwapData;
+use Modules\Hr\Enums\AttendanceLockStatus;
 use Modules\Hr\Enums\EmployeeStatus;
 use Modules\Hr\Enums\ShiftAssignmentType;
 use Modules\Hr\Enums\ShiftStatus;
 use Modules\Hr\Enums\ShiftSwapStatus;
 use Modules\Hr\Models\HrEmployee;
+use Modules\Hr\Models\HrFinalizedRosterDay;
 use Modules\Hr\Models\HrHoliday;
 use Modules\Hr\Models\HrHolidayCalendar;
 use Modules\Hr\Models\HrLeaveRequest;
 use Modules\Hr\Models\HrShift;
 use Modules\Hr\Models\HrShiftAssignment;
+use Modules\Hr\Models\HrShiftBreak;
 use Modules\Hr\Models\HrShiftReallocation;
 use Modules\Hr\Models\HrShiftRotation;
 use Modules\Hr\Models\HrShiftRotationAssignment;
@@ -48,11 +52,23 @@ final class ShiftRosterService
 {
     private const COMMITMENT_BATCH_SIZE = 50;
 
-    public function __construct(private readonly TimezoneResolverInterface $timezones) {}
+    private const COMMITMENT_BATCH_DAYS = 5000;
+
+    private const SHIFT_ATTENDANCE_POLICY = [
+        'grace_in_minutes', 'grace_out_minutes', 'half_day_threshold_minutes', 'full_day_threshold_minutes',
+        'is_break_paid', 'auto_deduct_break', 'auto_deduct_break_minutes', 'auto_deduct_threshold_minutes', 'is_flexible',
+    ];
+
+    public function __construct(
+        private readonly TimezoneResolverInterface $timezones,
+        private readonly OrdinaryRosterDates $ordinaryDates,
+        private readonly AttendancePeriodService $attendancePeriods,
+        private readonly FinalizedRosterService $finalizedRoster,
+    ) {}
 
     public function createShift(int $tenantId, ShiftData $data): HrShift
     {
-        return HrShift::create([
+        return HrShift::query()->create([
             'tenant_id' => $tenantId,
             'organization_unit_id' => $data->organizationUnitId,
             'code' => $data->code,
@@ -72,12 +88,12 @@ final class ShiftRosterService
             'is_flexible' => $data->isFlexible,
             'status' => $data->status,
             'notes' => $data->notes,
-        ]);
+        ])->refresh();
     }
 
     public function updateShift(HrShift $shift, ShiftData $data): HrShift
     {
-        $shift->update([
+        $fields = [
             'row_version' => $shift->row_version + 1,
             'organization_unit_id' => $data->organizationUnitId ?? $shift->organization_unit_id,
             'code' => $data->code,
@@ -97,9 +113,72 @@ final class ShiftRosterService
             'is_flexible' => $data->isFlexible,
             'status' => $data->status,
             'notes' => $data->notes,
-        ]);
+        ];
 
-        return $shift->refresh();
+        return DB::transaction(function () use ($shift, $data, $fields): HrShift {
+            $currentHours = new ShiftHoursData($shift->start_time, $shift->end_time, $shift->ends_next_day);
+            $newHours = new ShiftHoursData($data->startTime, $data->endTime,
+                HrShift::endsOnFollowingDay($data->startTime, $data->endTime, $data->isOvernight));
+            $tenantId = (int) $shift->tenant_id;
+            $hoursChanged = $currentHours != $newHours;
+            $policy = $shift->only(self::SHIFT_ATTENDANCE_POLICY);
+            $policyChanged = $policy !== array_replace($policy, array_intersect_key($fields, $policy));
+            $checks = [];
+            $attendance = [];
+            if ($hoursChanged || $policyChanged) {
+                $this->attendancePeriods->lockForAttendanceWrite($tenantId);
+                $employees = $this->employeesUsingShift($shift, includeFixedHours: $policyChanged);
+                $periods = array_fill_keys($employees->modelKeys(), [[null, null]]);
+                $checks = $hoursChanged ? $this->captureRosterCommitments($tenantId, $employees, $periods, $shift->organization_unit_id) : [];
+                $attendance = $this->captureRosterAttendance($tenantId, $employees, $periods, [$shift->organization_unit_id]);
+            }
+            $shift->update($fields);
+            $this->assertRosterCommitments($tenantId, $checks);
+            $this->reconcileRosterAttendance($tenantId, $attendance);
+
+            return $shift->refresh();
+        });
+    }
+
+    /** @return \Illuminate\Database\Eloquent\Collection<int, HrEmployee> */
+    private function employeesUsingShift(HrShift $shift, bool $includeFixedHours): Collection
+    {
+        $shiftId = $shift->id;
+        $tenantId = (int) $shift->tenant_id;
+
+        return HrEmployee::query()->forTenant($tenantId)->where(static fn ($affected) => $affected
+            ->whereHas('shiftAssignments', static fn ($assignments) => $assignments->where('shift_id', $shiftId)
+                ->where('is_cancelled', false)
+                ->when(! $includeFixedHours, static fn ($assignments) => $assignments->where(static fn ($timing) => $timing
+                    ->where('is_custom_timing', false)->orWhereNull('custom_start_time')->orWhereNull('custom_end_time'))))
+            ->orWhereHas('shiftRotationAssignments', static fn ($assignments) => $assignments->where('is_active', true)
+                ->whereHas('rotation', static fn ($rotations) => $rotations->where('status', 'active')->whereRelation('steps', 'shift_id', $shiftId)))
+            ->orWhereRelation('coverShiftReallocations', 'shift_id', $shiftId)
+            ->orWhereHas('requestedShiftSwaps', static fn ($swaps) => $swaps->where('status', ShiftSwapStatus::ManagerApproved)->effectiveForSide(true)
+                ->where('target_shift_id', $shiftId)->when(! $includeFixedHours, static fn ($swaps) => $swaps->whereDoesntHave('schedule')))
+            ->orWhereHas('receivedShiftSwaps', static fn ($swaps) => $swaps->where('status', ShiftSwapStatus::ManagerApproved)->effectiveForSide(false)
+                ->where('requester_shift_id', $shiftId)->when(! $includeFixedHours, static fn ($swaps) => $swaps->whereDoesntHave('schedule'))))
+            ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+    }
+
+    /**
+     * The caller holds the shift lock and writes its break rule in the same transaction.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $write
+     * @return T
+     */
+    public function changeShiftBreakRoster(HrShift $shift, ?int $workspaceId, Closure $write): mixed
+    {
+        $this->attendancePeriods->lockForAttendanceWrite($shift->tenant_id);
+        $employees = $this->employeesUsingShift($shift, includeFixedHours: true);
+        $periods = array_fill_keys($employees->modelKeys(), [[null, null]]);
+        $attendance = $this->captureRosterAttendance($shift->tenant_id, $employees, $periods, [$workspaceId], $shift);
+        $result = $write();
+        $this->reconcileRosterAttendance($shift->tenant_id, $attendance, $shift);
+
+        return $result;
     }
 
     public function assignShift(int $tenantId, ShiftAssignmentData $data): HrShiftAssignment
@@ -114,6 +193,7 @@ final class ShiftRosterService
 
     private function saveAssignment(int $tenantId, ShiftAssignmentData $data, ?HrShiftAssignment $assignment = null): HrShiftAssignment
     {
+        $this->attendancePeriods->lockForAttendanceWrite($tenantId);
         if ($assignment?->is_cancelled) {
             throw new InvalidArgumentException('Cannot update a cancelled shift assignment.');
         }
@@ -133,6 +213,7 @@ final class ShiftRosterService
 
         $shift = HrShift::query()
             ->forTenant($tenantId, $employee->organization_unit_id ?? $data->organizationUnitId)
+            ->sharedLock()
             ->findOrFail($data->shiftId);
         if ($shift->status !== ShiftStatus::Active) {
             throw new InvalidArgumentException('Cannot assign an inactive shift.');
@@ -206,6 +287,7 @@ final class ShiftRosterService
         $periods = $assignment === null ? [] : [$assignment->employee_id => [$this->assignmentPeriod($assignment)]];
         $periods[$employee->id][] = [$start, $end];
         $checks = $this->captureRosterCommitments($tenantId, $employees, $periods, $data->organizationUnitId);
+        $attendance = $this->captureRosterAttendance($tenantId, $employees, $periods, [$assignment?->organization_unit_id, $fields['organization_unit_id']]);
 
         if ($assignment !== null) {
             $assignment->update($fields + ['row_version' => $assignment->row_version + 1]);
@@ -218,6 +300,7 @@ final class ShiftRosterService
         }
 
         $this->assertRosterCommitments($tenantId, $checks);
+        $this->reconcileRosterAttendance($tenantId, $attendance);
 
         return $assignment->refresh();
     }
@@ -230,10 +313,13 @@ final class ShiftRosterService
             }
 
             $tenantId = (int) $assignment->tenant_id;
+            $this->attendancePeriods->lockForAttendanceWrite($tenantId);
             $employees = $assignment->employee()->lockForUpdate()->get()->keyBy('id');
-            $checks = $this->captureRosterCommitments($tenantId, $employees, [
+            $periods = [
                 $assignment->employee_id => [$this->assignmentPeriod($assignment)],
-            ], $assignment->organization_unit_id);
+            ];
+            $checks = $this->captureRosterCommitments($tenantId, $employees, $periods, $assignment->organization_unit_id);
+            $attendance = $this->captureRosterAttendance($tenantId, $employees, $periods, [$assignment->organization_unit_id]);
 
             $assignment->update([
                 'row_version' => $assignment->row_version + 1,
@@ -241,6 +327,7 @@ final class ShiftRosterService
                 'cancellation_reason' => $reason,
             ]);
             $this->assertRosterCommitments($tenantId, $checks);
+            $this->reconcileRosterAttendance($tenantId, $attendance);
 
             return $assignment->refresh();
         });
@@ -257,18 +344,24 @@ final class ShiftRosterService
     /**
      * @param  Collection<int, HrEmployee>  $employees
      * @param  array<int, list<array{?string, ?string}>>  $periods
-     * @return array<int, array{timezone: string, pairs: array<string, string>, days: list<string>, overlaps: array<string, array{string, CarbonImmutable, CarbonImmutable}>}>
+     * @param  array<int, array<int, array{string, ?string, int}|null>>  $rotationChanges
+     * @return array<int, array{timezone: string, pairs: array<string, string>, days: list<string>, repeats: list<array{string, ?string, int, int}>, overlaps: array<string, array{string, CarbonImmutable, CarbonImmutable}>, workspaceOverlaps?: array<string, array{string, CarbonImmutable, CarbonImmutable}>}>
      */
-    private function captureRosterCommitments(int $tenantId, Collection $employees, array $periods, ?int $workspaceId): array
+    private function captureRosterCommitments(int $tenantId, Collection $employees, array $periods, ?int $workspaceId, array $rotationChanges = [], bool $replacingDatedShifts = false): array
     {
         $checks = [];
         foreach ($employees->chunk(self::COMMITMENT_BATCH_SIZE) as $employeesBatch) {
-            $batch = $this->commitmentDates($tenantId, $employeesBatch, $periods, $workspaceId);
-            $roster = $this->commitmentRoster($tenantId, $batch);
-            foreach ($batch as $employeeId => $check) {
-                $checks[$employeeId] = $check + [
-                    'overlaps' => $this->rosterCommitmentOverlaps($roster[$employeeId], $check['pairs'], $check['timezone']),
-                ];
+            $dates = $this->commitmentDates($tenantId, $employeesBatch, $periods, $workspaceId, $rotationChanges);
+            foreach ($this->commitmentBatches($dates) as $batch) {
+                $roster = $this->commitmentRoster($tenantId, $batch);
+                foreach ($batch as $employeeId => $check) {
+                    $check['overlaps'] = $this->rosterCommitmentOverlaps($roster[$employeeId], $check['pairs'], $check['timezone'], $replacingDatedShifts ? 'UTC' : null);
+                    if ($replacingDatedShifts) {
+                        // The replacement can change the type of shift that governs the comparison clock.
+                        $check['workspaceOverlaps'] = $this->rosterCommitmentOverlaps($roster[$employeeId], $check['pairs'], $check['timezone'], $check['timezone']);
+                    }
+                    $checks[$employeeId] = $check;
+                }
             }
         }
 
@@ -278,9 +371,10 @@ final class ShiftRosterService
     /**
      * @param  Collection<int, HrEmployee>  $employees
      * @param  array<int, list<array{?string, ?string}>>  $periods
-     * @return array<int, array{timezone: string, pairs: array<string, string>, days: list<string>}>
+     * @param  array<int, array<int, array{string, ?string, int}|null>>  $rotationChanges
+     * @return array<int, array{timezone: string, pairs: array<string, string>, days: list<string>, repeats: list<array{string, ?string, int, int}>}>
      */
-    private function commitmentDates(int $tenantId, Collection $employees, array $periods, ?int $workspaceId): array
+    private function commitmentDates(int $tenantId, Collection $employees, array $periods, ?int $workspaceId, array $rotationChanges): array
     {
         $bounds = [];
         foreach ($employees as $employee) {
@@ -302,8 +396,8 @@ final class ShiftRosterService
 
         foreach ([
             [HrShiftReallocation::query(), 'cover_employee_id', 'reallocation_date'],
-            [HrShiftSwap::query()->where('status', ShiftSwapStatus::ManagerApproved), 'requester_employee_id', 'swap_date'],
-            [HrShiftSwap::query()->where('status', ShiftSwapStatus::ManagerApproved), 'target_employee_id', 'target_swap_date'],
+            [HrShiftSwap::query()->where('status', ShiftSwapStatus::ManagerApproved)->effectiveForSide(true), 'requester_employee_id', 'swap_date'],
+            [HrShiftSwap::query()->where('status', ShiftSwapStatus::ManagerApproved)->effectiveForSide(false), 'target_employee_id', 'target_swap_date'],
         ] as [$query, $employeeColumn, $dateColumn]) {
             $commitments = $query->forTenant($tenantId)->whereIn($employeeColumn, $employeeIds)
                 ->when($from !== null, static fn ($query) => $query->whereDate($dateColumn, '>=', $from))
@@ -325,34 +419,206 @@ final class ShiftRosterService
         }
 
         $checks = [];
-        foreach ($pairsByEmployee as $employeeId => $pairs) {
-            $employee = $employees->get($employeeId);
+        foreach ($employees as $employee) {
+            $employeeId = $employee->id;
+            $pairs = $pairsByEmployee[$employeeId] ?? [];
+            $organizationId = $employee->organization_unit_id ?? $workspaceId;
+            $sample = $this->ordinaryDates->sample($employee, $periods[$employeeId], $pairs,
+                $this->timezones->today($tenantId, $organizationId), $rotationChanges[$employeeId] ?? []);
+            $pairs += $sample['pairs'];
+            if ($pairs === []) {
+                continue;
+            }
+
             ksort($pairs);
             $checks[$employeeId] = [
-                'timezone' => $this->timezones->resolve($tenantId, $employee?->organization_unit_id ?? $workspaceId),
+                'timezone' => $this->timezones->resolve($tenantId, $organizationId),
                 'pairs' => $pairs,
                 'days' => array_values(array_unique([...array_keys($pairs), ...array_values($pairs)])),
+                'repeats' => $sample['repeats'],
             ];
         }
 
         return $checks;
     }
 
-    /** @param array<int, array{timezone: string, pairs: array<string, string>, days: list<string>, overlaps: array<string, array{string, CarbonImmutable, CarbonImmutable}>}> $checks */
-    private function assertRosterCommitments(int $tenantId, array $checks): void
+    /**
+     * The caller holds the tenant lock and writes the calendar in the same transaction.
+     * Calendar selection can replace a vacation date with the underlying work schedule.
+     *
+     * @template T
+     *
+     * @param  list<int>  $years
+     * @param  Closure(): T  $write
+     * @return T
+     */
+    public function changeHolidayCalendarRoster(int $tenantId, ?int $organizationId, array $years, Closure $write): mixed
     {
-        foreach (array_chunk($checks, self::COMMITMENT_BATCH_SIZE, true) as $batch) {
+        $dates = HrHoliday::query()->forTenant($tenantId, $organizationId)
+            ->whereHas('calendar', static fn ($calendar) => $calendar->forTenant($tenantId, $organizationId)->whereIn('calendar_year', $years)
+                ->when($organizationId === null, static fn ($query) => $query->whereNull('organization_unit_id')))
+            ->orderBy('id')->sharedLock()->get(['holiday_date'])
+            ->map(static fn (HrHoliday $holiday): string => $holiday->holiday_date->toDateString())->unique()->values()->all();
+
+        return $this->changeHolidayRoster($tenantId, $organizationId, $dates, $write);
+    }
+
+    /**
+     * The caller holds the tenant lock and writes the holiday in the same transaction.
+     *
+     * @template T
+     *
+     * @param  list<string>  $dates
+     * @param  Closure(): T  $write
+     * @return T
+     */
+    public function changeHolidayRoster(int $tenantId, ?int $organizationId, array $dates, Closure $write): mixed
+    {
+        if ($dates === []) {
+            return $write();
+        }
+
+        $employees = HrEmployee::query()->forTenant($tenantId)
+            ->when($organizationId !== null, static fn ($query) => $query->where('organization_unit_id', $organizationId))
+            ->employedDuring(min($dates), max($dates))->orderBy('id')->lockForUpdate()->get();
+        $periods = array_fill_keys($employees->modelKeys(), array_map(static fn (string $date): array => [$date, $date], $dates));
+        $checks = $this->captureRosterCommitments($tenantId, $employees, $periods, $organizationId);
+        $attendance = $this->captureRosterAttendance($tenantId, $employees, $periods, [$organizationId]);
+        $result = $write();
+        $this->assertRosterCommitments($tenantId, $checks);
+        $this->reconcileRosterAttendance($tenantId, $attendance);
+
+        return $result;
+    }
+
+    /**
+     * The caller holds the employee lock and saves the proposed attributes in the same transaction.
+     *
+     * @param  Closure(): mixed  $write
+     */
+    public function changeEmploymentRoster(HrEmployee $employee, Closure $write): void
+    {
+        if (! $employee->isDirty(['joined_date', 'resigned_date', 'organization_unit_id', 'department_id', 'status'])) {
+            $write();
+
+            return;
+        }
+
+        $priorProfile = $employee->newFromBuilder($employee->getRawOriginal());
+        $tenantId = $employee->tenant_id;
+        $this->finalizedRoster->preserveBeforeProfileChange($priorProfile, $employee,
+            fn (array $dates): array => $this->resolveRosterDates($tenantId, [$employee->id], $dates)[$employee->id]);
+
+        $periods = [];
+        if ($employee->isDirty('joined_date')) {
+            $previous = $employee->getOriginal('joined_date');
+            $proposed = $employee->joined_date;
+            if ($previous !== null && ($proposed === null || $proposed->lt($previous))) {
+                $periods['joined_date'] = [$proposed?->toDateString(), $previous->subDay()->toDateString()];
+            }
+        }
+
+        if ($employee->isDirty('resigned_date')) {
+            $previous = $employee->getOriginal('resigned_date');
+            $proposed = $employee->resigned_date;
+            if ($previous !== null && ($proposed === null || $proposed->gt($previous))) {
+                $periods['resigned_date'] = [$previous->addDay()->toDateString(), $proposed?->toDateString()];
+            }
+        }
+        if ($employee->isDirty('organization_unit_id')) {
+            $periods['organization_unit_id'] = [null, null];
+        }
+
+        $checks = [];
+        foreach ($periods as $field => $period) {
+            // Sample the proposed employment span. The roster still reads the stored employee for the baseline.
+            $checks[$field] = $this->captureRosterCommitments($employee->tenant_id, collect([$employee]),
+                [$employee->id => [$period]], $employee->organization_unit_id);
+        }
+
+        $attendancePeriods = $this->employmentAttendancePeriods($priorProfile, $employee);
+        $attendance = $attendancePeriods === [] ? [] : $this->captureRosterAttendance($tenantId, collect([$priorProfile]),
+            [$employee->id => $attendancePeriods], [$priorProfile->organization_unit_id, $employee->organization_unit_id]);
+        $write();
+        foreach ($checks as $field => $check) {
+            $this->assertRosterCommitments($employee->tenant_id, $check, $field);
+        }
+        $this->reconcileRosterAttendance($tenantId, $attendance, preserveManualCorrections: true);
+    }
+
+    /** @return list<array{?string, ?string}> */
+    private function employmentAttendancePeriods(HrEmployee $previous, HrEmployee $proposed): array
+    {
+        if ($proposed->isDirty('organization_unit_id')) {
+            return [[null, null]];
+        }
+
+        $periods = [];
+        if ($proposed->isDirty('joined_date')) {
+            $dates = array_values(array_filter([$previous->joined_date, $proposed->joined_date]));
+            $periods[] = [count($dates) === 2 ? min($dates)->toDateString() : null, max($dates)->subDay()->toDateString()];
+        }
+        if ($proposed->isDirty('resigned_date')) {
+            $dates = array_values(array_filter([$previous->resigned_date, $proposed->resigned_date]));
+            $periods[] = [min($dates)->addDay()->toDateString(), count($dates) === 2 ? max($dates)->toDateString() : null];
+        }
+
+        return $periods;
+    }
+
+    /** @param array<int, array{timezone: string, pairs: array<string, string>, days: list<string>, repeats: list<array{string, ?string, int, int}>, overlaps: array<string, array{string, CarbonImmutable, CarbonImmutable}>, workspaceOverlaps?: array<string, array{string, CarbonImmutable, CarbonImmutable}>}> $checks */
+    private function assertRosterCommitments(int $tenantId, array $checks, string $errorField = 'schedule'): void
+    {
+        foreach ($this->commitmentBatches($checks) as $batch) {
             $roster = $this->commitmentRoster($tenantId, $batch);
             foreach ($batch as $employeeId => $check) {
-                foreach ($this->rosterCommitmentOverlaps($roster[$employeeId], $check['pairs'], $check['timezone']) as $day => [$kind, $start, $end]) {
-                    $previous = $check['overlaps'][$day] ?? null;
+                $proposed = $this->rosterCommitmentOverlaps($roster[$employeeId], $check['pairs'], $check['timezone']);
+                foreach ($proposed as $day => [$kind, $start, $end]) {
+                    $baseline = $kind === 'scheduled shift' ? $check['overlaps'] : ($check['workspaceOverlaps'] ?? $check['overlaps']);
+                    $previous = $baseline[$day] ?? null;
                     if ($previous === null || $start->lessThan($previous[1]) || $end->greaterThan($previous[2])) {
-                        throw ValidationException::withMessages([
-                            'schedule' => "The roster change would overlap a {$kind} across {$day} and {$check['pairs'][$day]}.",
-                        ]);
+                        $this->rejectRosterOverlap($kind, $day, $check['pairs'][$day], $errorField);
+                    }
+                }
+                foreach ($check['repeats'] as $segment) {
+                    $conflict = $this->ordinaryDates->repeatedConflict($segment, $check['overlaps'], $proposed);
+                    if ($conflict !== null) {
+                        $this->rejectRosterOverlap('scheduled shift', $conflict->toDateString(), $conflict->addDay()->toDateString(), $errorField);
                     }
                 }
             }
+        }
+    }
+
+    private function rejectRosterOverlap(string $kind, string $day, string $followingDay, string $errorField): never
+    {
+        throw ValidationException::withMessages([
+            $errorField => "The roster change would overlap a {$kind} across {$day} and {$followingDay}.",
+        ]);
+    }
+
+    /**
+     * @template T of array{days: list<string>, ...}
+     *
+     * @param  array<int, T>  $checks
+     * @return Generator<int, array<int, T>>
+     */
+    private function commitmentBatches(array $checks): Generator
+    {
+        $batch = [];
+        $days = 0;
+        foreach ($checks as $employeeId => $check) {
+            $employeeDays = count($check['days']);
+            if ($batch !== [] && (count($batch) === self::COMMITMENT_BATCH_SIZE || $days + $employeeDays > self::COMMITMENT_BATCH_DAYS)) {
+                yield $batch;
+                $batch = [];
+                $days = 0;
+            }
+            $batch[$employeeId] = $check;
+            $days += $employeeDays;
+        }
+        if ($batch !== []) {
+            yield $batch;
         }
     }
 
@@ -369,11 +635,115 @@ final class ShiftRosterService
     }
 
     /**
+     * @param  Collection<int, HrEmployee>  $employees
+     * @param  array<int, list<array{?string, ?string}>>  $periods
+     * @param  list<?int>  $workspaces
+     * @return array<int, array{days: list<string>, protected: array<string, bool>, workspaces: array<string, ?int>, schedule: array<string, array>}>
+     */
+    private function captureRosterAttendance(int $tenantId, Collection $employees, array $periods, array $workspaces, ?HrShift $breakShift = null): array
+    {
+        $checks = $this->attendancePeriods->rosterAttendanceDays($tenantId, $employees, $periods, $workspaces);
+        $breaks = $this->shiftBreakPolicies($breakShift, $checks);
+        foreach ($this->commitmentBatches($checks) as $batch) {
+            foreach ($this->commitmentRoster($tenantId, $batch) as $employeeId => $roster) {
+                foreach ($roster as $date => $shift) {
+                    $workspace = $batch[$employeeId]['workspaces'][$date];
+                    $checks[$employeeId]['schedule'][$date] = $this->attendanceSchedule($shift, $breakShift, $breaks[$workspace ?? 0] ?? []);
+                }
+            }
+        }
+
+        return $checks;
+    }
+
+    /** @param array<int, array{days: list<string>, protected: array<string, bool>, workspaces: array<string, ?int>, schedule: array<string, array>}> $checks */
+    private function reconcileRosterAttendance(int $tenantId, array $checks, ?HrShift $breakShift = null, bool $preserveManualCorrections = false): void
+    {
+        $breaks = $this->shiftBreakPolicies($breakShift, $checks);
+        $refresh = [];
+        foreach ($this->commitmentBatches($checks) as $batch) {
+            foreach ($this->commitmentRoster($tenantId, $batch) as $employeeId => $roster) {
+                foreach ($roster as $date => $shift) {
+                    $before = $batch[$employeeId]['schedule'][$date];
+                    $workspace = $batch[$employeeId]['workspaces'][$date];
+                    $after = $this->attendanceSchedule($shift, $breakShift, $breaks[$workspace ?? 0] ?? []);
+                    if ($before === $after) {
+                        continue;
+                    }
+                    $protected = $batch[$employeeId]['protected'][$date] ?? null;
+                    if ($protected === false && $preserveManualCorrections) {
+                        continue;
+                    }
+                    if ($protected === true || ($protected === false && $before['shift'] !== $after['shift'])) {
+                        $detail = $protected ? "Attendance for {$date} is finalized." : "Attendance for {$date} has an approved manual correction.";
+                        throw ValidationException::withMessages(['schedule' => "{$detail} Its scheduled shift cannot be changed."]);
+                    }
+                    // The source label alone does not change calculated attendance.
+                    if ($before['shift'] !== $after['shift']) {
+                        $refresh[$employeeId][] = $date;
+                    }
+                }
+            }
+        }
+
+        if ($refresh !== []) {
+            // The attendance engine uses this service to resolve the saved schedule.
+            $engine = app(AttendanceCalculationEngine::class);
+            foreach ($refresh as $employeeId => $dates) {
+                foreach ($dates as $date) {
+                    $engine->recalculateDailyRecord($tenantId, $employeeId, $date);
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  array<int, array{workspaces: array<string, ?int>, ...}>  $checks
+     * @return array<int, list<array{string, ?string, ?string, int, bool, bool}>>
+     */
+    private function shiftBreakPolicies(?HrShift $shift, array $checks): array
+    {
+        if ($shift === null || $checks === []) {
+            return [];
+        }
+
+        $workspaces = array_unique(array_merge(...array_map('array_values', array_column($checks, 'workspaces'))), SORT_REGULAR);
+        $breaks = $shift->breaks()->orderBy('id')->get();
+        $policies = [];
+        foreach ($workspaces as $workspace) {
+            $policies[$workspace ?? 0] = $breaks->filter(static fn (HrShiftBreak $break): bool => $break->organization_unit_id === null
+                || $break->organization_unit_id === $workspace)->map->attendancePolicy()->values()->all();
+        }
+
+        return $policies;
+    }
+
+    /**
+     * @param  list<array{string, ?string, ?string, int, bool, bool}>  $breaks
+     * @return array{source: string, shift: array}
+     */
+    private function attendanceSchedule(ResolvedShiftData $shift, ?HrShift $breakShift, array $breaks): array
+    {
+        $hours = $shift->hours();
+
+        return [
+            'source' => $shift->resolutionSource,
+            'shift' => [
+                $shift->shift?->id, $hours?->startTime, $hours?->endTime, $shift->isOvernight,
+                $shift->isWorkingDay, $shift->isRestDay, $shift->isHoliday,
+                $shift->shift?->only(self::SHIFT_ATTENDANCE_POLICY),
+                $shift->shift?->id === $breakShift?->id ? $breaks : [],
+                $shift->holidayCompOffEligible, $shift->holidayOvertimeMultiplier,
+            ],
+        ];
+    }
+
+    /**
      * @param  array<string, ResolvedShiftData>  $roster
      * @param  array<string, string>  $pairs
      * @return array<string, array{string, CarbonImmutable, CarbonImmutable}>
      */
-    private function rosterCommitmentOverlaps(array $roster, array $pairs, string $timezone): array
+    private function rosterCommitmentOverlaps(array $roster, array $pairs, string $timezone, ?string $comparisonTimezone = null): array
     {
         $overlaps = [];
         foreach ($pairs as $date => $followingDate) {
@@ -383,13 +753,20 @@ final class ShiftRosterService
             $kind = match (true) {
                 in_array('reallocation', $sources, true) => 'cover shift',
                 in_array('swap', $sources, true) => 'shift swap',
-                default => null,
+                default => 'scheduled shift',
             };
-            $leftStart = $left->scheduledStart($timezone);
-            $leftEnd = $left->scheduledEnd($timezone);
-            $rightStart = $right->scheduledStart($timezone);
-            $rightEnd = $right->scheduledEnd($timezone);
-            if ($kind === null || $leftStart === null || $leftEnd === null || $rightStart === null || $rightEnd === null) {
+            if (! $left->isOvernight) {
+                continue;
+            }
+
+            // Compare both shifts as actual instants when one retains its original workspace timezone.
+            $retainsTimezone = $left->scheduleTimezone !== null || $right->scheduleTimezone !== null;
+            $comparisonZone = $retainsTimezone ? $timezone : ($comparisonTimezone ?? ($kind === 'scheduled shift' ? 'UTC' : $timezone));
+            $leftStart = $left->scheduledStart($comparisonZone);
+            $leftEnd = $left->scheduledEnd($comparisonZone);
+            $rightStart = $right->scheduledStart($comparisonZone);
+            $rightEnd = $right->scheduledEnd($comparisonZone);
+            if ($leftStart === null || $leftEnd === null || $rightStart === null || $rightEnd === null) {
                 continue;
             }
 
@@ -414,10 +791,15 @@ final class ShiftRosterService
             throw new InvalidArgumentException('Cannot request a shift swap with yourself.');
         }
 
+        $this->attendancePeriods->lockForAttendanceWrite($tenantId);
         $employees = $this->lockSwapEmployees($tenantId, $data->requesterEmployeeId, $data->targetEmployeeId, $data->organizationUnitId);
         if ($requesterUserId !== null && $employees->firstWhere('id', $data->requesterEmployeeId)?->user_id !== $requesterUserId) {
             throw new AuthorizationException('You can only request shift swaps for your own employee record.');
         }
+        $this->assertSwapAttendanceIsOpen($tenantId, $data->organizationUnitId, [
+            $data->requesterEmployeeId => $data->swapDate,
+            $data->targetEmployeeId => $data->targetSwapDate,
+        ]);
 
         $requesterOnLeave = HrLeaveRequest::query()
             ->where('tenant_id', $tenantId)
@@ -542,9 +924,16 @@ final class ShiftRosterService
             throw new InvalidArgumentException('Shift swap must be accepted by the peer before manager approval.');
         }
 
+        $tenantId = (int) $swap->tenant_id;
+        $attendance = [];
         if ($approve) {
-            $tenantId = (int) $swap->tenant_id;
-            $this->lockSwapEmployees($tenantId, $swap->requester_employee_id, $swap->target_employee_id, $swap->organization_unit_id);
+            $this->attendancePeriods->lockForAttendanceWrite($tenantId);
+            $employees = $this->lockSwapEmployees($tenantId, $swap->requester_employee_id, $swap->target_employee_id, $swap->organization_unit_id);
+            $dates = [
+                $swap->requester_employee_id => $swap->swap_date->toDateString(),
+                $swap->target_employee_id => $swap->target_swap_date->toDateString(),
+            ];
+            $this->assertSwapAttendanceIsOpen($tenantId, $swap->organization_unit_id, $dates);
             $schedule = $swap->schedule()->first();
             $offeredShifts = [];
 
@@ -567,6 +956,8 @@ final class ShiftRosterService
                 $this->buildResolvedShift($offeredShifts[$swap->target_employee_id], $swap->swap_date->toDateString(), 'swap', hours: $schedule?->targetHours()));
             $this->assertIncomingSwapFits($tenantId, $swap->target_employee_id, $timezone,
                 $this->buildResolvedShift($offeredShifts[$swap->requester_employee_id], $swap->target_swap_date->toDateString(), 'swap', hours: $schedule?->requesterHours()));
+            $periods = array_map(static fn (string $date): array => [[$date, $date]], $dates);
+            $attendance = $this->captureRosterAttendance($tenantId, $employees, $periods, [$swap->organization_unit_id]);
         }
 
         $swap->update([
@@ -576,8 +967,59 @@ final class ShiftRosterService
             'manager_actioned_at' => now(),
             'manager_notes' => $notes,
         ]);
+        $this->reconcileRosterAttendance($tenantId, $attendance);
 
         return $swap->refresh();
+    }
+
+    /** @param array<int, string> $dates */
+    private function assertSwapAttendanceIsOpen(int $tenantId, ?int $workspaceId, array $dates): void
+    {
+        $days = $this->swapAttendanceDays($workspaceId, $dates);
+        $protected = $this->attendancePeriods->protectedRosterDays($tenantId, $days, locking: true);
+        if ($protected !== []) {
+            $date = $days[array_key_first($protected)]['date'];
+            throw ValidationException::withMessages(['schedule' => "Attendance for {$date} is finalized. A shift swap requires open attendance on both dates."]);
+        }
+    }
+
+    /**
+     * @param  Collection<int, HrShiftSwap>  $swaps
+     * @return array<int, true>
+     */
+    public function protectedSwapApprovals(int $tenantId, Collection $swaps): array
+    {
+        $days = [];
+        $swapIds = [];
+        foreach ($swaps->where('status', ShiftSwapStatus::PeerAccepted) as $swap) {
+            foreach ($this->swapAttendanceDays($swap->organization_unit_id, [
+                $swap->requester_employee_id => $swap->swap_date->toDateString(),
+                $swap->target_employee_id => $swap->target_swap_date->toDateString(),
+            ]) as $day) {
+                $swapIds[count($days)] = $swap->id;
+                $days[] = $day;
+            }
+        }
+        $protected = [];
+        foreach (array_keys($this->attendancePeriods->protectedRosterDays($tenantId, $days)) as $key) {
+            $protected[$swapIds[$key]] = true;
+        }
+
+        return $protected;
+    }
+
+    /**
+     * @param  array<int, string>  $dates
+     * @return list<array{date: string, workspace: ?int, employees: list<int>}>
+     */
+    private function swapAttendanceDays(?int $workspaceId, array $dates): array
+    {
+        $days = [];
+        foreach ($dates as $employeeId => $date) {
+            $days[] = ['date' => $date, 'workspace' => $workspaceId, 'employees' => [$employeeId]];
+        }
+
+        return $days;
     }
 
     /** @return Collection<int, HrEmployee> */
@@ -606,12 +1048,84 @@ final class ShiftRosterService
         return $swap->refresh();
     }
 
+    public function reverseApprovedSwap(int $tenantId, ?int $workspaceId, int $swapId, int $expectedVersion, int $actorId, string $reason): ?HrShiftSwap
+    {
+        return DB::transaction(function () use ($tenantId, $workspaceId, $swapId, $expectedVersion, $actorId, $reason): ?HrShiftSwap {
+            $this->attendancePeriods->lockForAttendanceWrite($tenantId);
+            $swap = HrShiftSwap::query()->forTenant($tenantId, $workspaceId)->lockForUpdate()->findOrFail($swapId);
+            if ($swap->row_version !== $expectedVersion) {
+                return null;
+            }
+
+            return $this->restoreFutureSwapShifts($swap, $actorId, $reason);
+        }, attempts: 3);
+    }
+
+    public function hasFutureSwapDate(HrShiftSwap $swap): bool
+    {
+        $today = $this->timezones->todayDateString($swap->tenant_id, $swap->organization_unit_id);
+
+        return max($swap->swap_date->toDateString(), $swap->target_swap_date->toDateString()) > $today;
+    }
+
+    /** Restore future shifts while retaining the approved exchange and any earlier side. */
+    private function restoreFutureSwapShifts(HrShiftSwap $swap, int $actorId, string $reason): HrShiftSwap
+    {
+        if ($swap->status !== ShiftSwapStatus::ManagerApproved || $swap->reversal()->exists()) {
+            throw ValidationException::withMessages(['schedule' => 'Only an approved swap without a prior reversal can be reversed.']);
+        }
+
+        $tenantId = $swap->tenant_id;
+        $employees = HrEmployee::query()->forTenant($tenantId)->whereKey([$swap->requester_employee_id, $swap->target_employee_id])
+            ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $today = $this->timezones->todayDateString($tenantId, $swap->organization_unit_id);
+        $restore = [];
+        $periods = [];
+        foreach ([
+            'requester_restored' => [$swap->requester_employee_id, $swap->swap_date->toDateString()],
+            'target_restored' => [$swap->target_employee_id, $swap->target_swap_date->toDateString()],
+        ] as $field => [$employeeId, $date]) {
+            $employee = $employees[$employeeId];
+            $restore[$field] = $date > $today
+                && ! $this->attendancePeriods->includesAny($employee, [$date])
+                && $employee->attendanceRecords()->where('attendance_date', $date)
+                    ->where(static fn ($records) => $records->where('lock_status', '!=', AttendanceLockStatus::Open)
+                        ->orWhereNotNull('first_punch_in')->orWhereNotNull('last_punch_out')->orWhereHas('punches')
+                        ->orWhereHas('manualOverride')->orWhere('is_regularized', true))
+                    ->sharedLock()->first(['id']) === null;
+            if ($restore[$field]) {
+                $periods[$employeeId][] = [$date, $date];
+            }
+        }
+        if ($periods === []) {
+            throw ValidationException::withMessages(['schedule' => 'Neither side can be restored. Only future shifts without recorded attendance are eligible.']);
+        }
+
+        $checks = $this->captureRosterCommitments($tenantId, $employees->only(array_keys($periods)), $periods,
+            $swap->organization_unit_id, replacingDatedShifts: true);
+        $attendance = $this->captureRosterAttendance($tenantId, $employees, $periods, [$swap->organization_unit_id]);
+        $swap->reversal()->create($restore + [
+            'tenant_id' => $tenantId,
+            'reversed_by' => $actorId,
+            'reason' => $reason,
+            'reversed_at' => now(),
+        ]);
+        $swap->increment('row_version');
+        $this->assertRosterCommitments($tenantId, $checks);
+        $this->reconcileRosterAttendance($tenantId, $attendance);
+
+        return $swap->fresh(['schedule', 'reversal']);
+    }
+
     public function reallocateCover(int $tenantId, ShiftReallocationData $data): HrShiftReallocation
     {
         return DB::transaction(function () use ($tenantId, $data): HrShiftReallocation {
-            $this->assertReallocationAllowed($tenantId, $data);
+            $this->attendancePeriods->lockForAttendanceWrite($tenantId);
+            $employees = $this->assertReallocationAllowed($tenantId, $data);
+            $periods = array_fill_keys($employees->modelKeys(), [[$data->reallocationDate, $data->reallocationDate]]);
+            $attendance = $this->captureRosterAttendance($tenantId, $employees, $periods, [$data->organizationUnitId]);
 
-            return HrShiftReallocation::create([
+            $reallocation = HrShiftReallocation::query()->create([
                 'tenant_id' => $tenantId,
                 'organization_unit_id' => $data->organizationUnitId,
                 'absent_employee_id' => $data->absentEmployeeId,
@@ -621,11 +1135,60 @@ final class ShiftRosterService
                 'reason_code' => $data->reasonCode,
                 'notes' => $data->notes,
                 'reallocated_by' => $data->reallocatedBy,
-            ])->refresh();
+            ]);
+            $this->reconcileRosterAttendance($tenantId, $attendance);
+
+            return $reallocation->refresh();
         }, attempts: 3);
     }
 
-    public function assertReallocationAllowed(int $tenantId, ShiftReallocationData $data, ?int $currentId = null): void
+    /** The caller locks and version-checks the reallocation inside the write transaction. */
+    public function changeReallocation(HrShiftReallocation $reallocation, ?ShiftReallocationData $proposed = null): void
+    {
+        $tenantId = (int) $reallocation->tenant_id;
+        $this->attendancePeriods->lockForAttendanceWrite($tenantId);
+        $oldDate = $reallocation->reallocation_date->toDateString();
+        $periods = [
+            $reallocation->absent_employee_id => [[$oldDate, $oldDate]],
+            $reallocation->cover_employee_id => [[$oldDate, $oldDate]],
+        ];
+        if ($proposed !== null) {
+            foreach ([$proposed->absentEmployeeId, $proposed->coverEmployeeId] as $employeeId) {
+                $periods[$employeeId][] = [$proposed->reallocationDate, $proposed->reallocationDate];
+            }
+        }
+
+        $employees = HrEmployee::query()->forTenant($tenantId)->whereKey(array_keys($periods))->orderBy('id')->lockForUpdate()->get();
+        $this->assertCoverAttendanceIsOpen($tenantId, $reallocation->organization_unit_id, $oldDate,
+            [$reallocation->absent_employee_id, $reallocation->cover_employee_id]);
+        if ($proposed !== null) {
+            $this->assertReallocationAllowed($tenantId, $proposed, $reallocation->id);
+        }
+        $checks = $this->captureRosterCommitments($tenantId, $employees, $periods,
+            $reallocation->organization_unit_id ?? $proposed?->organizationUnitId, replacingDatedShifts: true);
+        $attendance = $this->captureRosterAttendance($tenantId, $employees, $periods,
+            [$reallocation->organization_unit_id, $proposed?->organizationUnitId]);
+
+        if ($proposed === null) {
+            $reallocation->delete();
+        } else {
+            $reallocation->update([
+                'absent_employee_id' => $proposed->absentEmployeeId,
+                'cover_employee_id' => $proposed->coverEmployeeId,
+                'shift_id' => $proposed->shiftId,
+                'reallocation_date' => $proposed->reallocationDate,
+                'reason_code' => $proposed->reasonCode,
+                'notes' => $proposed->notes,
+                'row_version' => $reallocation->row_version + 1,
+            ]);
+        }
+
+        $this->assertRosterCommitments($tenantId, $checks);
+        $this->reconcileRosterAttendance($tenantId, $attendance);
+    }
+
+    /** @return \Illuminate\Database\Eloquent\Collection<int, HrEmployee> */
+    public function assertReallocationAllowed(int $tenantId, ShiftReallocationData $data, ?int $currentId = null): Collection
     {
         if ($data->absentEmployeeId === $data->coverEmployeeId) {
             throw new InvalidArgumentException('Absent employee and cover employee cannot be the same.');
@@ -637,24 +1200,24 @@ final class ShiftRosterService
         if ($employees->count() !== 2) {
             throw new InvalidArgumentException('Both reallocation participants must be active employees in the selected workspace.');
         }
+        $this->assertCoverAttendanceIsOpen($tenantId, $data->organizationUnitId, $data->reallocationDate, $participants);
         if ($employees->contains(fn (HrEmployee $employee): bool => ! $employee->isEmployedOn($data->reallocationDate))) {
             throw new InvalidArgumentException('Both participants must be employed on the reallocation date.');
+        }
+        $shift = HrShift::query()->forTenant($tenantId, $data->organizationUnitId)->sharedLock()->findOrFail($data->shiftId);
+        if ($shift->status !== ShiftStatus::Active) {
+            throw new InvalidArgumentException('Cannot reallocate an inactive shift.');
         }
         if (HrShiftSwap::query()->forTenant($tenantId)->where('status', ShiftSwapStatus::ManagerApproved)
             ->forParticipantsOn($participants, $data->reallocationDate)->exists()) {
             throw new InvalidArgumentException('A participant has an approved shift swap on the reallocation date.');
         }
 
-        $shift = HrShift::query()->forTenant($tenantId, $data->organizationUnitId)->findOrFail($data->shiftId);
-        if ($shift->status !== ShiftStatus::Active) {
-            throw new InvalidArgumentException('Cannot reallocate an inactive shift.');
-        }
-
         $timezone = $this->timezones->resolve($tenantId, $data->organizationUnitId);
         $window = $this->buildResolvedShift($shift, $data->reallocationDate, 'reallocation');
         [$start, $end] = $this->scheduledBounds($window, $timezone);
         if (HrLeaveRequest::query()->where('employee_id', $data->coverEmployeeId)
-            ->approvedWithin($start->toDateString(), $end->toDateString())->exists()) {
+            ->approvedWithin($start->toDateString(), $end->subMicrosecond()->toDateString())->exists()) {
             throw new InvalidArgumentException('Cover employee has approved leave during the selected shift.');
         }
         if (! HrEmployee::query()->whereKey($data->coverEmployeeId)->availableForWorkBetween($start, $end)->exists()) {
@@ -671,13 +1234,39 @@ final class ShiftRosterService
             ->exists()) {
             throw new InvalidArgumentException('One of the employees already has a shift reallocation on this date.');
         }
+
+        return $employees;
+    }
+
+    /** @param list<int> $employeeIds */
+    private function assertCoverAttendanceIsOpen(int $tenantId, ?int $workspaceId, string $date, array $employeeIds): void
+    {
+        $days = [['date' => $date, 'workspace' => $workspaceId, 'employees' => $employeeIds]];
+        if ($this->attendancePeriods->protectedRosterDays($tenantId, $days, locking: true) !== []) {
+            throw ValidationException::withMessages(['schedule' => "Attendance for {$date} is finalized. Shift cover can only be changed on dates with open attendance."]);
+        }
+    }
+
+    /**
+     * @param  Collection<int, HrShiftReallocation>  $reallocations
+     * @return array<int, true>
+     */
+    public function protectedReallocations(int $tenantId, Collection $reallocations): array
+    {
+        $days = $reallocations->mapWithKeys(static fn (HrShiftReallocation $item): array => [$item->id => [
+            'date' => $item->reallocation_date->toDateString(),
+            'workspace' => $item->organization_unit_id,
+            'employees' => [$item->absent_employee_id, $item->cover_employee_id],
+        ]]);
+
+        return $this->attendancePeriods->protectedRosterDays($tenantId, $days->all());
     }
 
     private function assertIncomingSwapFits(int $tenantId, int $employeeId, string $timezone, ResolvedShiftData $incoming): void
     {
         [$start, $end] = $this->scheduledBounds($incoming, $timezone);
         if (HrLeaveRequest::query()->where('employee_id', $employeeId)
-            ->approvedWithin($start->toDateString(), $end->toDateString())->exists()) {
+            ->approvedWithin($start->toDateString(), $end->subMicrosecond()->toDateString())->exists()) {
             throw new InvalidArgumentException('A swap participant has approved leave during the incoming shift.');
         }
         if (! HrEmployee::query()->whereKey($employeeId)->availableForWorkBetween($start, $end)->exists()) {
@@ -750,16 +1339,17 @@ final class ShiftRosterService
             $rotation->steps()->where('day_sequence', '>', $cycleDays)->delete();
 
             return $rotation->fresh('steps.shift');
-        }, $status !== $rotation->status || ($status === 'active' && $cycleDays !== $rotation->cycle_days));
+        }, $status !== $rotation->status || ($status === 'active' && $cycleDays !== $rotation->cycle_days),
+            ['cycle_days' => $cycleDays, 'status' => $status]);
     }
 
     public function addRotationStep(HrShiftRotation $rotation, int $daySequence, ?int $shiftId, ?string $notes = null): HrShiftRotationStep
     {
         return DB::transaction(function () use ($rotation, $daySequence, $shiftId, $notes): HrShiftRotationStep {
             $rotation = HrShiftRotation::query()->lockForUpdate()->findOrFail($rotation->id);
+            $this->assertRotationStepAllowed($rotation, $daySequence, $shiftId);
 
             return $this->changeRotationPattern($rotation, function () use ($rotation, $daySequence, $shiftId, $notes): HrShiftRotationStep {
-                $this->assertRotationStepAllowed($rotation, $daySequence, $shiftId);
                 $step = $rotation->steps()->create([
                     'tenant_id' => $rotation->tenant_id,
                     'organization_unit_id' => $rotation->organization_unit_id,
@@ -776,8 +1366,9 @@ final class ShiftRosterService
 
     public function updateRotationStep(HrShiftRotation $rotation, HrShiftRotationStep $step, int $day, ?int $shiftId, ?string $notes): HrShiftRotationStep
     {
+        $this->assertRotationStepAllowed($rotation, $day, $shiftId, $step->id);
+
         return $this->changeRotationPattern($rotation, function () use ($rotation, $step, $day, $shiftId, $notes): HrShiftRotationStep {
-            $this->assertRotationStepAllowed($rotation, $day, $shiftId, $step->id);
             $step->update(['day_sequence' => $day, 'shift_id' => $shiftId, 'notes' => $notes, 'row_version' => $step->row_version + 1]);
             $rotation->increment('row_version');
 
@@ -799,42 +1390,63 @@ final class ShiftRosterService
      * @template T
      *
      * @param  Closure(): T  $write
+     * @param  array{cycle_days: int, status: string}|null  $proposedPattern
      * @return T
      */
-    private function changeRotationPattern(HrShiftRotation $rotation, Closure $write, bool $affectsRoster): mixed
+    private function changeRotationPattern(HrShiftRotation $rotation, Closure $write, bool $affectsRoster, ?array $proposedPattern = null): mixed
     {
-        if (! $affectsRoster) {
-            return $write();
-        }
+        return DB::transaction(function () use ($rotation, $write, $affectsRoster, $proposedPattern): mixed {
+            if (! $affectsRoster) {
+                return $write();
+            }
 
-        $tenantId = (int) $rotation->tenant_id;
-        $assignments = $rotation->assignments()->where('is_active', true)->orderBy('id')->lockForUpdate()
-            ->get(['id', 'employee_id', 'anchor_date', 'end_date']);
-        $periods = [];
-        foreach ($assignments as $assignment) {
-            $periods[$assignment->employee_id][] = [$assignment->anchor_date->toDateString(), $assignment->end_date?->toDateString()];
-        }
-        $employees = HrEmployee::query()->forTenant($tenantId)->whereKey(array_keys($periods))
-            ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
-        $checks = $this->captureRosterCommitments($tenantId, $employees, $periods, $rotation->organization_unit_id);
-        $result = $write();
-        $this->assertRosterCommitments($tenantId, $checks);
+            $tenantId = (int) $rotation->tenant_id;
+            $this->attendancePeriods->lockForAttendanceWrite($tenantId);
+            $this->lockRotationShifts($rotation);
+            $assignments = $rotation->assignments()->where('is_active', true)->orderBy('id')->lockForUpdate()
+                ->get(['id', 'employee_id', 'anchor_date', 'end_date']);
+            $periods = [];
+            $changes = [];
+            foreach ($assignments as $assignment) {
+                $anchor = $assignment->anchor_date->toDateString();
+                $end = $assignment->end_date?->toDateString();
+                $periods[$assignment->employee_id][] = [$anchor, $end];
+                if ($proposedPattern !== null) {
+                    $changes[$assignment->employee_id][$assignment->id] = $proposedPattern['status'] === 'active'
+                        ? [$anchor, $end, $proposedPattern['cycle_days']]
+                        : null;
+                }
+            }
+            $employees = HrEmployee::query()->forTenant($tenantId)->whereKey(array_keys($periods))
+                ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            $checks = $this->captureRosterCommitments($tenantId, $employees, $periods, $rotation->organization_unit_id, $changes);
+            $attendance = $this->captureRosterAttendance($tenantId, $employees, $periods, [$rotation->organization_unit_id]);
+            $result = $write();
+            $this->assertRosterCommitments($tenantId, $checks);
+            $this->reconcileRosterAttendance($tenantId, $attendance);
 
-        return $result;
+            return $result;
+        }, attempts: 3);
     }
 
     private function assertRotationStepAllowed(HrShiftRotation $rotation, int $daySequence, ?int $shiftId, ?int $current = null): void
     {
+        if ($shiftId !== null && ! HrShift::query()->forTenant((int) $rotation->tenant_id, $rotation->organization_unit_id)
+            ->when($rotation->organization_unit_id === null, static fn ($query) => $query->whereNull('organization_unit_id'))
+            ->whereKey($shiftId)->where('status', ShiftStatus::Active)->sharedLock()->first(['id'])) {
+            throw ValidationException::withMessages(['shift_id' => 'Choose an active shift in the rotation’s workspace.']);
+        }
+
         if ($daySequence < 1 || $daySequence > $rotation->cycle_days || $rotation->steps()->where('day_sequence', $daySequence)
             ->when($current !== null, static fn ($query) => $query->whereKeyNot($current))->exists()) {
             throw ValidationException::withMessages(['day_sequence' => 'Choose an unused day within the rotation’s cycle.']);
         }
+    }
 
-        if ($shiftId !== null && ! HrShift::query()->forTenant((int) $rotation->tenant_id, $rotation->organization_unit_id)
-            ->when($rotation->organization_unit_id === null, static fn ($query) => $query->whereNull('organization_unit_id'))
-            ->whereKey($shiftId)->where('status', ShiftStatus::Active)->exists()) {
-            throw ValidationException::withMessages(['shift_id' => 'Choose an active shift in the rotation’s workspace.']);
-        }
+    private function lockRotationShifts(HrShiftRotation $rotation): void
+    {
+        HrShift::query()->forTenant((int) $rotation->tenant_id)->whereRelation('rotationSteps', 'shift_rotation_id', $rotation->id)
+            ->orderBy('id')->sharedLock()->get(['id']);
     }
 
     public function assignRotation(
@@ -846,12 +1458,16 @@ final class ShiftRosterService
         ?int $organizationUnitId = null,
     ): HrShiftRotationAssignment {
         return DB::transaction(function () use ($tenantId, $employeeId, $rotationId, $anchorDate, $endDate, $organizationUnitId): HrShiftRotationAssignment {
+            $this->attendancePeriods->lockForAttendanceWrite($tenantId);
             $rotation = HrShiftRotation::query()->forTenant($tenantId, $organizationUnitId)->lockForUpdate()->findOrFail($rotationId);
+            $this->lockRotationShifts($rotation);
             $employee = HrEmployee::query()->forTenant($tenantId, $organizationUnitId)->lockForUpdate()->findOrFail($employeeId);
             $this->assertRotationAssignmentAllowed($employee, $rotation, $anchorDate, $endDate);
-            $checks = $this->captureRosterCommitments($tenantId, collect([$employeeId => $employee]), [
-                $employeeId => [[$anchorDate, $endDate]],
-            ], $organizationUnitId);
+            $employees = collect([$employeeId => $employee]);
+            $periods = [$employeeId => [[$anchorDate, $endDate]]];
+            $checks = $this->captureRosterCommitments($tenantId, $employees, $periods, $organizationUnitId,
+                [$employeeId => [PHP_INT_MAX => [$anchorDate, $endDate, $rotation->cycle_days]]]);
+            $attendance = $this->captureRosterAttendance($tenantId, $employees, $periods, [$organizationUnitId]);
 
             $assignment = $employee->shiftRotationAssignments()->create([
                 'tenant_id' => $tenantId,
@@ -862,6 +1478,7 @@ final class ShiftRosterService
                 'is_active' => true,
             ]);
             $this->assertRosterCommitments($tenantId, $checks);
+            $this->reconcileRosterAttendance($tenantId, $attendance);
 
             return $assignment->refresh();
         }, attempts: 3);
@@ -874,6 +1491,7 @@ final class ShiftRosterService
         $rotationId = (int) ($data['shift_rotation_id'] ?? $reference->shift_rotation_id);
 
         return DB::transaction(function () use ($tenantId, $workspaceId, $assignmentId, $expectedVersion, $data, $reference, $rotationId): ?HrShiftRotationAssignment {
+            $this->attendancePeriods->lockForAttendanceWrite($tenantId);
             HrShiftRotation::query()->forTenant($tenantId)->whereKey(array_unique([$reference->shift_rotation_id, $rotationId]))
                 ->orderBy('id')->lockForUpdate()->get(['id']);
             $assignment = HrShiftRotationAssignment::query()->forTenant($tenantId, $workspaceId)->lockForUpdate()->findOrFail($assignmentId);
@@ -886,15 +1504,24 @@ final class ShiftRosterService
             $isActive = (bool) ($data['is_active'] ?? $assignment->is_active);
             $rotation = HrShiftRotation::query()->forTenant($tenantId, $isActive || isset($data['shift_rotation_id']) ? $workspaceId : null)
                 ->lockForUpdate()->findOrFail($rotationId);
+            if ($isActive) {
+                $this->lockRotationShifts($rotation);
+            }
             $employeeQuery = HrEmployee::query()->forTenant($tenantId, $isActive ? $workspaceId : null)->lockForUpdate();
             $employee = $isActive ? $employeeQuery->findOrFail($assignment->employee_id) : $employeeQuery->find($assignment->employee_id);
 
             $this->assertRotationAssignmentAllowed($employee, $rotation, $anchorDate, $endDate, $isActive, $assignment->id);
             $checks = [];
-            if ($employee !== null) {
-                $checks = $this->captureRosterCommitments($tenantId, collect([$employee->id => $employee]), [
+            $attendance = [];
+            if ($employee !== null && ($assignment->is_active || $isActive)) {
+                $prospective = $isActive ? [$anchorDate, $endDate, $rotation->cycle_days] : null;
+                $employees = collect([$employee->id => $employee]);
+                $periods = [
                     $employee->id => [[$assignment->anchor_date->toDateString(), $assignment->end_date?->toDateString()], [$anchorDate, $endDate]],
-                ], $workspaceId);
+                ];
+                $checks = $this->captureRosterCommitments($tenantId, $employees, $periods, $workspaceId,
+                    [$employee->id => [$assignment->id => $prospective]]);
+                $attendance = $this->captureRosterAttendance($tenantId, $employees, $periods, [$assignment->organization_unit_id, $workspaceId]);
             }
             $assignment->update([
                 'shift_rotation_id' => $rotationId,
@@ -904,6 +1531,7 @@ final class ShiftRosterService
                 'row_version' => $assignment->row_version + 1,
             ]);
             $this->assertRosterCommitments($tenantId, $checks);
+            $this->reconcileRosterAttendance($tenantId, $attendance);
 
             return $assignment->refresh();
         }, attempts: 3);
@@ -944,6 +1572,12 @@ final class ShiftRosterService
 
     public function resolveShift(int $tenantId, int $employeeId, string $civilDate, ?int $ignoredReallocationId = null): ResolvedShiftData
     {
+        $finalized = HrFinalizedRosterDay::query()->forTenant($tenantId)
+            ->where('employee_id', $employeeId)->where('roster_date', $civilDate)->first();
+        if ($finalized !== null) {
+            return $finalized->resolvedShift();
+        }
+
         $employee = HrEmployee::query()->where('tenant_id', $tenantId)
             ->find($employeeId, ['id', 'organization_unit_id', 'joined_date', 'resigned_date']);
         if ($employee === null || ! $employee->isEmployedOn($civilDate)) {
@@ -996,6 +1630,7 @@ final class ShiftRosterService
             ->where('requester_employee_id', $employeeId)
             ->whereDate('swap_date', $civilDate)
             ->where('status', ShiftSwapStatus::ManagerApproved)
+            ->effectiveForSide(true)
             ->with(['targetShift', 'schedule'])
             ->first();
 
@@ -1008,6 +1643,7 @@ final class ShiftRosterService
             ->where('target_employee_id', $employeeId)
             ->whereDate('target_swap_date', $civilDate)
             ->where('status', ShiftSwapStatus::ManagerApproved)
+            ->effectiveForSide(false)
             ->with(['requesterShift', 'schedule'])
             ->first();
 
@@ -1082,6 +1718,7 @@ final class ShiftRosterService
             })
             ->whereHas('rotation', static fn ($q) => $q->where('status', 'active'))
             ->with(['rotation.steps.shift'])
+            ->orderBy('id')
             ->first();
 
         if ($rotationAssignment !== null && $rotationAssignment->rotation !== null && $rotationAssignment->rotation->status === 'active') {
@@ -1154,9 +1791,10 @@ final class ShiftRosterService
      * Batch-resolve shifts for a set of employees across a date range using preloaded data (no N+1 queries).
      *
      * @param  list<int>  $employeeIds
+     * @param  Collection<int, Collection<string, HrFinalizedRosterDay>>|null  $finalizedDays
      * @return array<int, array<string, ResolvedShiftData>>
      */
-    public function resolveRosterBatch(int $tenantId, array $employeeIds, string $startDate, string $endDate): array
+    public function resolveRosterBatch(int $tenantId, array $employeeIds, string $startDate, string $endDate, ?Collection $finalizedDays = null): array
     {
         if ($employeeIds === []) {
             return [];
@@ -1167,16 +1805,28 @@ final class ShiftRosterService
             $dates[] = $day->toDateString();
         }
 
-        return $this->resolveRosterDates($tenantId, $employeeIds, $dates);
+        return $this->resolveRosterDates($tenantId, $employeeIds, $dates, finalizedDays: $finalizedDays);
+    }
+
+    /**
+     * @param  list<int>  $employeeIds
+     * @return Collection<int, Collection<string, HrFinalizedRosterDay>>
+     */
+    public function finalizedRosterDays(int $tenantId, array $employeeIds, string $start, string $end): Collection
+    {
+        return HrFinalizedRosterDay::query()->forTenant($tenantId)->whereIn('employee_id', $employeeIds)->betweenDates($start, $end)->get()
+            ->groupBy('employee_id')->map(static fn (Collection $days): Collection => $days
+            ->keyBy(static fn (HrFinalizedRosterDay $day): string => $day->roster_date->toDateString()));
     }
 
     /**
      * @param  list<int>  $employeeIds
      * @param  list<string>  $dates
      * @param  array<int, list<string>>  $datesByEmployee
+     * @param  Collection<int, Collection<string, HrFinalizedRosterDay>>|null  $finalizedDays
      * @return array<int, array<string, ResolvedShiftData>>
      */
-    private function resolveRosterDates(int $tenantId, array $employeeIds, array $dates, array $datesByEmployee = []): array
+    private function resolveRosterDates(int $tenantId, array $employeeIds, array $dates, array $datesByEmployee = [], ?Collection $finalizedDays = null): array
     {
         if ($dates === []) {
             return array_fill_keys($employeeIds, []);
@@ -1184,6 +1834,7 @@ final class ShiftRosterService
 
         $startDate = min($dates);
         $endDate = max($dates);
+        $finalizedDays ??= $this->finalizedRosterDays($tenantId, $employeeIds, $startDate, $endDate);
 
         $allReallocations = HrShiftReallocation::query()
             ->where('tenant_id', $tenantId)
@@ -1210,6 +1861,7 @@ final class ShiftRosterService
             ->whereDate('swap_date', '>=', $startDate)
             ->whereDate('swap_date', '<=', $endDate)
             ->where('status', ShiftSwapStatus::ManagerApproved)
+            ->effectiveForSide(true)
             ->with(['targetShift', 'schedule'])
             ->get()
             ->groupBy(static fn (HrShiftSwap $item): string => $item->requester_employee_id.'|'.CarbonImmutable::parse($item->swap_date)->toDateString());
@@ -1220,6 +1872,7 @@ final class ShiftRosterService
             ->whereDate('target_swap_date', '>=', $startDate)
             ->whereDate('target_swap_date', '<=', $endDate)
             ->where('status', ShiftSwapStatus::ManagerApproved)
+            ->effectiveForSide(false)
             ->with(['requesterShift', 'schedule'])
             ->get()
             ->groupBy(static fn (HrShiftSwap $item): string => $item->target_employee_id.'|'.CarbonImmutable::parse($item->target_swap_date)->toDateString());
@@ -1247,6 +1900,7 @@ final class ShiftRosterService
             })
             ->whereHas('rotation', static fn ($q) => $q->where('status', 'active'))
             ->with(['rotation.steps.shift'])
+            ->orderBy('id')
             ->get()
             ->groupBy('employee_id');
 
@@ -1260,6 +1914,7 @@ final class ShiftRosterService
         $calendars = HrHolidayCalendar::query()
             ->where('tenant_id', $tenantId)
             ->whereIn('calendar_year', $years)
+            ->orderBy('id')
             ->get();
 
         $holidaysByCalendarAndDate = $calendars->isEmpty()
@@ -1279,9 +1934,16 @@ final class ShiftRosterService
             $empRotations = $rotationAssignments->get($employeeId, collect());
             $employee = $employees->get($employeeId);
             $empOrgUnitIdInt = $employee?->organization_unit_id;
+            $employeeFinalizedDays = $finalizedDays->get($employeeId);
             $empDays = [];
 
             foreach ($datesByEmployee[$employeeId] ?? $dates as $civilDate) {
+                $finalized = $employeeFinalizedDays?->get($civilDate);
+                if ($finalized !== null) {
+                    $empDays[$civilDate] = $finalized->resolvedShift();
+
+                    continue;
+                }
                 if ($employee === null || ! $employee->isEmployedOn($civilDate)) {
                     $empDays[$civilDate] = $this->outsideEmployment($civilDate);
 
@@ -1509,6 +2171,7 @@ final class ShiftRosterService
         $calendars = HrHolidayCalendar::query()
             ->where('tenant_id', $tenantId)
             ->where('calendar_year', $year)
+            ->orderBy('id')
             ->get();
 
         $calendarId = $this->resolveCalendarIdForYear($calendars, $orgUnitId, $year);

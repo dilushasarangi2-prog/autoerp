@@ -32,6 +32,7 @@ final readonly class ResolvedShiftData
         public string $resolutionSource, // 'reallocation', 'swap', 'specific_date', 'date_range', 'recurring', 'holiday', 'rest_day'
         public bool $holidayCompOffEligible = false,
         public ?string $holidayOvertimeMultiplier = null,
+        public ?string $scheduleTimezone = null,
     ) {}
 
     public function hours(): ?ShiftHoursData
@@ -43,7 +44,7 @@ final readonly class ResolvedShiftData
 
     public function scheduledStart(string $timezone): ?CarbonImmutable
     {
-        return $this->startTime === null ? null : CarbonImmutable::parse("{$this->shiftDate} {$this->startTime}", $timezone);
+        return $this->startTime === null ? null : CarbonImmutable::parse("{$this->shiftDate} {$this->startTime}", $this->scheduleTimezone ?? $timezone);
     }
 
     public function scheduledEnd(string $timezone): ?CarbonImmutable
@@ -57,6 +58,6 @@ final readonly class ResolvedShiftData
             ? CarbonImmutable::parse($this->shiftDate, 'UTC')->addDay()->toDateString()
             : $this->shiftDate;
 
-        return CarbonImmutable::parse("{$endDate} {$this->endTime}", $timezone);
+        return CarbonImmutable::parse("{$endDate} {$this->endTime}", $this->scheduleTimezone ?? $timezone);
     }
 }

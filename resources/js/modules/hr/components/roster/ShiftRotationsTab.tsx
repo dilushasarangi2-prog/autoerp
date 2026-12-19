@@ -6,7 +6,7 @@
  * Phone: +94713525253
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/shared/components/Button';
 import { useConfirmDialog } from '@/shared/components/ConfirmDialog';
 import { DataTable, type DataColumn } from '@/shared/components/DataTable';
@@ -57,6 +57,11 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
     const { confirm, confirmDialog } = useConfirmDialog();
     const [error, setError] = useState<string | null>(null);
     const [modalError, setModalError] = useState<string | null>(null);
+    const actionError = useRef<HTMLDivElement>(null);
+    const formError = useRef<HTMLDivElement>(null);
+
+    useLayoutEffect(() => { if (error) actionError.current?.focus(); }, [error]);
+    useLayoutEffect(() => { if (modalError) formError.current?.focus(); }, [modalError]);
 
     // Rotations state
     const [rotPage, setRotPage] = useState(1);
@@ -369,7 +374,7 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
     return (
         <div className="space-y-8">
             {confirmDialog}
-            {error && <div className="rounded-md border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700" role="alert">{error}</div>}
+            {error && <div ref={actionError} tabIndex={-1} className="rounded-md border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700" role="alert">{error}</div>}
 
             {/* Section 1: Shift Rotations */}
             <div className="space-y-4">
@@ -436,9 +441,9 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
             </div>
 
             {/* Create / Edit Rotation Modal */}
-            <Modal open={showRotModal} title={editingRot ? `Edit rotation ${editingRot.code}` : 'Create shift rotation'} onClose={() => { if (!savingRot) setShowRotModal(false); }}>
+            <Modal open={showRotModal} title={editingRot ? `Edit rotation ${editingRot.code}` : 'Create shift rotation'} closeDisabled={savingRot} onClose={() => setShowRotModal(false)}>
                 <form onSubmit={handleSaveRot} className="space-y-4">
-                    {modalError && <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
+                    {modalError && <div ref={formError} tabIndex={-1} className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                         <Input label="Code" value={rotCode} onChange={(event) => setRotCode(event.target.value)} maxLength={64} required />
                         <div className="sm:col-span-2">
@@ -447,6 +452,7 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
                     </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <Input label="Cycle length (days)" type="number" min={1} max={365} value={rotCycleDays}
+                            hint={editingRot && rotCycleDays >= 1 && rotCycleDays < editingRot.cycle_days ? `Saving removes any steps after day ${rotCycleDays}.` : undefined}
                             onChange={(event) => setRotCycleDays(Number(event.target.value))} required />
                         <Select label="Status" value={rotStatus} options={[...SHIFT_STATUS_OPTIONS]} placeholder={null}
                             onChange={(event) => setRotStatus(event.target.value as ShiftStatus)} />
@@ -468,7 +474,7 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
                 onClose={() => { if (!savingStep) setSelectedRotation(null); }}
             >
                 <div className="space-y-4">
-                    {modalError && <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
+                    {modalError && <div ref={formError} tabIndex={-1} className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
                     {rotationDetails.error && <div className="space-y-2">
                         <ErrorAlert error={rotationDetails.error} inline showToast={false} title="Rotation steps could not be loaded" />
                         <Button variant="secondary" onClick={rotationDetails.reload}>Retry steps</Button>
@@ -506,9 +512,9 @@ export function ShiftRotationsTab({ canManage }: ShiftRotationsTabProps) {
             </Modal>
 
             {/* Assign / Edit Rotation Assignment Modal */}
-            <Modal open={showAssignModal} title={editingAssign ? 'Edit rotation assignment' : 'Assign rotation to employee'} onClose={() => { if (!savingAssign) setShowAssignModal(false); }}>
+            <Modal open={showAssignModal} title={editingAssign ? 'Edit rotation assignment' : 'Assign rotation to employee'} closeDisabled={savingAssign} onClose={() => setShowAssignModal(false)}>
                 <form onSubmit={handleSaveAssign} className="space-y-4">
-                    {modalError && <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
+                    {modalError && <div ref={formError} tabIndex={-1} className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
                     {editingAssign ? (
                         <div>
                             <p className="text-sm font-medium text-slate-700">Employee</p>

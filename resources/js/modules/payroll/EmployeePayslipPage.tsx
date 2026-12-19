@@ -6,7 +6,7 @@
  * Phone: +94713525253
  */
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { hasPermission } from '@/modules/auth/accessControl';
 import { useOptionalAuth } from '@/modules/auth/AuthProvider';
 import { toApiError } from '@/shared/api/apiError';
@@ -49,6 +49,7 @@ export default function EmployeePayslipPage() {
     const [payslip, setPayslip] = useState<Payslip>();
     const [detailError, setDetailError] = useState<string>();
     const statement = useRef<HTMLElement>(null);
+    const loadedPayslipId = payslip?.id;
 
     useEffect(() => {
         const request = new AbortController();
@@ -82,9 +83,9 @@ export default function EmployeePayslipPage() {
         return () => request.abort();
     }, [selectedId, detailRefresh]);
 
-    useEffect(() => {
-        if (payslip) statement.current?.focus();
-    }, [payslip]);
+    useLayoutEffect(() => {
+        if (loadedPayslipId !== undefined) statement.current?.focus();
+    }, [loadedPayslipId]);
 
     function changeList(nextPage: number, query: string) {
         setSelectedId(undefined);

@@ -44,12 +44,14 @@ use Modules\Hr\Models\HrShiftRotationStep;
 use Modules\Hr\Models\HrShiftSwap;
 use Modules\Hr\Services\EmployeeQueryService;
 use Modules\Hr\Services\HrAuthorizationService;
+use Modules\Hr\Services\RosterStaffingIssues;
 use Modules\Hr\Services\ShiftRosterService;
 
 final class HrShiftController
 {
     public function __construct(
         private readonly ShiftRosterService $rosterService,
+        private readonly RosterStaffingIssues $staffingIssues,
         private readonly PermissionCheckerInterface $permissions,
     ) {}
 
@@ -234,7 +236,7 @@ final class HrShiftController
             );
 
             return $this->rosterService->updateShift($shiftModel, $data);
-        });
+        }, attempts: 3);
 
         if ($updated === null) {
             return response()->json(['message' => 'Shift was changed by someone else. Reload before saving.'], 409);
@@ -334,10 +336,11 @@ final class HrShiftController
 
         $break = DB::transaction(function () use ($request, $tenantId, $shift, $validated): HrShiftBreak {
             $shiftModel = HrShift::query()->forTenant($tenantId, $request->organizationUnitId())->lockForUpdate()->findOrFail($shift);
+            $workspaceId = $request->organizationUnitId() ?? $shiftModel->organization_unit_id;
 
-            return $shiftModel->breaks()->create([
+            return $this->rosterService->changeShiftBreakRoster($shiftModel, $workspaceId, static fn (): HrShiftBreak => $shiftModel->breaks()->create([
                 'tenant_id' => $tenantId,
-                'organization_unit_id' => $request->organizationUnitId() ?? $shiftModel->organization_unit_id,
+                'organization_unit_id' => $workspaceId,
                 'name' => $validated['name'],
                 'break_type' => $validated['break_type'] ?? 'meal',
                 'start_time' => $validated['start_time'] ?? null,
@@ -345,8 +348,8 @@ final class HrShiftController
                 'duration_minutes' => (int) $validated['duration_minutes'],
                 'is_paid' => (bool) ($validated['is_paid'] ?? false),
                 'is_mandatory' => (bool) ($validated['is_mandatory'] ?? true),
-            ]);
-        });
+            ]));
+        }, attempts: 3);
 
         return response()->json(['data' => $break], 201);
     }
@@ -388,7 +391,8 @@ final class HrShiftController
                 return null;
             }
 
-            $breakModel->update([
+            $previousPolicy = $breakModel->attendancePolicy();
+            $breakModel->fill([
                 'name' => $request->has('name') ? $validated['name'] : $breakModel->name,
                 'break_type' => $request->has('break_type') ? $validated['break_type'] : $breakModel->break_type,
                 'start_time' => $request->has('start_time') ? ($validated['start_time'] ?? null) : $breakModel->start_time,
@@ -398,9 +402,16 @@ final class HrShiftController
                 'is_mandatory' => $request->has('is_mandatory') ? (bool) $validated['is_mandatory'] : $breakModel->is_mandatory,
                 'row_version' => ((int) $breakModel->row_version) + 1,
             ]);
+            $save = static function () use ($breakModel): HrShiftBreak {
+                $breakModel->save();
 
-            return $breakModel->fresh();
-        });
+                return $breakModel->refresh();
+            };
+
+            return $previousPolicy === $breakModel->attendancePolicy()
+                ? $save()
+                : $this->rosterService->changeShiftBreakRoster($shiftModel, $breakModel->organization_unit_id, $save);
+        }, attempts: 3);
 
         if ($updated === null) {
             return response()->json(['message' => 'Shift break was changed by someone else. Reload before saving.'], 409);
@@ -428,10 +439,10 @@ final class HrShiftController
                 return 'conflict';
             }
 
-            $breakModel->delete();
+            $this->rosterService->changeShiftBreakRoster($shiftModel, $breakModel->organization_unit_id, static fn (): bool => $breakModel->delete());
 
             return 'deleted';
-        });
+        }, attempts: 3);
 
         if ($result === 'conflict') {
             return response()->json(['message' => 'Shift break was changed by someone else. Reload before deleting.'], 409);
@@ -582,7 +593,7 @@ final class HrShiftController
                 );
 
                 return $this->rosterService->updateAssignment($assignmentModel, $data)->load(['employee:'.HrEmployee::DISPLAY_COLUMNS, 'shift']);
-            });
+            }, attempts: 3);
         } catch (InvalidArgumentException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }
@@ -633,6 +644,7 @@ final class HrShiftController
         $validated = $request->validate([
             'start_date' => ['required', 'date_format:Y-m-d'],
             'end_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:start_date'],
+            'search' => ['nullable', 'string', 'max:100'],
             'employee_ids' => ['nullable', 'array', 'max:100'],
             'employee_ids.*' => ['integer', 'min:1'],
             'department_id' => ['nullable', 'integer', 'min:1'],
@@ -642,19 +654,29 @@ final class HrShiftController
 
         $startDate = $validated['start_date'];
         $endDate = $validated['end_date'];
-        if (CarbonImmutable::parse($startDate)->addDays(91)->lessThan(CarbonImmutable::parse($endDate))) {
+        $dateCount = (int) CarbonImmutable::parse($startDate, 'UTC')->diffInDays(CarbonImmutable::parse($endDate, 'UTC')) + 1;
+        if ($dateCount > 92) {
             throw ValidationException::withMessages(['end_date' => 'Choose a roster date range of 92 days or fewer.']);
         }
 
-        $empQuery = HrEmployee::query()->forTenant($request->tenantId(), $request->organizationUnitId())
-            ->active()->employedDuring($startDate, $endDate);
+        $tenantId = $request->tenantId();
+        $workspace = $request->organizationUnitId();
+        $department = isset($validated['department_id']) ? (int) $validated['department_id'] : null;
+        $inRosterScope = static fn (Builder $days) => $days->forTenant($tenantId, $workspace)
+            ->when($department !== null, static fn (Builder $filter) => $filter->whereNotNull('department_id')->where('department_id', $department));
+        $empQuery = HrEmployee::query()->forTenant($tenantId)->matchingIdentity(trim($validated['search'] ?? ''))
+            ->where(static fn (Builder $employees) => $employees
+                ->where(static fn (Builder $current) => $current->forTenant($tenantId, $workspace)
+                    ->active()->employedDuring($startDate, $endDate)
+                    ->when($department !== null, static fn (Builder $filter) => $filter->where('department_id', $department))
+                    ->when($workspace !== null || $department !== null, static fn (Builder $visible) => $visible->whereHas('finalizedRosterDays',
+                        static fn (Builder $hiddenDays) => $hiddenDays->betweenDates($startDate, $endDate)->whereNot($inRosterScope), '<', $dateCount)))
+                ->orWhereHas('finalizedRosterDays', static fn (Builder $historical) => $inRosterScope($historical)
+                    ->betweenDates($startDate, $endDate)->where('visible_in_roster', true)));
         if (! empty($validated['employee_ids'])) {
             $empQuery->whereIn('id', $validated['employee_ids']);
         }
-        if (! empty($validated['department_id'])) {
-            $empQuery->where('department_id', $validated['department_id']);
-        }
-        $employees = $empQuery->select(['id', 'employee_number', 'display_name'])
+        $employees = $empQuery->select(['id', 'employee_number', 'display_name', 'organization_unit_id', 'department_id', 'status'])
             ->orderBy('employee_number')->orderBy('id')
             ->paginate((int) ($validated['per_page'] ?? 25))
             ->withQueryString();
@@ -662,15 +684,24 @@ final class HrShiftController
         $roster = [];
         $period = CarbonPeriod::create($startDate, $endDate);
         $employeeIds = $employees->pluck('id')->map(static fn ($id): int => (int) $id)->values()->all();
-        $resolvedBatch = $this->rosterService->resolveRosterBatch($request->tenantId(), $employeeIds, $startDate, $endDate);
+        $finalizedDays = $this->rosterService->finalizedRosterDays($tenantId, $employeeIds, $startDate, $endDate);
+        $resolvedBatch = $this->rosterService->resolveRosterBatch($tenantId, $employeeIds, $startDate, $endDate, $finalizedDays);
+        $staffingIssues = $this->staffingIssues->forRoster($tenantId, $workspace, $employeeIds, $startDate, $endDate);
 
         foreach ($employees as $emp) {
             $empId = (int) $emp->id;
+            $presentlyVisible = $emp->status === EmployeeStatus::Active
+                && $this->rosterScopeMatches($workspace, $department, $emp->organization_unit_id, $emp->department_id);
+            $employeeFinalizedDays = $finalizedDays->get($empId);
             $empDays = [];
             foreach ($period as $day) {
                 $dateStr = $day->toDateString();
                 $resolved = $resolvedBatch[$empId][$dateStr] ?? null;
-                if ($resolved === null) {
+                $finalized = $employeeFinalizedDays?->get($dateStr);
+                $visible = $finalized === null
+                    ? $presentlyVisible
+                    : $this->rosterScopeMatches($workspace, $department, $finalized->organization_unit_id, $finalized->department_id);
+                if ($resolved === null || ! $visible) {
                     continue;
                 }
                 $empDays[$dateStr] = [
@@ -688,6 +719,8 @@ final class HrShiftController
                     'is_holiday' => $resolved->isHoliday,
                     'holiday_name' => $resolved->holidayName,
                     'source' => $resolved->resolutionSource,
+                    'staffing_issues' => $finalized === null ? ($staffingIssues[$empId][$dateStr] ?? []) : [],
+                    'finalized' => $finalized !== null,
                 ];
             }
             $roster[] = [
@@ -703,6 +736,12 @@ final class HrShiftController
         return response()->json($employees->setCollection(collect($roster)));
     }
 
+    private function rosterScopeMatches(?int $workspace, ?int $department, ?int $actualWorkspace, ?int $actualDepartment): bool
+    {
+        return ($workspace === null || $actualWorkspace === null || $workspace === $actualWorkspace)
+            && ($department === null || $department === $actualDepartment);
+    }
+
     public function swaps(TenantScopedRequest $request): JsonResponse
     {
         $validated = $request->validate([
@@ -713,7 +752,7 @@ final class HrShiftController
 
         $query = HrShiftSwap::query()
             ->forTenant($request->tenantId(), $request->organizationUnitId())
-            ->with(['requesterEmployee:'.HrEmployee::DISPLAY_COLUMNS, 'targetEmployee:'.HrEmployee::DISPLAY_COLUMNS, 'requesterShift', 'targetShift', 'schedule'])
+            ->with(['requesterEmployee:'.HrEmployee::DISPLAY_COLUMNS, 'targetEmployee:'.HrEmployee::DISPLAY_COLUMNS, 'requesterShift', 'targetShift', 'schedule', 'reversal'])
             ->orderByDesc('created_at');
 
         if (! empty($validated['status'])) {
@@ -727,8 +766,11 @@ final class HrShiftController
         $canManage = $this->canManageSwaps($request);
         $employees = $canManage ? collect() : $this->ownedSwapEmployees($request)->get(['id', 'status']);
         $ownedIds = $employees->pluck('id')->all();
-        $swaps = $query->paginate((int) ($validated['per_page'] ?? 25))
-            ->through(fn (HrShiftSwap $swap): HrShiftSwap => $this->withSwapActions($swap, $canManage, $ownedIds));
+        $swaps = $query->paginate((int) ($validated['per_page'] ?? 25));
+        $issues = $this->staffingIssues->forSwaps($request->tenantId(), $swaps->getCollection());
+        $protected = $canManage ? $this->rosterService->protectedSwapApprovals($request->tenantId(), $swaps->getCollection()) : [];
+        $swaps->through(fn (HrShiftSwap $swap): HrShiftSwap => $this->withSwapActions($swap, $canManage, $ownedIds, isset($protected[$swap->id]))
+            ->setAttribute('staffing_issues', $issues[$swap->id] ?? []));
 
         return response()->json($swaps->toArray() + [
             'can_request_swap' => $canManage || $employees->contains(static fn (HrEmployee $employee): bool => $employee->status === EmployeeStatus::Active),
@@ -740,13 +782,16 @@ final class HrShiftController
         $swapModel = HrShiftSwap::query()
             ->forTenant($request->tenantId(), $request->organizationUnitId())
             ->where('id', $swap)
-            ->with(['requesterEmployee:'.HrEmployee::DISPLAY_COLUMNS, 'targetEmployee:'.HrEmployee::DISPLAY_COLUMNS, 'requesterShift', 'targetShift', 'schedule'])
+            ->with(['requesterEmployee:'.HrEmployee::DISPLAY_COLUMNS, 'targetEmployee:'.HrEmployee::DISPLAY_COLUMNS, 'requesterShift', 'targetShift', 'schedule', 'reversal'])
             ->firstOrFail();
 
         $canManage = $this->canManageSwaps($request);
         $ownedIds = $canManage ? [] : $this->ownedSwapEmployees($request)->pluck('id')->all();
+        $issues = $this->staffingIssues->forSwaps($request->tenantId(), collect([$swapModel]));
+        $swapModel->setAttribute('staffing_issues', $issues[$swapModel->id] ?? []);
+        $protected = $canManage ? $this->rosterService->protectedSwapApprovals($request->tenantId(), collect([$swapModel])) : [];
 
-        return response()->json(['data' => $this->withSwapActions($swapModel, $canManage, $ownedIds)]);
+        return response()->json(['data' => $this->withSwapActions($swapModel, $canManage, $ownedIds, isset($protected[$swapModel->id]))]);
     }
 
     public function swapParticipants(TenantScopedRequest $request, EmployeeQueryService $employees): JsonResponse
@@ -781,13 +826,22 @@ final class HrShiftController
     }
 
     /** @param list<int> $ownedIds */
-    private function withSwapActions(HrShiftSwap $swap, bool $canManage, array $ownedIds): HrShiftSwap
+    private function withSwapActions(HrShiftSwap $swap, bool $canManage, array $ownedIds, bool $attendanceFinalized): HrShiftSwap
     {
-        return $swap->setAttribute('actions', [
+        $actions = [
             'respond' => $swap->status === ShiftSwapStatus::PendingPeer && ($canManage || in_array($swap->target_employee_id, $ownedIds, true)),
             'review' => $swap->status === ShiftSwapStatus::PeerAccepted && $canManage,
             'withdraw' => $swap->status->canWithdraw() && ($canManage || in_array($swap->requester_employee_id, $ownedIds, true)),
-        ]);
+        ];
+        if ($canManage && $swap->status === ShiftSwapStatus::ManagerApproved && $swap->reversal === null
+            && $this->rosterService->hasFutureSwapDate($swap)) {
+            $actions['reverse_approval'] = true;
+        }
+        if ($attendanceFinalized) {
+            $actions['approval_blocked'] = true;
+        }
+
+        return $swap->setAttribute('actions', $actions);
     }
 
     public function requestSwap(TenantScopedRequest $request): JsonResponse
@@ -953,6 +1007,26 @@ final class HrShiftController
         return response()->json(['data' => $result]);
     }
 
+    public function reverseApprovedSwap(TenantScopedRequest $request, int $swap): JsonResponse
+    {
+        abort_unless($this->canManageSwaps($request), 403);
+        $validated = $request->validate([
+            'expected_version' => ['required', 'integer', 'min:1'],
+            'reason' => ['required', 'string', 'max:1000'],
+        ]);
+        $reason = trim($validated['reason']);
+        if ($reason === '') {
+            throw ValidationException::withMessages(['reason' => 'Enter a reason for reversing the approved swap.']);
+        }
+        $updated = $this->rosterService->reverseApprovedSwap($request->tenantId(), $request->organizationUnitId(), $swap,
+            (int) $validated['expected_version'], (int) $request->currentUserId(), $reason);
+        if ($updated === null) {
+            return response()->json(['message' => 'Shift swap was changed by someone else. Reload before reversing.'], 409);
+        }
+
+        return response()->json(['data' => $updated], 201);
+    }
+
     public function reallocations(TenantScopedRequest $request): JsonResponse
     {
         $validated = $request->validate([
@@ -977,7 +1051,13 @@ final class HrShiftController
             $query->where('cover_employee_id', (int) $validated['cover_employee_id']);
         }
 
-        return response()->json($query->paginate((int) ($validated['per_page'] ?? 25)));
+        $reallocations = $query->paginate((int) ($validated['per_page'] ?? 25));
+        $issues = $this->staffingIssues->forReallocations($request->tenantId(), $reallocations->getCollection());
+        $protected = $this->rosterService->protectedReallocations($request->tenantId(), $reallocations->getCollection());
+
+        return response()->json($reallocations->through(static fn (HrShiftReallocation $item): HrShiftReallocation => $item
+            ->setAttribute('staffing_issues', $issues[$item->id] ?? [])
+            ->setAttribute('attendance_finalized', isset($protected[$item->id]))));
     }
 
     public function reallocateCover(TenantScopedRequest $request): JsonResponse
@@ -1019,6 +1099,10 @@ final class HrShiftController
             ->where('id', $reallocation)
             ->with(['absentEmployee:'.HrEmployee::DISPLAY_COLUMNS, 'coverEmployee:'.HrEmployee::DISPLAY_COLUMNS, 'shift'])
             ->firstOrFail();
+        $issues = $this->staffingIssues->forReallocations($request->tenantId(), collect([$reallocationModel]));
+        $protected = $this->rosterService->protectedReallocations($request->tenantId(), collect([$reallocationModel]));
+        $reallocationModel->setAttribute('staffing_issues', $issues[$reallocationModel->id] ?? []);
+        $reallocationModel->setAttribute('attendance_finalized', isset($protected[$reallocationModel->id]));
 
         return response()->json(['data' => $reallocationModel]);
     }
@@ -1050,32 +1134,15 @@ final class HrShiftController
                     return null;
                 }
 
-                $absentEmployeeId = $request->has('absent_employee_id') ? (int) $validated['absent_employee_id'] : (int) $reallocationModel->absent_employee_id;
-                $coverEmployeeId = $request->has('cover_employee_id') ? (int) $validated['cover_employee_id'] : (int) $reallocationModel->cover_employee_id;
-                $shiftId = $request->has('shift_id') ? (int) $validated['shift_id'] : (int) $reallocationModel->shift_id;
-                $reallocationDate = $request->has('reallocation_date')
-                    ? $validated['reallocation_date']
-                    : CarbonImmutable::parse($reallocationModel->reallocation_date)->toDateString();
-
-                $this->rosterService->assertReallocationAllowed($tenantId, new ShiftReallocationData(
-                    absentEmployeeId: $absentEmployeeId,
-                    coverEmployeeId: $coverEmployeeId,
-                    shiftId: $shiftId,
-                    reallocationDate: $reallocationDate,
+                $this->rosterService->changeReallocation($reallocationModel, new ShiftReallocationData(
+                    absentEmployeeId: (int) ($validated['absent_employee_id'] ?? $reallocationModel->absent_employee_id),
+                    coverEmployeeId: (int) ($validated['cover_employee_id'] ?? $reallocationModel->cover_employee_id),
+                    shiftId: (int) ($validated['shift_id'] ?? $reallocationModel->shift_id),
+                    reallocationDate: $validated['reallocation_date'] ?? $reallocationModel->reallocation_date->toDateString(),
+                    reasonCode: isset($validated['reason_code']) ? ShiftReallocationReason::from($validated['reason_code']) : $reallocationModel->reason_code,
+                    notes: array_key_exists('notes', $validated) ? $validated['notes'] : $reallocationModel->notes,
                     organizationUnitId: $request->organizationUnitId(),
-                ), (int) $reallocationModel->id);
-
-                $reallocationModel->update([
-                    'absent_employee_id' => $absentEmployeeId,
-                    'cover_employee_id' => $coverEmployeeId,
-                    'shift_id' => $shiftId,
-                    'reallocation_date' => $reallocationDate,
-                    'reason_code' => $request->has('reason_code') && isset($validated['reason_code'])
-                        ? ShiftReallocationReason::from($validated['reason_code'])
-                        : $reallocationModel->reason_code,
-                    'notes' => $request->has('notes') ? ($validated['notes'] ?? null) : $reallocationModel->notes,
-                    'row_version' => ((int) $reallocationModel->row_version) + 1,
-                ]);
+                ));
 
                 return $reallocationModel->fresh(['absentEmployee:'.HrEmployee::DISPLAY_COLUMNS, 'coverEmployee:'.HrEmployee::DISPLAY_COLUMNS, 'shift']);
             }, attempts: 3);
@@ -1109,10 +1176,10 @@ final class HrShiftController
                 return 'conflict';
             }
 
-            $reallocationModel->delete();
+            $this->rosterService->changeReallocation($reallocationModel);
 
             return 'deleted';
-        });
+        }, attempts: 3);
 
         if ($result === 'conflict') {
             return response()->json(['message' => 'Shift reallocation was changed by someone else. Reload before deleting.'], 409);

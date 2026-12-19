@@ -24,7 +24,11 @@ use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 final class EmployeeStatusService
 {
-    public function __construct(private readonly EmployeeValidationService $validation) {}
+    public function __construct(
+        private readonly EmployeeValidationService $validation,
+        private readonly ShiftRosterService $roster,
+        private readonly AttendancePeriodService $attendancePeriods,
+    ) {}
 
     public function recordInitial(HrEmployee $employee, ?int $changedBy = null): void
     {
@@ -34,6 +38,7 @@ final class EmployeeStatusService
     public function change(HrEmployee $employee, EmployeeStatusChangeData $data): HrEmployee
     {
         return DB::transaction(function () use ($employee, $data): HrEmployee {
+            $this->attendancePeriods->lockForAttendanceWrite($employee->tenant_id);
             $employee = HrEmployee::query()
                 ->whereKey($employee->getKey())
                 ->where('tenant_id', (int) $employee->tenant_id)
@@ -71,7 +76,6 @@ final class EmployeeStatusService
                 return $employee;
             }
 
-            $this->history($employee, $from, $data->newStatus, $reason, $data->changedBy);
             $employee->status = $data->newStatus;
             $employee->availability_status = match ($data->newStatus) {
                 EmployeeStatus::Active => in_array($employee->availability_status, [EmployeeAvailabilityStatus::OnLeave, EmployeeAvailabilityStatus::Suspended, EmployeeAvailabilityStatus::Inactive], true)
@@ -86,10 +90,13 @@ final class EmployeeStatusService
                 $employee->approved_at = now();
             }
             $employee->setAttribute('row_version', ((int) $employee->row_version) + 1);
-            $employee->save();
+            $this->roster->changeEmploymentRoster($employee, function () use ($employee, $from, $data, $reason): void {
+                $this->history($employee, $from, $data->newStatus, $reason, $data->changedBy);
+                $employee->save();
+            });
 
             return $employee->refresh();
-        });
+        }, attempts: 3);
     }
 
     public function changeTo(HrEmployee $employee, EmployeeStatus $status, int $rowVersion, ?int $changedBy = null, ?string $reason = null): HrEmployee

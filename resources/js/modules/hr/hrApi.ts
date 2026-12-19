@@ -175,7 +175,7 @@ export const updateShiftBreak = (shiftId: number, breakId: number, payload: Part
 export const deleteShiftBreak = (shiftId: number, breakId: number, expectedVersion?: number) =>
     apiClient.delete(`${endpoints.hrShifts}/${shiftId}/breaks/${breakId}`, expectedVersion !== undefined ? { data: { expected_version: expectedVersion } } : undefined);
 
-export const getRoster = (params: { start_date: string; end_date: string; employee_ids?: number[]; department_id?: number; page?: number }, signal?: AbortSignal) =>
+export const getRoster = (params: { start_date: string; end_date: string; search?: string; employee_ids?: number[]; department_id?: number; page?: number }, signal?: AbortSignal) =>
     apiClient.get<LaravelPaginator<import('./hrTypes').HrRosterRow>>(endpoints.hrRoster, { params, signal }).then((r) => normalizePaginated(r.data));
 
 // --- Shift Assignments API ---
@@ -215,6 +215,12 @@ export const searchShiftSwapPeers = (params: LookupLoadParams) => searchSwapPart
 
 export const getShiftSwap = (id: number, signal?: AbortSignal) =>
     apiClient.get<ApiResource<import('./hrTypes').HrShiftSwap>>(`${endpoints.hrShiftSwaps}/${id}`, { signal }).then((r) => r.data.data);
+
+export const reverseApprovedShiftSwap = (swapId: number, expectedVersion: number, reason: string) =>
+    apiClient.post<ApiResource<import('./hrTypes').HrShiftSwap>>(`${endpoints.hrShiftSwaps}/${swapId}/reversal`, {
+        expected_version: expectedVersion,
+        reason,
+    }).then((r) => r.data.data);
 
 export const requestShiftSwap = (payload: { requester_employee_id: number; target_employee_id: number; swap_date: string; target_swap_date: string; reason: string }) =>
     apiClient.post<ApiResource<import('./hrTypes').HrShiftSwap>>(endpoints.hrShiftSwaps, payload).then((r) => r.data.data);

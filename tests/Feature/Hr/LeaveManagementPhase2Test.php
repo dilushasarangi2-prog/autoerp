@@ -305,6 +305,42 @@ final class LeaveManagementPhase2Test extends TestCase
         });
     }
 
+    public function test_shared_leave_balance_visibility_follows_the_employee_after_a_workspace_change(): void
+    {
+        $this->withoutMiddleware();
+        $this->trustTenantScopedRequestContextFromPayload();
+        $tenant = $this->tenant();
+
+        $this->withTenantExecutionContext($tenant, function () use ($tenant): void {
+            $manager = $this->createUser($tenant);
+            $owner = $this->createUser($tenant);
+            $this->mock(PermissionCheckerInterface::class)->shouldReceive('allows')->withAnyArgs()
+                ->andReturnUsing(static fn (int $userId, int $tenantId, string $permission): bool => $userId === $manager && $permission === HrAuthorizationService::MANAGE_LEAVES);
+            $office = OrganizationUnitFixture::create(['tenant_id' => $tenant, 'name' => 'Original office', 'code' => 'BALANCE-FROM']);
+            $branch = OrganizationUnitFixture::create(['tenant_id' => $tenant, 'name' => 'New office', 'code' => 'BALANCE-TO']);
+            $employee = $this->createEmployee($tenant, $office, 'Transferred employee', 'BALANCE-MOVED');
+            $employee->update(['user_id' => $owner]);
+            $shared = HrLeaveType::query()->create(['tenant_id' => $tenant, 'name' => 'Shared annual leave', 'code' => 'BALANCE-SHARED']);
+            $local = HrLeaveType::query()->create(['tenant_id' => $tenant, 'organization_unit_id' => $office, 'name' => 'Office leave', 'code' => 'BALANCE-LOCAL']);
+            $source = ['tenant_id' => $tenant, 'organization_unit_id' => $office, 'calendar_year' => 2026];
+            $sharedBalance = $employee->leaveBalances()->create($source + ['leave_type_id' => $shared->id, 'current_balance' => '5.00']);
+            $localBalance = $employee->leaveBalances()->create($source + ['leave_type_id' => $local->id, 'current_balance' => '2.00']);
+            $employee->update(['organization_unit_id' => $branch]);
+
+            $base = '/api/v1/hr/leave-balances?';
+            $destination = array_replace($source, ['organization_unit_id' => $branch]);
+            $this->actingAs(UserModel::query()->findOrFail($manager));
+            $this->getJson($base.http_build_query($destination))->assertOk()->assertJsonCount(1, 'data')
+                ->assertJsonPath('data.0.id', $sharedBalance->id)->assertJsonPath('data.0.current_balance', '5.00');
+            $this->getJson($base.http_build_query($source))->assertOk()->assertJsonCount(1, 'data')
+                ->assertJsonPath('data.0.id', $localBalance->id);
+            $this->actingAs(UserModel::query()->findOrFail($owner));
+            $this->getJson($base.http_build_query($destination))->assertOk()->assertJsonCount(1, 'data')
+                ->assertJsonPath('data.0.id', $sharedBalance->id);
+            self::assertSame($office, $sharedBalance->refresh()->organization_unit_id);
+        });
+    }
+
     public function test_leave_type_search_paginates_active_workspace_matches(): void
     {
         $this->withoutMiddleware();

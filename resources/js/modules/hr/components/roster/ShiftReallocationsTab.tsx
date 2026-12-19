@@ -6,7 +6,7 @@
  * Phone: +94713525253
  */
 
-import { useState, type FormEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { toApiError, type ApiError } from '@/shared/api/apiError';
 import { Button } from '@/shared/components/Button';
 import { useConfirmDialog } from '@/shared/components/ConfirmDialog';
@@ -17,6 +17,7 @@ import { LoadingState } from '@/shared/components/LoadingState';
 import { Modal } from '@/shared/components/Modal';
 import { Pagination } from '@/shared/components/Pagination';
 import { Select } from '@/shared/components/Select';
+import { StatusBadge } from '@/shared/components/StatusBadge';
 import { Textarea } from '@/shared/components/Textarea';
 import { useApi } from '@/shared/hooks/useApi';
 import { businessDateInputValue, formatBusinessDate } from '@/shared/utils/businessDate';
@@ -33,6 +34,7 @@ import type { EmployeeIdentity, HrShift, HrShiftReallocation, ShiftReallocationR
 import { EmployeeLookupSelect } from '../EmployeeLookupSelect';
 import { HrShiftSelect } from '../HrShiftSelect';
 import { extractHrApiError } from './rosterError';
+import { StaffingIssueBadges } from './StaffingIssueBadges';
 
 function EmployeeName({ employee }: { employee?: EmployeeIdentity | null }) {
     return employee ? <div className="wrap-anywhere">
@@ -70,7 +72,12 @@ export function ShiftReallocationsTab({ canManage }: { canManage: boolean }) {
     const [removeError, setRemoveError] = useState<ApiError | null>(null);
     const [removingId, setRemovingId] = useState<number | null>(null);
     const [notice, setNotice] = useState('');
+    const saveErrorSummary = useRef<HTMLDivElement>(null);
+    const removeErrorSummary = useRef<HTMLDivElement>(null);
     const recoverableError = modalError?.status === 422 || modalError?.status === 409;
+
+    useLayoutEffect(() => { if (modalError) saveErrorSummary.current?.focus(); }, [modalError]);
+    useLayoutEffect(() => { if (removeError) removeErrorSummary.current?.focus(); }, [removeError]);
 
     const openForm = (item: HrShiftReallocation | null) => {
         setEditing(item);
@@ -121,7 +128,12 @@ export function ShiftReallocationsTab({ canManage }: { canManage: boolean }) {
         setReloading(true);
         try {
             const stored = await getShiftReallocation(editing.id);
-            openForm(stored);
+            if (stored.attendance_finalized) {
+                setShowModal(false);
+                setNotice('Attendance is finalized. The saved cover is read-only.');
+            } else {
+                openForm(stored);
+            }
             list.reload();
         } catch (error) {
             setModalError(toApiError(error));
@@ -153,10 +165,12 @@ export function ShiftReallocationsTab({ canManage }: { canManage: boolean }) {
         }
     };
 
-    const actions = (item: HrShiftReallocation) => <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="secondary" size="sm" onClick={() => openForm(item)}>Edit</Button>
-        <Button variant="danger" size="sm" loading={removingId === item.id} disabled={removingId !== null} onClick={() => void remove(item)}>Remove</Button>
-    </div>;
+    const actions = (item: HrShiftReallocation) => item.attendance_finalized
+        ? <StatusBadge status="completed" label="Attendance finalized" />
+        : <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="secondary" size="sm" onClick={() => openForm(item)}>Edit</Button>
+            <Button variant="danger" size="sm" loading={removingId === item.id} disabled={removingId !== null} onClick={() => void remove(item)}>Remove</Button>
+        </div>;
 
     const columns: DataColumn<HrShiftReallocation>[] = [
         { key: 'date', header: 'Date', render: (item) => formatBusinessDate(item.reallocation_date.slice(0, 10)) },
@@ -166,13 +180,18 @@ export function ShiftReallocationsTab({ canManage }: { canManage: boolean }) {
         { key: 'reason', header: 'Reason', render: (item) => <div className="wrap-anywhere">
             {getShiftReallocationReasonLabel(item.reason_code)}
             {item.notes && <p className="mt-1 text-xs text-slate-600">{item.notes}</p>}
+            <StaffingIssueBadges issues={item.staffing_issues} />
         </div> },
     ];
     if (canManage) columns.push({ key: 'actions', header: 'Actions', mobile: false, className: 'text-right', render: actions });
 
     return <div className="space-y-4">
         {confirmDialog}
-        <ErrorAlert error={removeError} title="Shift cover could not be removed" inline showToast={false} />
+        {removeError && <div ref={removeErrorSummary} tabIndex={-1} className="scroll-mt-24">
+            {removeError.status === 422 ? <p className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800" role="alert">
+                {extractHrApiError(removeError, 'Shift cover could not be removed.')}
+            </p> : <ErrorAlert error={removeError} title="Shift cover could not be removed" inline showToast={false} />}
+        </div>}
         <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
             <div className="grid items-end gap-3 sm:grid-cols-3">
                 <Input label="Filter by date" type="date" value={filterDate}
@@ -196,11 +215,13 @@ export function ShiftReallocationsTab({ canManage }: { canManage: boolean }) {
             <Pagination meta={list.data.meta} onPageChange={setPage} disabled={list.loading} />
         </>}
 
-        <Modal open={showModal} title={editing ? 'Edit shift cover' : 'Assign shift cover'} onClose={() => { if (!saving && !reloading) setShowModal(false); }}>
+        <Modal open={showModal} title={editing ? 'Edit shift cover' : 'Assign shift cover'} closeDisabled={saving || reloading} onClose={() => setShowModal(false)}>
             <form onSubmit={(event) => void save(event)} className="space-y-4">
-                {recoverableError ? <p className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800" role="alert">
-                    {extractHrApiError(modalError, 'Shift cover could not be saved.')}
-                </p> : <ErrorAlert error={modalError} title="Shift cover could not be saved" inline showToast={false} />}
+                {modalError && <div ref={saveErrorSummary} tabIndex={-1}>
+                    {recoverableError ? <p className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800" role="alert">
+                        {extractHrApiError(modalError, 'Shift cover could not be saved.')}
+                    </p> : <ErrorAlert error={modalError} title="Shift cover could not be saved" inline showToast={false} />}
+                </div>}
                 {stale && <div className="space-y-2">
                     <p className="text-sm text-slate-600">Reload the saved reallocation to review the latest details. This replaces your draft.</p>
                     <Button variant="secondary" loading={reloading} onClick={() => void reloadSaved()}>Reload saved reallocation</Button>

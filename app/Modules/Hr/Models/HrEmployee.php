@@ -228,6 +228,18 @@ final class HrEmployee extends TenantOwnedModel
         return $query->where('status', EmployeeStatus::Active);
     }
 
+    public function scopeMatchingIdentity(Builder $query, string $search): Builder
+    {
+        return $query->when($search !== '', static fn (Builder $employees) => $employees->where(static fn (Builder $identity) => $identity
+            ->where('employee_number', 'like', '%'.$search.'%')
+            ->orWhere('display_name', 'like', '%'.$search.'%')));
+    }
+
+    public function finalizedRosterDays(): HasMany
+    {
+        return $this->hasMany(HrFinalizedRosterDay::class, 'employee_id');
+    }
+
     public function isEmployedOn(string $date): bool
     {
         return $this->employmentOverlaps($date, $date);
@@ -268,14 +280,8 @@ final class HrEmployee extends TenantOwnedModel
             $this->requireDailyAvailability($query, $day->toDateString());
         }
 
-        $storageStart = $start->setTimezone(date_default_timezone_get());
-        $storageEnd = $end->setTimezone(date_default_timezone_get());
-
         return $query->whereDoesntHave('availabilities', static fn (Builder $entries) => $entries
-            ->where('availability_status', '!=', EmployeeAvailabilityStatus::Available)
-            ->where(static fn (Builder $bounds) => $bounds->whereNotNull('starts_at')->orWhereNotNull('ends_at'))
-            ->where(static fn (Builder $bound) => $bound->whereNull('starts_at')->orWhere('starts_at', '<=', $storageEnd))
-            ->where(static fn (Builder $bound) => $bound->whereNull('ends_at')->orWhere('ends_at', '>=', $storageStart)));
+            ->blockingBetween($start, $end));
     }
 
     private function requireDailyAvailability(Builder $query, string $date): void
@@ -283,7 +289,7 @@ final class HrEmployee extends TenantOwnedModel
         $latestDailyEntry = HrEmployeeAvailability::query()->select('id')
             ->whereColumn('employee_id', $this->qualifyColumn('id'))
             ->where('availability_date', $date)
-            ->whereNull('starts_at')->whereNull('ends_at')
+            ->dailyEntries()
             ->orderByDesc('id')->limit(1);
 
         $query->where(fn (Builder $availability) => $availability

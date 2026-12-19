@@ -59,6 +59,10 @@ Use **Manage availability** from the profile editor to open **Availability**. Ch
 
 When editing the employee profile, use **Reload employee** to discard stale profile edits and review the latest employee record. **Cancel** returns to the profile section you opened and asks before discarding unsaved edits.
 
+Use **Change employment status** for an employee with leave balances or payroll salary assignments. Their profile stays available for the related records and payroll history.
+
+Moving the **Joined date** earlier or extending or clearing the **Last employment day** can bring previously excluded shifts into effect. If the new dates would create an overnight overlap, the form shows the affected handoff and keeps your draft. Resolve the conflict in **Roster & Shifts** before retrying the employment change.
+
 ---
 
 ## 3. Shift Roster & Scheduling (`/hr/roster`)
@@ -67,12 +71,14 @@ Navigate to **Human Resources → Roster & Shifts** (`/hr/roster`).
 
 ### 3.1 Viewing the Roster Grid
 
-- Use the **From** and **To** date pickers and click **Apply dates** to view the schedule. The grid opens to the current Monday-to-Sunday week.
+- Set **From** and **To**, enter an employee name or number if needed, then click **Apply filters**. The grid opens to the current Monday-to-Sunday week.
 - Cells display:
   - The shift code, start time, and clock-out time. **Ends next day** marks a clock-out on the following date.
   - **Off** for rest days
   - **Holiday Name** (purple badge) when a Holiday Calendar entry applies
   - **Outside employment** for dates before the employee joined or after the last employment day
+  - **Finalized** when the grid displays a retained shift from before an employee profile change
+  - **Cover needed**, **Review cover**, or **Review swap** when a participant is unavailable or a shift extends outside their employment dates. Open the matching reallocation or swap list to see which part of the arrangement needs review.
 
 ### 3.2 Assigning a Shift
 
@@ -82,27 +88,40 @@ Navigate to **Human Resources → Roster & Shifts** (`/hr/roster`).
    - **Specific Single Date:** Assigns a one-off shift on a single date.
    - **Date Range:** Assigns a shift across `Start Date` to `End Date`.
    - **Weekly Recurring Day** assigns a shift for a chosen day of the week. Use **Effective from** and **Effective through** to limit the schedule to an optional date range.
-4. Submit to update the roster. Specific dates and ranges must fall within the employee's employment and pass approved-leave checks. An assignment change cannot create or extend an overnight overlap with existing cover or an approved swap. Check the dates in the conflict message, including when cancelling an override would reveal an earlier schedule.
+4. Submit to update the roster. Specific dates and ranges must fall within the employee's employment and pass approved-leave checks. Assignment changes cannot create or extend an overnight overlap with another scheduled shift, existing cover, or an approved swap. A shift can end at the next shift's start. Check the dates in the conflict message, including when cancelling an override would reveal an earlier schedule.
+5. An assignment change must preserve the schedule on finalized attendance dates. To stop a recurring assignment while keeping its closed dates, edit its end date. Existing open attendance refreshes when a schedule changes. If an approved manual attendance correction protects that schedule, review the correction before changing it.
 
 ### 3.3 Requesting a Shift Swap
 
 1. Open **Shift Swaps** and click **Request Swap**. Employees with roster access can request a swap for their linked employee record. Shift managers can also start a request from the roster toolbar.
 2. Select the **Requester Employee**, **Target Employee**, **Swap Date**, **Target Swap Date**, and enter a **Reason**.
 3. Submit the swap request. The list and confirmation dialogs show the hours each employee offers. The target peer can respond first, followed by the manager. Both staff members must be available for their incoming hours, including overnight hours, and their shifts on adjacent dates must fit. If either offered shift changes before approval, withdraw or reject the old request before submitting a new one. Use **Shift Reallocations** to change a shift assigned as cover.
+   - A swap requires open attendance on both dates. When a date closes after the peer accepts, the manager can still reject the request.
+4. A shift manager can choose **Reverse approved swap**, enter the reason, and select **Restore shifts**. This restores eligible shifts dated after today in the swap workspace. The original approval stays in the history. A side with elapsed dates or recorded attendance keeps its approved schedule. If a restored shift would overlap a handoff, correct the roster and retry.
 
 ### 3.4 Reallocating Absent Cover
 
 1. Open **Shift Reallocations** and click **Assign shift cover**.
 2. Select the **Reallocation date**, **Cover shift**, **Absent employee**, **Cover employee**, and **Reason**. Choose **Assign cover** to save.
 3. The cover employee must be available throughout the shift. Overnight shifts check both dates, including recorded availability, approved leave, and overlapping shifts. Approved swaps keep both agreed assignments. Choose a different cover arrangement if either participant has an approved swap that day.
+4. Choose **Edit** to change the date, shift, or participants, or **Remove** to end the arrangement. These actions can restore the original shifts for either employee. If a restored shift overlaps an overnight handoff, review the two dates shown, correct the roster, and retry. A rejected edit keeps your draft.
+5. The list flags changes in employment, approved leave, or availability that affect an existing arrangement. Overnight cover checks the hours worked on both dates. Review and replace the cover employee when staffing is still needed.
+6. A cover arrangement marked **Attendance finalized** is read-only. New cover and changes to an existing arrangement require open attendance for the affected dates.
 
 ### 3.5 Defining Shifts and Breaks
 
-1. Open **Shifts & Breaks**. Use **New Shift** or **Edit** to configure start and end times, grace periods, and attendance thresholds.
+1. Open **Shifts & Breaks**. Use **New shift** or **Edit** to configure start and end times, grace periods, and attendance thresholds. A timing edit that would introduce or extend an overnight overlap shows the affected dates so you can correct the draft.
 2. Open the shift's **Breaks** action and use **Add Break**. Enter the duration and choose whether the break is paid or mandatory. Use distinct scheduled windows when breaks of the same punch type have different paid settings. Attendance uses the matching window when the break-out time falls within exactly one of them.
 3. On a shared shift, workspace-specific breaks apply to attendance in that workspace. Tenant-wide break definitions are available in each workspace.
+4. Shift hours, attendance rules, and breaks must preserve finalized attendance. If a template is already used on a finalized date, create a replacement shift and assign it to the dates that need the new rules.
 
-Use **Holiday Calendars** to maintain holidays and **Rotations & Assignments** to manage repeating patterns and their assignments. Search rotations by code or name when selecting one. Changes to a cycle, its steps, or an employee's rotation assignment check existing overnight cover and approved swaps. If a change would create or extend an overlap, review the dates in the error before saving again. These settings feed into the roster, attendance calculations, and leave management.
+Use **Holiday Calendars** to maintain holidays and **Rotations & Assignments** to manage repeating patterns and their assignments. Search rotations by code or name when selecting one. Changing cycle length, steps, anchor dates, dates of coverage, or active status checks ordinary shifts, overnight cover, and approved swaps. An overnight overlap can first appear after several cycles. If the form reports a conflict, use the dates it shows to review the handoff. Shortening a cycle removes steps beyond the last day. These settings feed into the roster, attendance calculations, and leave management.
+
+Select **View holidays** to jump to a calendar's dates. New holidays start within that calendar's year. Moving or removing a holiday, replacing the default calendar, or adding a workspace calendar can bring scheduled shifts back into effect. If the change would create or extend an overnight overlap, adjust the affected shifts before saving the calendar change. The form keeps your edits when the server rejects a change.
+
+Calendar and rotation changes preserve finalized dates and refresh affected open attendance. For ongoing rotation assignments, use an end date to change future coverage while preserving the finalized portion.
+
+When an employee's employment dates, status, department, or workspace changes, the roster retains affected finalized days in their original workspace and department. A **Finalized** label identifies those retained days. Dates outside the selected workspace or department have blank cells. Open days use current employee details.
 
 ---
 
@@ -190,6 +209,8 @@ Navigate to **Human Resources → Leave Management** (`/hr/leaves`).
    - The employee must be able to use the `COMP_OFF` leave type in their workspace. An existing workspace-specific type supports claims only for that workspace. A tenant-shared type supports every workspace.
 
 Use **Leave Types** and **Leave Policies** to configure available leave, accrual, eligibility, and effective dates. A workspace policy can reference records available in its own workspace or shared across the tenant.
+
+After an employee moves, the new workspace can see balances for leave types shared across the tenant. Balances for workspace-specific leave types stay visible in the workspace that owns them.
 
 Use the exact `COMP_OFF` code for compensatory off. The leave type form sets it up as paid and compensatory, and those settings support earning, using, and expiring credit. The display name is editable after balances are recorded.
 

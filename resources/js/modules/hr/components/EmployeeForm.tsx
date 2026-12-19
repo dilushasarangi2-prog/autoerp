@@ -125,7 +125,7 @@ export function EmployeeForm({ initial, submitting, reloading = false, saveDisab
 
     return <Panel>
         <form noValidate onSubmit={submit}>
-            {error && (!isFieldError || remainingSections.size > 0) && <div ref={errorSummary} tabIndex={-1} className="mb-4">
+            {error && (!isFieldError || remainingSections.size > 0) && <div ref={errorSummary} tabIndex={-1} className="mb-4 scroll-mt-24">
                 {isFieldError ? <div role="alert" className="space-y-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
                     <p className="font-medium">Check the highlighted fields before saving.</p>
                     {!initial && remainingSections.size > 1 && <div className="flex flex-wrap gap-2">

@@ -387,7 +387,12 @@ final class HrLeaveController
 
         $year = $validated['calendar_year'] ?? (int) substr($request->workspaceToday(), 0, 4);
 
-        $query = $this->visibleEmployeeRecords(HrLeaveBalance::query(), $request)
+        $tenant = $request->tenantId();
+        $workspace = $request->organizationUnitId();
+        $query = HrLeaveBalance::query()->forTenant($tenant)
+            ->when($workspace !== null, static fn (Builder $balances) => $balances->visibleInWorkspace($tenant, $workspace))
+            ->when(! $this->canManageLeaves($request), static fn (Builder $balances) => $balances
+                ->whereRelation('employee', 'user_id', (int) $request->userId()))
             ->where('calendar_year', $year)
             ->with(['employee:'.HrEmployee::DISPLAY_COLUMNS, 'leaveType', 'carryover:id,target_balance_id,days,expired_days,expires_on'])
             ->withSum('carriedToNextYear as transferred_days', 'days')
@@ -668,7 +673,7 @@ final class HrLeaveController
     }
 
     /**
-     * @template T of HrLeaveBalance|HrLeaveRequest|HrCompOffClaim
+     * @template T of HrLeaveRequest|HrCompOffClaim
      *
      * @param  Builder<T>  $query
      * @return Builder<T>

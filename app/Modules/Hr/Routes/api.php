@@ -284,6 +284,10 @@ Route::prefix('api/v1/hr')->middleware($middleware)->name('api.v1.hr.')->group(f
         ->whereNumber('swap')
         ->middleware($requires(HrAuthorizationService::VIEW_SHIFTS))
         ->name('shift-swaps.cancel');
+    Route::post('shift-swaps/{swap}/reversal', [HrShiftController::class, 'reverseApprovedSwap'])
+        ->whereNumber('swap')
+        ->middleware($requires(HrAuthorizationService::MANAGE_SHIFTS))
+        ->name('shift-swaps.reversal.store');
     Route::get('shift-reallocations', [HrShiftController::class, 'reallocations'])
         ->middleware($requires(HrAuthorizationService::VIEW_SHIFTS))
         ->name('shift-reallocations.index');

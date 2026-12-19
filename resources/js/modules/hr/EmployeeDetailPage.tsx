@@ -94,6 +94,15 @@ function EmployeeDetail({ id }: { id: number }) {
     const [lastEmploymentDay, setLastEmploymentDay] = useState('');
     const [statusBusy, setStatusBusy] = useState(false);
     const [statusError, setStatusError] = useState<ApiError | null>(null);
+    const statusErrorSummary = useRef<HTMLDivElement>(null);
+    const lastEmploymentDayInput = useRef<HTMLInputElement>(null);
+    const lastEmploymentDayError = fieldError(statusError, 'resigned_date');
+    const dateOnlyError = statusError?.status === 422 && lastEmploymentDayError !== undefined && Object.keys(statusError.fields).length === 1;
+    useEffect(() => {
+        if (!statusError) return;
+        if (dateOnlyError) lastEmploymentDayInput.current?.focus();
+        else statusErrorSummary.current?.focus();
+    }, [dateOnlyError, statusError]);
     const { active, open } = usePageTab<Tab>(tabs, 'summary');
     const [openedTabs, setOpenedTabs] = useState(() => new Set([active]));
     const shortcutTarget = useRef<Tab>(null);
@@ -237,19 +246,28 @@ function EmployeeDetail({ id }: { id: number }) {
                     </div>
                 </Panel>
             </EntityDetailLayout>
-            <Modal open={showStatus} title={statusAction} onClose={() => { if (!statusBusy) setShowStatus(false); }}>
+            <Modal open={showStatus} title={statusAction} closeDisabled={statusBusy} onClose={() => setShowStatus(false)}>
                 <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void saveStatus(); }}>
-                    <ErrorAlert error={statusError} inline showToast={false} />
-                    {!needsLastEmploymentDay && <Select label="New status" value={nextStatus} onChange={(event) => setNextStatus(event.target.value as EmployeeStatus | '')} options={statusOptions} required />}
+                    {statusError && !dateOnlyError && <div ref={statusErrorSummary} tabIndex={-1}>
+                        <ErrorAlert error={statusError} inline showToast={false} />
+                    </div>}
+                    {!needsLastEmploymentDay && <Select label="New status" value={nextStatus} onChange={(event) => {
+                        setNextStatus(event.target.value as EmployeeStatus | '');
+                        if (dateOnlyError) setStatusError(null);
+                    }} options={statusOptions} required />}
                     {nextStatus === 'terminated' && <Input
+                        ref={lastEmploymentDayInput}
                         label="Last employment day"
                         type="date"
                         required
                         min={employee.joined_date || undefined}
                         max={businessDateInputValue()}
                         value={lastEmploymentDay}
-                        onChange={(event) => setLastEmploymentDay(event.target.value)}
-                        error={fieldError(statusError, 'resigned_date')}
+                        onChange={(event) => {
+                            setLastEmploymentDay(event.target.value);
+                            if (dateOnlyError) setStatusError(null);
+                        }}
+                        error={lastEmploymentDayError}
                         hint="This date is included in the employee’s employment period."
                     />}
                     <Textarea label="Reason" value={statusReason} onChange={(event) => setStatusReason(event.target.value)} />

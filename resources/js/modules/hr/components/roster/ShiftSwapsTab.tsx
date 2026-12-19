@@ -6,7 +6,7 @@
  * Phone: +94713525253
  */
 
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@/shared/components/Button';
 import { useConfirmDialog } from '@/shared/components/ConfirmDialog';
 import { Input } from '@/shared/components/Input';
@@ -15,6 +15,7 @@ import { Modal } from '@/shared/components/Modal';
 import { Pagination } from '@/shared/components/Pagination';
 import { Select } from '@/shared/components/Select';
 import { StatusBadge } from '@/shared/components/StatusBadge';
+import { StaffingIssueBadges } from './StaffingIssueBadges';
 import { Textarea } from '@/shared/components/Textarea';
 import { useApi } from '@/shared/hooks/useApi';
 import { businessDateInputValue, formatBusinessDate } from '@/shared/utils/businessDate';
@@ -25,6 +26,7 @@ import {
     managerActionShiftSwap,
     peerActionShiftSwap,
     requestShiftSwap,
+    reverseApprovedShiftSwap,
     searchShiftSwapPeers,
     searchShiftSwapRequesters,
 } from '../../hrApi';
@@ -99,6 +101,12 @@ export function ShiftSwapsTab() {
     // Manager Action Modal
     const [managerTarget, setManagerTarget] = useState<{ swap: HrShiftSwap; approve: boolean } | null>(null);
     const [managerNotes, setManagerNotes] = useState('');
+    const [reversalTarget, setReversalTarget] = useState<HrShiftSwap | null>(null);
+    const [reversalReason, setReversalReason] = useState('');
+    const actionError = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        if (modalError) actionError.current?.focus();
+    }, [modalError]);
 
     const { data, loading, reload, error: loadError } = useApi(
         (signal) => listShiftSwaps({
@@ -168,6 +176,7 @@ export function ShiftSwapsTab() {
             reload();
         } catch (err) {
             setModalError(extractHrApiError(err, 'Manager action failed'));
+            reload();
         } finally {
             setSubmitting(false);
         }
@@ -186,6 +195,22 @@ export function ShiftSwapsTab() {
             reload();
         } catch (err) {
             setError(extractHrApiError(err, 'Failed to cancel shift swap'));
+        }
+    };
+
+    const handleReversal = async (event: React.FormEvent) => {
+        event.preventDefault();
+        if (!reversalTarget || submitting || !reversalReason.trim()) return;
+        setSubmitting(true);
+        setModalError(null);
+        try {
+            await reverseApprovedShiftSwap(reversalTarget.id, reversalTarget.row_version, reversalReason.trim());
+            setReversalTarget(null);
+            reload();
+        } catch (err) {
+            setModalError(extractHrApiError(err, 'Could not reverse the approved swap'));
+        } finally {
+            setSubmitting(false);
         }
     };
 
@@ -261,9 +286,16 @@ export function ShiftSwapsTab() {
                                             {swap.manager_notes && (
                                                 <div className="mt-1 text-xs text-slate-600 wrap-anywhere">Manager note {swap.manager_notes}</div>
                                             )}
+                                            {swap.reversal && <div className="mt-1 text-xs text-slate-700 wrap-anywhere">Reversal reason {swap.reversal.reason}</div>}
                                         </td>
                                         <td role="cell" className="col-span-2 xl:px-4 xl:py-3">
                                             <StatusBadge status={swapBadgeStatus[swap.status]} label={SHIFT_SWAP_STATUS_OPTIONS.find(({ value }) => value === swap.status)?.label} />
+                                            {swap.reversal && <div className="mt-1 text-xs text-slate-700">
+                                                {swap.reversal.requester_restored && swap.reversal.target_restored ? 'Both shifts restored'
+                                                    : swap.reversal.requester_restored ? 'Requester’s shift restored' : 'Peer’s shift restored'}
+                                            </div>}
+                                            <StaffingIssueBadges issues={swap.staffing_issues} />
+                                            {swap.actions?.approval_blocked && <div className="mt-1 text-xs text-slate-700">Attendance finalized</div>}
                                         </td>
                                         <td role="cell" className="col-span-2 xl:px-4 xl:py-3 xl:text-right">
                                             <div className="flex flex-wrap gap-1.5 xl:justify-end">
@@ -279,7 +311,7 @@ export function ShiftSwapsTab() {
                                                 )}
                                                 {swap.actions?.review && (
                                                     <>
-                                                        <Button
+                                                        {!swap.actions.approval_blocked && <Button
                                                             variant="primary"
                                                             size="sm"
                                                             onClick={() => {
@@ -289,7 +321,7 @@ export function ShiftSwapsTab() {
                                                             }}
                                                         >
                                                             Approve
-                                                        </Button>
+                                                        </Button>}
                                                         <Button
                                                             variant="danger"
                                                             size="sm"
@@ -308,6 +340,11 @@ export function ShiftSwapsTab() {
                                                         Withdraw
                                                     </Button>
                                                 )}
+                                                {swap.actions?.reverse_approval && <Button variant="secondary" size="sm" onClick={() => {
+                                                    setReversalReason('');
+                                                    setModalError(null);
+                                                    setReversalTarget(swap);
+                                                }}>Reverse approved swap</Button>}
                                             </div>
                                         </td>
                                     </tr>
@@ -323,7 +360,7 @@ export function ShiftSwapsTab() {
             {/* Request Swap Modal */}
             <Modal open={showRequestModal} title="Request Shift Swap" onClose={() => setShowRequestModal(false)} closeDisabled={submitting}>
                 <form onSubmit={handleRequestSwap} className="space-y-4">
-                    {modalError && <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
+                    {modalError && <div ref={actionError} tabIndex={-1} className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
                     <EmployeeLookupSelect label="Requester Employee" value={requester} onChange={setRequester}
                         loadEmployees={searchShiftSwapRequesters} loadOnOpen excludeId={target?.id} />
                     <Input label="Requester shift date" type="date" value={swapDate} onChange={(event) => setSwapDate(event.target.value)} required />
@@ -340,6 +377,19 @@ export function ShiftSwapsTab() {
                 </form>
             </Modal>
 
+            <Modal open={reversalTarget !== null} title="Reverse approved swap" onClose={() => setReversalTarget(null)} closeDisabled={submitting}>
+                <form onSubmit={handleReversal} className="space-y-4">
+                    {modalError && <div ref={actionError} tabIndex={-1} role="alert" className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{modalError}</div>}
+                    <p className="text-sm text-slate-700">Restore future shifts that have no recorded attendance. The original approval stays in the history.</p>
+                    {reversalTarget && <ShiftOffers swap={reversalTarget} />}
+                    <Textarea label="Reversal reason" rows={2} maxLength={1000} required value={reversalReason} onChange={(event) => setReversalReason(event.target.value)} />
+                    <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4">
+                        <Button type="button" variant="secondary" disabled={submitting} onClick={() => setReversalTarget(null)}>Cancel</Button>
+                        <Button type="submit" variant="danger" loading={submitting} disabled={!reversalReason.trim()}>Restore shifts</Button>
+                    </div>
+                </form>
+            </Modal>
+
             {/* Manager Action Modal */}
             <Modal
                 open={managerTarget !== null}
@@ -348,7 +398,7 @@ export function ShiftSwapsTab() {
                 closeDisabled={submitting}
             >
                 <form onSubmit={handleManagerAction} className="space-y-4">
-                    {modalError && <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
+                    {modalError && <div ref={actionError} tabIndex={-1} className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">{modalError}</div>}
                     {managerTarget && <ShiftOffers swap={managerTarget.swap} />}
                     <Textarea label="Manager notes" rows={2} value={managerNotes} onChange={(event) => setManagerNotes(event.target.value)} />
                     <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">

@@ -49,6 +49,7 @@ use Modules\Hr\Models\HrLeaveRequest;
 use Modules\Hr\Models\HrLeaveType;
 use Modules\Hr\Services\AttendanceRegularizationService;
 use Modules\Hr\Services\EmployeeCreationService;
+use Modules\Hr\Services\EmployeeQueryService;
 use Modules\Hr\Services\HrDepartmentService;
 use Modules\Hr\Services\LeaveManagementService;
 use Modules\Payroll\DTOs\CreateOffCyclePayRunData;
@@ -92,6 +93,7 @@ use Modules\Payroll\Services\PayrollWithholdingService;
 use Modules\Payroll\Services\PayRunExecutionService;
 use Modules\Tenant\Models\TenantModel;
 use Modules\User\Models\UserModel;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\Support\CurrencyFixture;
 use Tests\Support\OrganizationUnitFixture;
@@ -486,6 +488,25 @@ final class PayrollEngineTest extends TestCase
         $run = app(PayRunExecutionService::class)->createPayRun($tenantId, $period->id, $structure->id, userId: $userId);
 
         return [$userId, $assignment, $run];
+    }
+
+    public function test_an_employee_with_a_salary_assignment_is_not_removed_from_payroll_by_deleting_the_profile(): void
+    {
+        [$tenantId, $workspace] = $this->scope();
+        $this->withTenantExecutionContext($tenantId, function () use ($tenantId, $workspace): void {
+            [$actor, $assignment, $run] = $this->salaryAssignmentRun($tenantId, $workspace);
+            $employee = $assignment->employee()->sole();
+
+            try {
+                app(EmployeeQueryService::class)->delete($employee, $employee->row_version);
+                self::fail('Expected payroll to protect the employee from deletion.');
+            } catch (ConflictHttpException $exception) {
+                self::assertStringContainsString('salary assignment', $exception->getMessage());
+            }
+
+            $calculated = app(PayRunExecutionService::class)->calculatePayRun($run->id, $actor, $run->row_version);
+            self::assertSame([$employee->id], $calculated->payslips->pluck('employee_id')->all());
+        });
     }
 
     public function test_end_to_end_batch_pay_run_calculation_with_attendance_and_leaves(): void

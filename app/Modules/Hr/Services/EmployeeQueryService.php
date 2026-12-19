@@ -81,8 +81,8 @@ final class EmployeeQueryService
             throw new ConflictHttpException('Employee cannot be deleted while other employees report to them.');
         }
 
-        if ($employee->attendanceRecords()->exists() || $employee->attendancePunches()->exists()
-            || $employee->leaveRequests()->exists() || $employee->compOffClaims()->exists()
+        if ($employee->attendanceRecords()->exists() || $employee->attendancePunches()->exists() || $employee->finalizedRosterDays()->exists()
+            || $employee->leaveBalances()->exists() || $employee->leaveRequests()->exists() || $employee->compOffClaims()->exists()
             || $employee->shiftAssignments()->exists() || $employee->shiftRotationAssignments()->exists()
             || $employee->requestedShiftSwaps()->exists() || $employee->receivedShiftSwaps()->exists()
             || $employee->absentShiftReallocations()->exists() || $employee->coverShiftReallocations()->exists()) {
@@ -138,10 +138,7 @@ final class EmployeeQueryService
 
     private function paginateIdentity(Builder $query, string $search, int $perPage): LengthAwarePaginator
     {
-        return $query
-            ->when($search !== '', fn (Builder $query) => $query->where(fn (Builder $identity) => $identity
-                ->where('employee_number', 'like', '%'.$search.'%')
-                ->orWhere('display_name', 'like', '%'.$search.'%')))
+        return $query->matchingIdentity($search)
             ->orderBy('display_name')->orderBy('id')
             ->paginate(min($perPage, 50), explode(',', HrEmployee::DISPLAY_COLUMNS));
     }
