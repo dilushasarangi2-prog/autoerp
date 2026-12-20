@@ -52,7 +52,9 @@ final class PromotionRuntimeService implements JobPromotionHandlerInterface
         $today = $this->offers->today($tenantId, $organizationUnitId);
         $cards = DB::table('promotion_cards as card')
             ->join('promotion_card_templates as template', 'template.id', '=', 'card.template_id')
-            ->where('card.tenant_id', $tenantId)->where('card.customer_id', $customerId)
+            ->where('card.tenant_id', $tenantId)
+            ->where('template.tenant_id', $tenantId)
+            ->where('card.customer_id', $customerId)
             ->where('card.vehicle_id', $vehicleId)->where('card.status', PromotionStatus::Active->value)
             ->where('template.status', PromotionStatus::Active->value)
             ->where('card.expires_on', '>=', $today)
@@ -61,20 +63,45 @@ final class PromotionRuntimeService implements JobPromotionHandlerInterface
                 $query->whereNull('template.organization_unit_id')->orWhere('template.organization_unit_id', $organizationUnitId);
             })
             ->get(['card.*', 'template.name as template_name']);
-        $cardRows = $cards->map(function ($card) use ($tenantId, $today): array {
-            $benefits = DB::table('promotion_card_benefits as benefit')
-                ->leftJoin('items as item', 'item.id', '=', 'benefit.item_id')
-                ->where('benefit.tenant_id', $tenantId)->where('benefit.template_id', $card->template_id)
-                ->orderBy('benefit.position')->get(['benefit.*', 'item.code as item_code', 'item.name as item_name']);
+
+        $templateIds = $cards->pluck('template_id')->unique()->values()->all();
+        $cardIds = $cards->pluck('id')->all();
+
+        $benefitsByTemplate = $templateIds === []
+            ? collect()
+            : DB::table('promotion_card_benefits as benefit')
+                ->leftJoin('items as item', function ($join) use ($tenantId): void {
+                    $join->on('item.id', '=', 'benefit.item_id')
+                        ->where('item.tenant_id', '=', $tenantId)
+                        ->whereNull('item.deleted_at');
+                })
+                ->where('benefit.tenant_id', $tenantId)
+                ->whereIn('benefit.template_id', $templateIds)
+                ->orderBy('benefit.position')
+                ->get(['benefit.*', 'item.code as item_code', 'item.name as item_name'])
+                ->groupBy('template_id');
+
+        $directRedemptions = $cardIds === []
+            ? collect()
+            : DB::table('promotion_redemption_events')
+                ->where('tenant_id', $tenantId)
+                ->whereIn('card_id', $cardIds)
+                ->whereNotNull('card_benefit_id')
+                ->get(['card_id', 'card_benefit_id', 'quantity'])
+                ->groupBy(fn (object $event): string => $event->card_id.':'.$event->card_benefit_id)
+                ->map(fn ($group): string => $this->math->sum($group->pluck('quantity')));
+
+        $cardRows = $cards->map(function ($card) use ($benefitsByTemplate, $directRedemptions, $today): array {
+            $benefits = $benefitsByTemplate->get($card->template_id, collect());
             $row = (array) $card;
             $row['template'] = ['id' => (int) $card->template_id, 'name' => $card->template_name];
-            $row['benefits'] = $benefits->map(function ($benefit) use ($tenantId, $card, $today): array {
+            $row['benefits'] = $benefits->map(function ($benefit) use ($directRedemptions, $card, $today): array {
                 $data = (array) $benefit;
                 $data['item'] = $benefit->item_id === null ? null : ['id' => (int) $benefit->item_id,
                     'code' => $benefit->item_code, 'name' => $benefit->item_name];
                 $data['available_today'] = $this->validWeekday($benefit->valid_weekdays, $today);
                 if ($benefit->kind === PromotionBenefitKind::Direct->value) {
-                    $used = $this->redemptionQuantity($tenantId, (int) $card->id, (int) $benefit->id, null);
+                    $used = $directRedemptions->get($card->id.':'.$benefit->id, self::ZERO);
                     $data['remaining_uses'] = max(0, (int) $benefit->use_limit - (int) $used);
                 }
 
@@ -94,11 +121,22 @@ final class PromotionRuntimeService implements JobPromotionHandlerInterface
 
             return $earnedBenefits !== [];
         })->values()->all();
+
         $assignments = DB::table('promotion_offer_assignments as assignment')
             ->join('promotion_offers as offer', 'offer.id', '=', 'assignment.offer_id')
-            ->join('items as qualifying', 'qualifying.id', '=', 'offer.qualifying_item_id')
-            ->join('items as reward', 'reward.id', '=', 'offer.reward_item_id')
-            ->where('assignment.tenant_id', $tenantId)->where('assignment.customer_id', $customerId)
+            ->join('items as qualifying', function ($join) use ($tenantId): void {
+                $join->on('qualifying.id', '=', 'offer.qualifying_item_id')
+                    ->where('qualifying.tenant_id', '=', $tenantId)
+                    ->whereNull('qualifying.deleted_at');
+            })
+            ->join('items as reward', function ($join) use ($tenantId): void {
+                $join->on('reward.id', '=', 'offer.reward_item_id')
+                    ->where('reward.tenant_id', '=', $tenantId)
+                    ->whereNull('reward.deleted_at');
+            })
+            ->where('assignment.tenant_id', $tenantId)
+            ->where('offer.tenant_id', $tenantId)
+            ->where('assignment.customer_id', $customerId)
             ->where(function ($query) use ($vehicleId): void {
                 $query->whereNull('assignment.vehicle_id')->orWhere('assignment.vehicle_id', $vehicleId);
             })
@@ -113,8 +151,31 @@ final class PromotionRuntimeService implements JobPromotionHandlerInterface
                 'offer.paid_quantity', 'offer.reward_quantity', 'qualifying.code as qualifying_item_code',
                 'qualifying.name as qualifying_item_name', 'reward.code as reward_item_code',
                 'reward.name as reward_item_name']);
-        $offerRows = $assignments->map(function ($assignment) use ($tenantId): array {
-            $progress = $this->progress($tenantId, $assignment);
+
+        $assignmentIds = $assignments->pluck('id')->all();
+        $qualifyingByAssignment = $assignmentIds === []
+            ? collect()
+            : DB::table('promotion_qualification_events')
+                ->where('tenant_id', $tenantId)
+                ->whereIn('offer_assignment_id', $assignmentIds)
+                ->get(['offer_assignment_id', 'quantity'])
+                ->groupBy('offer_assignment_id')
+                ->map(fn ($group): string => $this->math->sum($group->pluck('quantity')));
+        $redeemedByAssignment = $assignmentIds === []
+            ? collect()
+            : DB::table('promotion_redemption_events')
+                ->where('tenant_id', $tenantId)
+                ->whereIn('offer_assignment_id', $assignmentIds)
+                ->get(['offer_assignment_id', 'quantity'])
+                ->groupBy('offer_assignment_id')
+                ->map(fn ($group): string => $this->math->sum($group->pluck('quantity')));
+
+        $offerRows = $assignments->map(function ($assignment) use ($qualifyingByAssignment, $redeemedByAssignment): array {
+            $progress = $this->progressFromQuantities(
+                $assignment,
+                $qualifyingByAssignment->get($assignment->id, self::ZERO),
+                $redeemedByAssignment->get($assignment->id, self::ZERO),
+            );
 
             return array_merge((array) $assignment, $progress, [
                 'qualifying_item' => ['id' => (int) $assignment->qualifying_item_id,
@@ -137,7 +198,16 @@ final class PromotionRuntimeService implements JobPromotionHandlerInterface
             ->where(fn ($query) => $query->whereNull('ends_on')->orWhere('ends_on', '>=', $today))
             ->pluck('offer_id');
         $unassignedOffers = DB::table('promotion_offers as offer')
-            ->join('items as qualifying', 'qualifying.id', '=', 'offer.qualifying_item_id')
+            ->join('items as qualifying', function ($join) use ($tenantId): void {
+                $join->on('qualifying.id', '=', 'offer.qualifying_item_id')
+                    ->where('qualifying.tenant_id', '=', $tenantId)
+                    ->whereNull('qualifying.deleted_at');
+            })
+            ->join('items as reward', function ($join) use ($tenantId): void {
+                $join->on('reward.id', '=', 'offer.reward_item_id')
+                    ->where('reward.tenant_id', '=', $tenantId)
+                    ->whereNull('reward.deleted_at');
+            })
             ->where('offer.tenant_id', $tenantId)
             ->where('offer.status', PromotionStatus::Active->value)
             ->where('offer.starts_on', '<=', $today)
@@ -147,7 +217,7 @@ final class PromotionRuntimeService implements JobPromotionHandlerInterface
             ->orderBy('offer.name')->get(['offer.id', 'offer.name', 'offer.count_scope',
                 'qualifying.code as paid_item_code', 'qualifying.name as paid_item_name']);
 
-        $cardDesigns = DB::table('promotion_card_templates as template')
+        $designTemplates = DB::table('promotion_card_templates as template')
             ->where('template.tenant_id', $tenantId)
             ->where('template.status', PromotionStatus::Active->value)
             ->where('template.starts_on', '<=', $today)->where('template.ends_on', '>=', $today)
@@ -155,22 +225,41 @@ final class PromotionRuntimeService implements JobPromotionHandlerInterface
             ->whereExists(fn ($query) => $query->selectRaw('1')->from('promotion_card_benefits as benefit')
                 ->whereColumn('benefit.template_id', 'template.id')->where('benefit.tenant_id', $tenantId))
             ->orderBy('template.name')
-            ->get(['template.id', 'template.name', 'template.ends_on'])
-            ->filter(function ($template) use ($tenantId, $organizationUnitId, $vehicleId, $today): bool {
-                $earnedOffers = DB::table('promotion_card_benefits as benefit')
-                    ->join('promotion_offers as offer', 'offer.id', '=', 'benefit.offer_id')
-                    ->where('benefit.tenant_id', $tenantId)->where('benefit.template_id', $template->id)
-                    ->where('benefit.kind', PromotionBenefitKind::Earned->value)
-                    ->get(['offer.id', 'offer.status', 'offer.starts_on', 'offer.ends_on', 'offer.organization_unit_id']);
+            ->get(['template.id', 'template.name', 'template.ends_on']);
+
+        $designTemplateIds = $designTemplates->pluck('id')->all();
+        $earnedOffersByTemplate = $designTemplateIds === []
+            ? collect()
+            : DB::table('promotion_card_benefits as benefit')
+                ->join('promotion_offers as offer', 'offer.id', '=', 'benefit.offer_id')
+                ->where('benefit.tenant_id', $tenantId)
+                ->where('offer.tenant_id', $tenantId)
+                ->whereIn('benefit.template_id', $designTemplateIds)
+                ->where('benefit.kind', PromotionBenefitKind::Earned->value)
+                ->get(['benefit.template_id', 'offer.id', 'offer.status', 'offer.starts_on', 'offer.ends_on', 'offer.organization_unit_id'])
+                ->groupBy('template_id');
+
+        $earnedOfferIds = $earnedOffersByTemplate->flatten(1)->pluck('id')->unique()->values()->all();
+        $blockedVehicleOfferIds = $earnedOfferIds === []
+            ? []
+            : DB::table('promotion_offer_assignments')
+                ->where('tenant_id', $tenantId)
+                ->whereIn('offer_id', $earnedOfferIds)
+                ->where('vehicle_id', $vehicleId)
+                ->whereIn('status', [PromotionStatus::Active->value, PromotionStatus::Paused->value])
+                ->where(fn ($query) => $query->whereNull('ends_on')->orWhere('ends_on', '>=', $today))
+                ->pluck('offer_id')
+                ->flip()
+                ->all();
+
+        $cardDesigns = $designTemplates
+            ->filter(function ($template) use ($earnedOffersByTemplate, $blockedVehicleOfferIds, $organizationUnitId, $today): bool {
+                $earnedOffers = $earnedOffersByTemplate->get($template->id, collect());
                 foreach ($earnedOffers as $offer) {
                     if ($offer->status !== PromotionStatus::Active->value || $offer->starts_on > $today
                         || ($offer->ends_on !== null && $offer->ends_on < $today)
                         || ($offer->organization_unit_id !== null && (int) $offer->organization_unit_id !== $organizationUnitId)
-                        || DB::table('promotion_offer_assignments')->where('tenant_id', $tenantId)
-                            ->where('offer_id', $offer->id)->where('vehicle_id', $vehicleId)
-                            ->whereIn('status', [PromotionStatus::Active->value, PromotionStatus::Paused->value])
-                            ->where(fn ($query) => $query->whereNull('ends_on')->orWhere('ends_on', '>=', $today))
-                            ->exists()) {
+                        || isset($blockedVehicleOfferIds[$offer->id])) {
                         return false;
                     }
                 }
@@ -586,6 +675,12 @@ final class PromotionRuntimeService implements JobPromotionHandlerInterface
         $qualifying = $this->math->sum(DB::table('promotion_qualification_events')
             ->where('tenant_id', $tenantId)->where('offer_assignment_id', $assignment->id)->pluck('quantity'));
         $redeemed = $this->redemptionQuantity($tenantId, null, null, (int) $assignment->id);
+
+        return $this->progressFromQuantities($assignment, $qualifying, $redeemed);
+    }
+
+    private function progressFromQuantities(object $assignment, string $qualifying, string $redeemed): array
+    {
         if ($assignment->card_id !== null) {
             $threshold = $this->math->normalize((string) $assignment->paid_quantity);
             $earned = $this->math->compare($qualifying, $threshold) >= 0

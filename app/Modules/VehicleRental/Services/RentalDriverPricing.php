@@ -34,19 +34,32 @@ final class RentalDriverPricing
             return ['amount' => $this->math->mul($rate, $days), 'formula' => "{$days} days × {$rate}/day", 'days' => $days, 'daily_rate' => $rate];
         }
 
-        $total = '0.000000';
-        $segments = [];
-        for ($cursor = $from; $cursor->lessThan($end); $cursor = $next) {
-            $month = $cursor->startOfMonth();
-            $next = $month->addMonth()->min($end);
-            $days = (int) $cursor->diffInDays($next);
-            $denominator = $month->daysInMonth;
-            $before = $this->math->div($this->math->mul($rate, (int) $month->diffInDays($cursor)), $denominator);
-            $through = $this->math->div($this->math->mul($rate, (int) $month->diffInDays($next)), $denominator);
-            $total = $this->math->add($total, $this->math->sub($through, $before));
-            $segments[] = $month->format('M Y')." {$days}/{$denominator} days";
+        $anchor = $agreement->starts_on !== null
+            ? CarbonImmutable::createFromFormat('!Y-m-d', $agreement->starts_on->format('Y-m-d'), $from->getTimezone())->startOfDay()
+            : $from;
+        $offset = ($from->year - $anchor->year) * 12 + $from->month - $anchor->month;
+        if ($anchor->addMonthsNoOverflow($offset)->greaterThan($from)) {
+            $offset--;
         }
 
-        return ['amount' => $total, 'formula' => $rate.'/month × ('.implode(' + ', $segments).')'];
+        $total = '0.000000';
+        $segments = [];
+        while (($cycleStart = $anchor->addMonthsNoOverflow($offset))->lessThan($end)) {
+            $cycleEnd = $anchor->addMonthsNoOverflow(++$offset);
+            $segFrom = $cycleStart->max($from);
+            $segEnd = $cycleEnd->min($end);
+            $days = (int) $segFrom->diffInDays($segEnd);
+            $denominator = (int) $cycleStart->diffInDays($cycleEnd);
+            $before = $this->math->div($this->math->mul($rate, (int) $cycleStart->diffInDays($segFrom)), $denominator);
+            $through = $this->math->div($this->math->mul($rate, (int) $cycleStart->diffInDays($segEnd)), $denominator);
+            $total = $this->math->add($total, $this->math->sub($through, $before));
+            $segments[] = "{$days}/{$denominator} days (".$segFrom->toDateString().' to '.$segEnd->subDay()->toDateString().')';
+        }
+
+        $formula = count($segments) > 4
+            ? "{$rate} per agreement month across ".count($segments).' billing periods'
+            : $rate.'/month × ('.implode(' + ', $segments).')';
+
+        return ['amount' => $total, 'formula' => $formula];
     }
 }

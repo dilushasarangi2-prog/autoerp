@@ -76,7 +76,12 @@ final class AgreementAdjustmentResource extends JsonResource
             ] : null),
             'driver_employee' => $this->whenLoaded('driverEmployee', fn () => $this->driverEmployee ? [
                 'id' => $this->driverEmployee->id,
-                'name' => $this->driverEmployee->name ?? 'Driver',
+                'name' => $this->driverEmployee->display_name
+                    ?: (trim(implode(' ', array_filter([
+                        $this->driverEmployee->first_name,
+                        $this->driverEmployee->middle_name,
+                        $this->driverEmployee->last_name,
+                    ]))) ?: 'Driver'),
             ] : null),
             'incident' => $this->whenLoaded('incident', fn () => $this->incident ? [
                 'id' => $this->incident->id,

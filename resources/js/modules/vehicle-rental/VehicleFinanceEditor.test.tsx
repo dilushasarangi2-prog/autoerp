@@ -65,7 +65,7 @@ beforeEach(() => {
 });
 
 describe('VehicleFinanceEditor', () => {
-    it('calculates maturity on the selected installment calendar', () => {
+    it('calculates maturity on the selected installment calendar', async () => {
         render(<VehicleFinanceEditor onSaved={vi.fn()} onCancel={vi.fn()} />);
 
         fireEvent.change(screen.getByLabelText('Finance Start Date'), { target: { value: '2026-01-31T00:00' } });
@@ -79,7 +79,9 @@ describe('VehicleFinanceEditor', () => {
         fireEvent.change(screen.getByLabelText('Installment Count'), { target: { value: '2' } });
         expect(screen.getByLabelText('Maturity Date')).toHaveValue('2026-03-15T00:00');
         fireEvent.click(screen.getByRole('button', { name: 'Use suggested maturity' }));
-        expect(screen.getByLabelText('Maturity Date')).toHaveValue('2026-02-14T00:00');
+        await waitFor(() => {
+            expect(screen.getByLabelText('Maturity Date')).toHaveValue('2026-02-14T00:00');
+        });
     });
 
     it('creates a vehicle finance agreement with controlled lookups', async () => {

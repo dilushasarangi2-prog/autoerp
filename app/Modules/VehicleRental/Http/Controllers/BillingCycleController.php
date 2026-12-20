@@ -196,7 +196,7 @@ final class BillingCycleController
             $request->context(),
             $cycle,
             $request->validated('line_choices', []),
-            $request->safe()->only(['finalization_mode', 'invoice_date', 'due_date']),
+            $request->safe()->only(['finalization_mode', 'invoice_date', 'due_date', 'notes']),
         );
 
         return response()->json(['data' => $preview]);

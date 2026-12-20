@@ -40,6 +40,7 @@ use Modules\VehicleRental\Models\RentalIncident;
 use Modules\VehicleRental\Models\RunningChart;
 use Modules\VehicleRental\Models\VehicleUse;
 use Modules\VehicleRental\Services\RentalAuthorization;
+use Modules\VehicleRental\Services\RentalCalendar;
 use Modules\VehicleRental\Services\RentalInvoiceQuery;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
@@ -50,6 +51,7 @@ final class AgreementAdjustmentController
     public function __construct(
         private readonly RentalAuthorization $authorization,
         private readonly RentalInvoiceQuery $documents,
+        private readonly RentalCalendar $calendar,
     ) {}
 
     public function index(AgreementAdjustmentRequest $request): AnonymousResourceCollection
@@ -149,10 +151,15 @@ final class AgreementAdjustmentController
         }
 
         if ($request->filled('search')) {
-            $term = '%'.trim((string) $request->query('search')).'%';
-            $query->where(function ($q) use ($term): void {
+            $rawSearch = trim((string) $request->query('search'));
+            $term = '%'.$rawSearch.'%';
+            $parsedId = preg_match('/\AADJ-0*(\d+)\z/i', $rawSearch, $matches) ? (int) $matches[1] : null;
+            $query->where(function ($q) use ($term, $parsedId): void {
                 $q->where('reason', 'like', $term)
                     ->orWhere('id', 'like', $term);
+                if ($parsedId !== null && $parsedId > 0) {
+                    $q->orWhere('id', $parsedId);
+                }
             });
         }
 
@@ -310,7 +317,7 @@ final class AgreementAdjustmentController
                 ->findOrFail((int) $data['invoice_id']);
         }
 
-        $defaultDate = $this->resolveDefaultBusinessDate($data, $chart, $incident, $customerAg, $ownerAg);
+        $defaultDate = $this->resolveDefaultBusinessDate($context, $data, $chart, $incident, $customerAg, $ownerAg);
 
         if ($partyScope === AgreementAdjustmentPartyScope::Both) {
             $customerSpec = $this->resolveSideSpec($data, 'customer');
@@ -494,6 +501,7 @@ final class AgreementAdjustmentController
     }
 
     private function resolveDefaultBusinessDate(
+        AgreementContext $context,
         array $data,
         ?RunningChart $chart,
         ?RentalIncident $incident,
@@ -504,13 +512,13 @@ final class AgreementAdjustmentController
             return (string) $data['business_date'];
         }
         if ($chart !== null) {
-            return $chart->starts_at->toDateString();
+            return $this->calendar->civilDate($context, $chart->starts_at);
         }
         if ($incident !== null && $incident->occurred_on !== null) {
             return $incident->occurred_on->toDateString();
         }
 
-        $today = now()->toDateString();
+        $today = $this->calendar->today($context)->toDateString();
         $agreement = $customerAg ?? $ownerAg;
         if ($agreement !== null) {
             $startsOn = $agreement->starts_on?->toDateString();

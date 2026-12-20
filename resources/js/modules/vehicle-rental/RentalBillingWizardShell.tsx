@@ -348,6 +348,7 @@ interface QueuedAdjustmentsPanelProps {
     disabled?: boolean;
     attachedCharts?: Array<{ id: number; reference: string; entry_type?: string | null; customer_agreement_id?: number | null; owner_agreement_id?: number | null }>;
     pairedAgreementId?: number | null;
+    pairedAgreements?: agreementApi.PairedAgreementSummary[];
     onAdjustmentsChanged: () => void;
 }
 
@@ -359,12 +360,14 @@ export function WizardQueuedAdjustmentsSection({
     disabled = false,
     attachedCharts = [],
     pairedAgreementId = null,
+    pairedAgreements = [],
     onAdjustmentsChanged,
 }: QueuedAdjustmentsPanelProps) {
     const isCustomer = kind === AgreementKind.Customer;
     const [showForm, setShowForm] = useState(false);
     const [partyScope, setPartyScope] = useState<'single' | 'both'>('single');
     const [selectedChartId, setSelectedChartId] = useState('');
+    const [selectedPairedAgreementId, setSelectedPairedAgreementId] = useState('');
     const [businessDate, setBusinessDate] = useState('');
     const [adjType, setAdjType] = useState<'credit_note' | 'debit_note'>('credit_note');
     const [adjCategory, setAdjCategory] = useState('downtime_compensation');
@@ -382,13 +385,21 @@ export function WizardQueuedAdjustmentsSection({
     const selectedChart = attachedCharts.find(c => String(c.id) === selectedChartId);
     const chartPairedId = (chart?: { customer_agreement_id?: number | null; owner_agreement_id?: number | null }) =>
         chart ? (isCustomer ? chart.owner_agreement_id : chart.customer_agreement_id) ?? null : null;
+    const fallbackPairedOptions = pairedAgreements.length > 0
+        ? pairedAgreements
+        : (pairedAgreementId ? [{ id: pairedAgreementId, reference: `Agreement #${pairedAgreementId}`, party_name: isCustomer ? 'Owner' : 'Customer' }] : []);
+    const validSelectedPaired = fallbackPairedOptions.some(pa => String(pa.id) === selectedPairedAgreementId);
+    const chosenManualPairedId = validSelectedPaired
+        ? Number(selectedPairedAgreementId)
+        : (fallbackPairedOptions[0]?.id ?? null);
     const effectivePairedAgreementId = selectedChart
         ? chartPairedId(selectedChart)
-        : (pairedAgreementId ?? chartPairedId(attachedCharts.find(c => (!c.entry_type || c.entry_type === 'combined') && chartPairedId(c))));
+        : (chosenManualPairedId ?? chartPairedId(attachedCharts.find(c => (!c.entry_type || c.entry_type === 'combined') && chartPairedId(c))));
     const selectedChartSupportsBoth = selectedChart
         ? (!selectedChart.entry_type || selectedChart.entry_type === 'combined') && Boolean(chartPairedId(selectedChart))
-        : attachedCharts.some(c => (!c.entry_type || c.entry_type === 'combined') && Boolean(chartPairedId(c) ?? pairedAgreementId));
-    const hasCombinedOption = Boolean(effectivePairedAgreementId) && (attachedCharts.length === 0 || selectedChartSupportsBoth);
+        : (fallbackPairedOptions.length > 0
+            || attachedCharts.some(c => (!c.entry_type || c.entry_type === 'combined') && Boolean(chartPairedId(c))));
+    const hasCombinedOption = Boolean(effectivePairedAgreementId) && selectedChartSupportsBoth;
     const effectivePartyScope = partyScope === 'both' && hasCombinedOption ? 'both' : 'single';
 
     async function handleQueue(e: React.FormEvent) {
@@ -434,6 +445,7 @@ export function WizardQueuedAdjustmentsSection({
             setShowForm(false);
             setPartyScope('single');
             setSelectedChartId('');
+            setSelectedPairedAgreementId('');
             setBusinessDate('');
             setAdjAmount('');
             setAdjReason('');
@@ -497,6 +509,17 @@ export function WizardQueuedAdjustmentsSection({
                                         { value: 'single', label: isCustomer ? 'Customer Only' : 'Owner Only' },
                                         { value: 'both', label: 'Both Customer & Owner' },
                                     ]}
+                                />
+                            )}
+                            {effectivePartyScope === 'both' && !selectedChart && fallbackPairedOptions.length > 1 && (
+                                <Select
+                                    label={isCustomer ? 'Paired Owner Agreement' : 'Paired Customer Agreement'}
+                                    value={String(effectivePairedAgreementId ?? '')}
+                                    onChange={e => setSelectedPairedAgreementId(e.target.value)}
+                                    options={fallbackPairedOptions.map(pa => ({
+                                        value: String(pa.id),
+                                        label: `${pa.reference} · ${pa.party_name}${pa.vehicle_numbers?.length ? ` (${pa.vehicle_numbers.join(', ')})` : ''}`,
+                                    }))}
                                 />
                             )}
                             {attachedCharts.length > 0 && (

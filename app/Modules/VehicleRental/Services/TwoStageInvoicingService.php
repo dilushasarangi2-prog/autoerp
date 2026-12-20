@@ -214,6 +214,7 @@ final class TwoStageInvoicingService
             }
 
             $rawBillingMode = (string) ($input['billing_mode'] ?? 'without_running_chart');
+            $isAutoMode = $rawBillingMode === 'auto';
             $billingMode = match ($rawBillingMode) {
                 'with_running_chart' => BillingCycleMode::WithRunningChart,
                 default => BillingCycleMode::WithoutRunningChart,
@@ -304,9 +305,13 @@ final class TwoStageInvoicingService
                 $sourceType = 'vehicle_rental_billing_cycle';
                 $itemization = $this->buildStage1Lines($context, $agreement, $cycle, $baseRent, $sourceType, $cycle->id);
                 $itemization['referenceFields'][] = ['label' => 'Invoice Mode', 'value' => 'Provisional base rent'];
+                $provisionalNotes = trim((string) ($cycle->notes ?? ''));
+                $stage1Notes = $provisionalNotes !== ''
+                    ? 'Provisional base rent for '.$cycle->cycle_number."\n".$provisionalNotes
+                    : 'Provisional base rent for '.$cycle->cycle_number;
                 $source = $this->prepareCycleDocument(
                     $kind, $context, $agreement, $cycle, $input, $sourceType, $baseRent, $itemization,
-                    'Provisional base rent for '.$cycle->cycle_number, false, new Collection, includeCharts: false,
+                    $stage1Notes, false, new Collection, includeCharts: false,
                 );
                 $invoice = $this->invoiceService->create($source);
                 $cycle->initial_invoice_id = $invoice->id;
@@ -316,7 +321,27 @@ final class TwoStageInvoicingService
                 $cycle->save();
             }
 
-            return $cycle->load(['customerAgreement', 'ownerAgreement', 'initialInvoice']);
+            if ($isAutoMode) {
+                $eligibleIds = collect($this->getCandidateRunningCharts($context, $cycle->id))
+                    ->filter(fn (array $chart): bool => empty($chart['billing_blocker']))
+                    ->pluck('id')
+                    ->map(fn ($id): int => (int) $id)
+                    ->values()
+                    ->all();
+                if ($eligibleIds !== []) {
+                    $cycle = $this->attachRunningCharts($context, $cycle->id, $eligibleIds, (int) $cycle->row_version);
+                }
+            }
+
+            return $cycle->load([
+                'customerAgreement',
+                'ownerAgreement',
+                'initialInvoice',
+                'charts.runningChart.vehicleUse',
+                'charts.vehicle',
+                'items.vehicle',
+                'items.driver',
+            ]);
         });
     }
 
@@ -683,8 +708,13 @@ final class TwoStageInvoicingService
 
             $this->recalculateCycleTotals($cycle);
 
-            $cycle->status = BillingCycleStatus::Stage2Attached;
-            $cycle->billing_mode = BillingCycleMode::WithRunningChart;
+            $hasCharts = $charts->isNotEmpty();
+            $cycle->status = $hasCharts
+                ? BillingCycleStatus::Stage2Attached
+                : ($cycle->initial_invoice_id !== null ? BillingCycleStatus::Stage1Generated : BillingCycleStatus::Draft);
+            $cycle->billing_mode = $hasCharts
+                ? BillingCycleMode::WithRunningChart
+                : BillingCycleMode::WithoutRunningChart;
             $cycle->row_version += 1;
             $cycle->save();
 
@@ -862,8 +892,9 @@ final class TwoStageInvoicingService
         $agreement = $cycle->customerAgreement ?? $cycle->ownerAgreement;
         if ($cycle->status !== BillingCycleStatus::Finalized) {
             if ($kind === AgreementKind::Customer) {
-                $unattachedChartCount = $this->periodRunningCharts($context, $cycle)
-                    ->whereKeyNot($cycle->charts->pluck('running_chart_id')->all())->count();
+                $unattachedChartCount = collect($this->getCandidateRunningCharts($context, $cycle->id))
+                    ->filter(fn (array $chart): bool => empty($chart['billing_blocker']) && ! $chart['is_attached'])
+                    ->count();
             }
             $previewDate = (string) ($documentOptions['invoice_date'] ?? $this->calendar->today($context)->toDateString());
             [$review, $adjustments, $overtime, $recoveries] = $this->reviewCycle($cycle, $this->openAgreementAdjustments($cycle, $previewDate)->get(), $choices,
@@ -904,15 +935,37 @@ final class TwoStageInvoicingService
             ->forContext($context->tenantId, $context->organizationUnitId)
             ->where($foreignKey, $agreementId)
             ->where('starts_at', '<', $untilInstant)
-            ->where(function ($q) use ($fromInstant) {
-                $q->whereNull('ends_at')
-                    ->orWhere('ends_at', '>=', $fromInstant)
-                    ->orWhere('returned_at', '>=', $fromInstant);
+            ->where(function (Builder $q) use ($fromInstant): void {
+                $q->where(fn (Builder $r) => $r->whereNotNull('returned_at')->where('returned_at', '>=', $fromInstant))
+                    ->orWhere(fn (Builder $e) => $e->whereNull('returned_at')
+                        ->where(fn (Builder $open) => $open->whereNull('ends_at')->orWhere('ends_at', '>=', $fromInstant)));
             })
             ->where('status', '!=', VehicleUseStatus::Cancelled->value)
-            ->with(['vehicle.make', 'vehicle.model'])
+            ->with(['vehicle.make', 'vehicle.model', 'ownerAgreement.supplier', 'customerAgreement.customer'])
             ->orderBy('starts_at')
             ->get();
+
+        $pairedAgreements = [];
+        foreach ($uses as $use) {
+            $pairedId = $kind === AgreementKind::Customer ? $use->owner_agreement_id : $use->customer_agreement_id;
+            if ($pairedId === null) {
+                continue;
+            }
+            $pairedAgreement = $kind === AgreementKind::Customer ? $use->ownerAgreement : $use->customerAgreement;
+            $pairedParty = $kind === AgreementKind::Customer ? $pairedAgreement?->supplier : $pairedAgreement?->customer;
+            $regNo = $use->vehicle?->registration_number ?? $use->vehicle?->vehicle_number;
+            if (! isset($pairedAgreements[$pairedId])) {
+                $pairedAgreements[$pairedId] = [
+                    'id' => (int) $pairedId,
+                    'reference' => $pairedAgreement?->reference ?? ("Agreement #{$pairedId}"),
+                    'party_name' => $pairedParty?->name ?? ($kind === AgreementKind::Customer ? 'Owner' : 'Customer'),
+                    'vehicle_numbers' => [],
+                ];
+            }
+            if ($regNo !== null && $regNo !== '' && ! in_array($regNo, $pairedAgreements[$pairedId]['vehicle_numbers'], true)) {
+                $pairedAgreements[$pairedId]['vehicle_numbers'][] = $regNo;
+            }
+        }
 
         $totalCustodyDays = 0;
         $custodyMap = [];
@@ -1375,6 +1428,22 @@ final class TwoStageInvoicingService
             ])
             ->all();
 
+        $previewExpenseAllocations = $recoveries->map(fn (RentalExpenseAllocation $alloc): array => [
+            'id' => $alloc->id,
+            'allocation_type' => $alloc->allocation_type->value,
+            'allocation_type_label' => $alloc->allocation_type->label(),
+            'expense_number' => $alloc->expense?->expense_number ?? ('EXP-'.$alloc->expense_id),
+            'expense_type' => $alloc->expense?->expense_type?->label() ?? 'Expense',
+            'expense_date' => $alloc->expense?->expense_date?->toDateString(),
+            'running_chart_id' => $alloc->expense?->running_chart_id,
+            'vehicle_number' => $alloc->expense?->vehicle?->registration_number ?? $alloc->expense?->vehicle?->vehicle_number,
+            'net_amount' => (string) $alloc->net_amount,
+            'markup_amount' => (string) ($alloc->markup_amount ?? '0.000000'),
+            'tax_amount' => (string) ($alloc->tax_amount ?? '0.000000'),
+            'recoverable_amount' => $this->math->add((string) $alloc->net_amount, (string) ($alloc->markup_amount ?? '0.000000'), 6),
+            'total_amount' => (string) $alloc->total_amount,
+        ])->values()->all();
+
         return [
             'cycle_id' => $cycle->id,
             'cycle_number' => $cycle->cycle_number,
@@ -1416,6 +1485,8 @@ final class TwoStageInvoicingService
             'driver_attributions' => $driverAttributions,
             'line_items' => $lineItems,
             'reassignments' => $reassignments,
+            'expense_allocations' => $previewExpenseAllocations,
+            'paired_agreements' => array_values($pairedAgreements),
         ];
     }
 
@@ -1739,6 +1810,13 @@ final class TwoStageInvoicingService
                 throw new ConflictHttpException('The invoice review changed. Review the latest document totals before finalizing.');
             }
 
+            $finalizeNotes = trim((string) ($data['notes'] ?? ''));
+            if ($finalizeNotes !== '' && $finalizeNotes !== trim((string) ($cycle->notes ?? ''))) {
+                $cycle->notes = trim(implode("\n", array_filter([
+                    trim((string) ($cycle->notes ?? '')),
+                    $finalizeNotes,
+                ])));
+            }
             $notes = $review->auditNotes();
             if ($notes !== '') {
                 $cycle->notes = trim(($cycle->notes ?? '')."\n".$notes);
@@ -1905,7 +1983,8 @@ final class TwoStageInvoicingService
         $timezone = $this->calendar->timezone($context);
 
         $driverAmount = $this->math->sum($cycle->items
-            ->filter(fn ($it) => in_array($it->category, [BillingCycleItemCategory::DriverSalary, BillingCycleItemCategory::DriverAllowance], true))
+            ->filter(fn ($it) => $it->item_type === BillingCycleItemType::Addition
+                && in_array($it->category, [BillingCycleItemCategory::DriverSalary, BillingCycleItemCategory::DriverAllowance], true))
             ->pluck('amount'));
         $documents = collect($cycle->finalInvoice !== null
             ? [$cycle->finalInvoice]
@@ -2417,12 +2496,19 @@ final class TwoStageInvoicingService
             default => 'Rental invoice',
         };
         $itemization['referenceFields'][] = ['label' => 'Invoice Mode', 'value' => $documentMode];
+        $userNotes = collect([
+            trim((string) ($cycle->notes ?? '')),
+            trim((string) ($input['notes'] ?? '')),
+        ])->filter()->unique()->implode("\n");
         $notes = match (true) {
             $isCredit => 'Supplementary Rental Credit · '.$cycle->cycle_number,
             $consolidated => 'Consolidated Rental Invoice · '.$cycle->cycle_number,
             $initial !== null => 'Supplementary Rental Invoice · '.$cycle->cycle_number,
             default => 'Rental Invoice · '.$cycle->cycle_number,
         };
+        if ($userNotes !== '') {
+            $notes .= "\n".$userNotes;
+        }
 
         return $this->prepareCycleDocument($kind, $context, $agreement, $cycle, $input, $sourceType, $amount, $itemization, $notes, $isCredit, $adjustments, $recoveries);
     }
@@ -2444,6 +2530,7 @@ final class TwoStageInvoicingService
             'due_date' => $source->dueDate,
             'period_from' => $source->supplyPeriodStart,
             'period_until' => $source->supplyPeriodEnd,
+            'notes' => $source->notes,
             'references' => $source->purchaserReferenceFields,
             'charges' => $this->math->sum(array_map(fn (InvoiceLineData $line): string => $this->math->mul($line->quantity, $line->unitPrice), $source->lines)),
             'line_allowances' => $this->math->sum(array_column($source->lines, 'discountAmount')),

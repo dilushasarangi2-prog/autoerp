@@ -293,10 +293,11 @@ export function OwnerSettlementModal({
             setError(toApiError(new Error('Please select an owner agreement first.')));
             return;
         }
-        setActiveStep(targetStep);
         if (targetStep > 1 && (!review || !reviewIsCurrent)) {
-            await fetchPreview();
+            const nextReview = await fetchPreview();
+            if (!nextReview) return;
         }
+        setActiveStep(targetStep);
     }
 
     async function handleSubmit(e: React.FormEvent) {
@@ -716,10 +717,13 @@ export function OwnerSettlementModal({
                                         customer_agreement_id: c.customer_agreement_id ?? null,
                                         owner_agreement_id: activeAgreementId,
                                     }))}
+                                    pairedAgreements={review?.paired_agreements ?? []}
                                     pairedAgreementId={
-                                        (review?.charts ?? [])
+                                        review?.paired_agreements?.[0]?.id
+                                        ?? (review?.charts ?? [])
                                             .map(c => c.customer_agreement_id)
-                                            .find((id): id is number => Boolean(id)) ?? null
+                                            .find((id): id is number => Boolean(id))
+                                        ?? null
                                     }
                                     disabled={submitting}
                                     onAdjustmentsChanged={() => {
@@ -833,6 +837,16 @@ export function OwnerSettlementModal({
                                     disabled={submitting}
                                 />
                             </div>
+
+                            <Textarea
+                                label="Bill Notes (Optional)"
+                                rows={2}
+                                value={notes}
+                                onChange={e => { setNotes(e.target.value); setReviewIsCurrent(false); }}
+                                placeholder="Optional settlement remarks or payment instructions..."
+                                maxLength={1000}
+                                disabled={submitting || previewLoading}
+                            />
 
                             {review && (
                                 <section className="space-y-3 rounded-xl border border-slate-200 p-4" aria-label="Bill breakdown">

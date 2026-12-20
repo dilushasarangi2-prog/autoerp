@@ -6,7 +6,7 @@
  * Phone: +94713525253
  */
 
-import { useState, type FormEvent } from 'react';
+import { useCallback, useState, type FormEvent } from 'react';
 import { Button } from '@/shared/components/Button';
 import { Input } from '@/shared/components/Input';
 import { Select } from '@/shared/components/Select';
@@ -35,6 +35,11 @@ const employees = (params: LookupLoadParams) => requestLookup<Record<string, unk
 
 const EXPENSE_DECIMAL = /^(?:0|[1-9]\d{0,13})(?:\.\d{1,6})?$/;
 
+const searchVehicleUses = (params: LookupLoadParams) => listVehicleUseRegister({ search: params.search }, params.page, params.signal).then(res => ({
+    ...res,
+    data: res.data.map(u => ({ id: u.id, name: `${u.vehicle.label} (${u.customer_agreement?.reference ?? u.owner_agreement?.reference ?? 'Use'})` })),
+}));
+
 export function RentalExpenseEditor({
     expense,
     onSaved,
@@ -62,6 +67,14 @@ export function RentalExpenseEditor({
 
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<ApiError | null>(null);
+
+    const searchChartsForUse = useCallback(
+        (params: LookupLoadParams) => listChartRegister({ search: params.search, vehicle_use_id: vehicleUse?.id }, params.page, params.signal).then(res => ({
+            ...res,
+            data: res.data.map(c => ({ id: c.id, name: `${c.reference} (${c.starts_at.slice(0, 10)})` })),
+        })),
+        [vehicleUse?.id],
+    );
 
     const validNet = EXPENSE_DECIMAL.test(netAmount.trim()) && compareDecimalStrings(netAmount, '0.01') >= 0;
     const validTax = !taxAmount.trim() || EXPENSE_DECIMAL.test(taxAmount.trim());
@@ -206,7 +219,7 @@ export function RentalExpenseEditor({
             </div>
 
             <p className="text-sm text-slate-600" aria-live="polite">
-                Gross amount is net amount plus tax{gross ? ` = ${currency?.code ?? currency?.name ?? ''} ${gross}` : ''}. Enter the tax shown on the expense receipt.
+                Gross amount is net amount plus tax{gross ? ` = ${currency?.code ?? currency?.name ?? ''} ${gross}` : ''}. Enter the tax shown on the expense receipt; customer recoveries bill Net + Markup under the customer&apos;s tax rules.
             </p>
             {!expense && <p className="text-sm text-slate-600">Expense date starts at today in this workspace. The system assigns an expense number on save if you leave it blank.</p>}
 
@@ -234,10 +247,7 @@ export function RentalExpenseEditor({
                             setVehicleUse(next);
                             if (!next) setRunningChart(null);
                         }}
-                        search={params => listVehicleUseRegister({ search: params.search }, params.page, params.signal).then(res => ({
-                            ...res,
-                            data: res.data.map(u => ({ id: u.id, name: `${u.vehicle.label} (${u.customer_agreement?.reference ?? u.owner_agreement?.reference ?? 'Use'})` })),
-                        }))}
+                        search={searchVehicleUses}
                         error={error?.fields.vehicle_use_id?.[0]}
                         loadOnOpen
                         minSearchLength={0}
@@ -246,10 +256,7 @@ export function RentalExpenseEditor({
                         label="Running Chart (Optional)"
                         value={runningChart}
                         onChange={setRunningChart}
-                        search={params => listChartRegister({ search: params.search, vehicle_use_id: vehicleUse?.id }, params.page, params.signal).then(res => ({
-                            ...res,
-                            data: res.data.map(c => ({ id: c.id, name: `${c.reference} (${c.starts_at.slice(0, 10)})` })),
-                        }))}
+                        search={searchChartsForUse}
                         error={error?.fields.running_chart_id?.[0]}
                         loadOnOpen
                         minSearchLength={0}

@@ -16,8 +16,9 @@ import { toApiError, type ApiError } from '@/shared/api/apiError';
 import type { NamedResource } from '@/shared/types/common';
 import { businessDateInputValue } from '@/shared/utils/businessDate';
 import { isPositiveDecimal } from '@/shared/utils/decimal';
-import { searchCustomerAgreements } from './agreementApi';
-import { formatQuantityWithUnit, trimDecimalTrailingZeros } from './billingPresentation';
+import { AgreementKind } from './agreements';
+import * as agreementApi from './agreementApi';
+import { computeSafeBillingPeriod, formatQuantityWithUnit, trimDecimalTrailingZeros } from './billingPresentation';
 import {
     RentalBillingPreviewDocumentCard,
     RentalBillingPreviewShell,
@@ -119,6 +120,34 @@ export function RentalQuotationPreviewModal({
         });
     }, [abort, open, initialAgreementId, initialAgreementReference, startOfMonth, today]);
 
+    useEffect(() => {
+        if (
+            !open
+            || initialCycleId
+            || !activeAgreementId
+            || !Object.hasOwn(agreementApi, 'getAgreement')
+            || typeof agreementApi.getAgreement !== 'function'
+        ) {
+            return;
+        }
+        let active = true;
+        Promise.resolve(agreementApi.getAgreement(AgreementKind.Customer, activeAgreementId))
+            .then(ag => {
+                if (!active || !ag) return;
+                const safe = computeSafeBillingPeriod({
+                    startsOn: ag.starts_on,
+                    endsOn: ag.ends_on,
+                    today,
+                });
+                setPeriodFrom(safe.from);
+                setPeriodUntil(safe.until);
+            })
+            .catch(() => {
+                // Keep default period dates if agreement details cannot be fetched
+            });
+        return () => { active = false; };
+    }, [open, initialCycleId, activeAgreementId, today]);
+
     const payload: RentalQuotationPreviewRequest = {};
 
     if (initialCycleId) {
@@ -187,7 +216,7 @@ export function RentalQuotationPreviewModal({
                         label="Customer Agreement"
                         value={selectedAgreement}
                         onChange={setSelectedAgreement}
-                        search={searchCustomerAgreements}
+                        search={agreementApi.searchCustomerAgreements}
                         loadOnOpen
                         minSearchLength={0}
                         placeholder="Search customer agreement..."

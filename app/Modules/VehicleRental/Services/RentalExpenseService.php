@@ -73,6 +73,7 @@ final class RentalExpenseService
         private readonly DecimalMath $math,
         private readonly TaxedSourceInvoiceFactory $factory,
         private readonly InvoiceCreationService $invoices,
+        private readonly RentalCalendar $calendar,
     ) {}
 
     public function create(array $data, int $tenantId, ?int $organizationUnitId, ?int $userId): RentalExpense
@@ -359,7 +360,7 @@ final class RentalExpenseService
             $recoverableNet = $this->math->add((string) $lockedAlloc->net_amount, (string) ($lockedAlloc->markup_amount ?? '0'));
             $recoverableTotal = $this->math->add($recoverableNet, (string) ($lockedAlloc->tax_amount ?? '0'));
 
-            $invoiceDate = (string) ($input['invoice_date'] ?? now()->toDateString());
+            $invoiceDate = (string) ($input['invoice_date'] ?? $this->calendar->today($context)->toDateString());
             $dueDate = ! empty($input['due_date']) ? (string) $input['due_date'] : null;
             $exchangeRate = (string) ($input['exchange_rate'] ?? '1.000000');
 

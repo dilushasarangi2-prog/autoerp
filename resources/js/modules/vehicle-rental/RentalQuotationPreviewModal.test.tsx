@@ -18,6 +18,7 @@ vi.mock('./rentalBillingApi', () => ({
 
 vi.mock('./agreementApi', () => ({
     searchCustomerAgreements: vi.fn(),
+    getAgreement: vi.fn(),
 }));
 
 const mockQuotationPreview: rentalBillingApi.RentalQuotationPreview = {
@@ -209,5 +210,28 @@ describe('RentalQuotationPreviewModal', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Continue to Invoice Draft' }));
         expect(onCreate).toHaveBeenCalledWith(100, '2026-09-01', '2026-09-30');
         expect(onClose).toHaveBeenCalled();
+    });
+
+    it('clamps initial quotation period safely within agreement bounds via getAgreement', async () => {
+        const agreementApi = await import('./agreementApi');
+        vi.mocked(agreementApi.getAgreement).mockResolvedValueOnce({
+            id: 100,
+            reference: 'AGR-CUST-100',
+            starts_on: '2026-09-15',
+            ends_on: '2026-09-20',
+        } as never);
+
+        render(
+            <RentalQuotationPreviewModal
+                open={true}
+                onClose={vi.fn()}
+                initialAgreementId={100}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(screen.getByLabelText('Period From')).toHaveValue('2026-09-15');
+            expect(screen.getByLabelText('Period Until')).toHaveValue('2026-09-20');
+        });
     });
 });

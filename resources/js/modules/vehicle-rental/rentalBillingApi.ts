@@ -506,6 +506,7 @@ export interface RentalOwnerBillPreview {
     } | null;
     charts?: RentalOwnerPreviewChart[];
     expense_allocations?: RentalOwnerPreviewExpenseAllocation[];
+    paired_agreements?: import('./agreementApi').PairedAgreementSummary[];
     document_preview?: import('./agreementApi').BillingCycleDocumentPreview | null;
     financial_breakdown: {
         gross_payable: string;

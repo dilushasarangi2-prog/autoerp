@@ -510,12 +510,36 @@ export interface EligibleRunningChart {
     billing_blocker: string | null;
 }
 
+export interface PairedAgreementSummary {
+    id: number;
+    reference: string;
+    party_name: string;
+    vehicle_numbers?: string[];
+}
+
+export interface CustomerPreviewExpenseAllocation {
+    id: number;
+    allocation_type: string;
+    allocation_type_label?: string;
+    expense_number: string;
+    expense_type: string;
+    expense_date: string | null;
+    running_chart_id?: number | null;
+    vehicle_number?: string | null;
+    net_amount: string;
+    markup_amount: string;
+    tax_amount?: string;
+    recoverable_amount: string;
+    total_amount: string;
+}
+
 export interface BillingCycleDocumentPreview {
     kind: 'sales' | 'purchase' | 'credit';
     invoice_date: string;
     due_date: string | null;
     period_from?: string | null;
     period_until?: string | null;
+    notes?: string | null;
     references?: Array<{ label: string; value: string }>;
     charges: string;
     line_allowances: string;
@@ -545,6 +569,7 @@ interface BillingCycleDocumentOptions {
     finalization_mode?: string;
     invoice_date?: string;
     due_date?: string | null;
+    notes?: string;
 }
 
 export interface BillingCyclePreview {
@@ -593,6 +618,8 @@ export interface BillingCyclePreview {
         party_scope?: string | null;
         source_kind?: string | null;
     }>;
+    expense_allocations?: CustomerPreviewExpenseAllocation[];
+    paired_agreements?: PairedAgreementSummary[];
     reassignments?: Array<{
         id: number;
         type: string;

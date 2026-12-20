@@ -570,7 +570,7 @@ export default function RentalExpensesPage() {
                                             Allocate Expense Split: <MoneyDisplay value={selected.gross_amount} currency={selected.currency.code} />
                                         </h3>
                                         <p className="text-xs text-slate-600">
-                                            Split across Customer Recovery (+ optional markup), Owner Deduction, Owner Reimbursement, Company Cost, or Employee Reimbursement.
+                                            Split across Customer Recovery (bills Net + Markup with customer Tax Module rules; receipt input tax is not added on 0%-tax customer invoices), Owner Deduction, Owner Reimbursement, Company Cost, or Employee Reimbursement.
                                         </p>
                                     </div>
                                     <div className="flex flex-wrap gap-1.5">

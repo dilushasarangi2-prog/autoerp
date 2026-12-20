@@ -325,8 +325,8 @@ describe('Rental Reports Suite UI/UX Standards', () => {
         expect(screen.getByLabelText('As-Of Date')).toHaveAttribute('max', '2026-10-01');
 
         fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
-        expect(rentalReportsApi.exportRentalReport).toHaveBeenCalledWith('lessee-outstanding',
-            { aging_bucket: 'all', as_of_date: '2026-09-30' }, 'pdf', null, 'lessee-outstanding-2026-09-30.pdf');
+        await waitFor(() => expect(rentalReportsApi.exportRentalReport).toHaveBeenCalledWith('lessee-outstanding',
+            { aging_bucket: 'all', as_of_date: '2026-09-30' }, 'pdf', null, 'lessee-outstanding-2026-09-30.pdf'));
     });
 
     it('renders VehicleRevenueLicenseReportPage with license status and expiration count', async () => {
@@ -371,8 +371,8 @@ describe('Rental Reports Suite UI/UX Standards', () => {
 
         expect(rentalReportsApi.fetchVehicleRevenueLicenseReport).toHaveBeenLastCalledWith({ ...match, page: 2 }, expect.any(AbortSignal));
         fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
-        expect(rentalReportsApi.exportRentalReport).toHaveBeenCalledWith(
+        await waitFor(() => expect(rentalReportsApi.exportRentalReport).toHaveBeenCalledWith(
             'revenue-licenses', match, 'pdf', null, 'revenue-licences-2026-09-30.pdf',
-        );
+        ));
     });
 });

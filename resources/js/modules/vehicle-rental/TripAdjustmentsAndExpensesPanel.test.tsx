@@ -123,7 +123,7 @@ describe('TripAdjustmentsAndExpensesPanel', () => {
         });
     });
 
-    it('disables Owner Only and Both on Customer-only charts', () => {
+    it('disables Owner Only and Both on Customer-only charts', async () => {
         render(
             <TripAdjustmentsAndExpensesPanel
                 chartId={56}
@@ -138,8 +138,72 @@ describe('TripAdjustmentsAndExpensesPanel', () => {
         );
 
         fireEvent.click(screen.getByRole('button', { name: 'Record Trip Adjustment / Expense' }));
+        await waitFor(() => {
+            expect(agreementApi.listAgreementAdjustments).toHaveBeenCalledWith({ running_chart_id: 56, per_page: 50 });
+        });
         expect(screen.getByRole('button', { name: /Customer Only/i })).toBeEnabled();
         expect(screen.getByRole('button', { name: /Owner Only/i })).toBeDisabled();
         expect(screen.getByRole('button', { name: /Both Customer & Owner/i })).toBeDisabled();
+    });
+
+    it('voids an authorized adjustment via accessible inline form without window.prompt', async () => {
+        const promptSpy = vi.spyOn(window, 'prompt').mockImplementation(() => null);
+        vi.mocked(agreementApi.listAgreementAdjustments).mockResolvedValueOnce({
+            data: [{
+                id: 12,
+                row_version: 3,
+                reference: 'ADJ-00012',
+                customer_agreement_id: 30,
+                adjustment_type: 'debit_note',
+                adjustment_type_label: 'Debit Note',
+                category: 'toll_pass',
+                category_label: 'Toll / Highway Pass',
+                status: 'authorized',
+                amount: '500.000000',
+                original_amount: '500.000000',
+                tax_amount: '0.000000',
+                reason: 'Highway toll',
+            }],
+            meta: { current_page: 1, last_page: 1, per_page: 50, total: 1, from: 1, to: 1 },
+        });
+        vi.mocked(agreementApi.voidAgreementAdjustment).mockResolvedValueOnce({
+            id: 12,
+            row_version: 4,
+            reference: 'ADJ-00012',
+            adjustment_type: 'debit_note',
+            adjustment_type_label: 'Debit Note',
+            category: 'toll_pass',
+            category_label: 'Toll / Highway Pass',
+            status: 'void',
+            amount: '500.000000',
+            original_amount: '500.000000',
+            tax_amount: '0.000000',
+            reason: 'Highway toll',
+        });
+
+        render(
+            <TripAdjustmentsAndExpensesPanel
+                chartId={57}
+                chartReference="RC-0057"
+                chartStatus={RunningChartStatus.Finalized}
+                entryType={RunningChartEntryType.Customer}
+                vehicleUseId={10}
+                vehicleId={20}
+                customerAgreementId={30}
+                defaultExpanded
+            />,
+        );
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Void' }));
+        fireEvent.change(screen.getByLabelText(/Reason to void adjustment ADJ-00012/i), {
+            target: { value: 'Duplicate toll entry' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: 'Confirm Void' }));
+
+        await waitFor(() => {
+            expect(agreementApi.voidAgreementAdjustment).toHaveBeenCalledWith(12, 3, 'Duplicate toll entry');
+        });
+        expect(promptSpy).not.toHaveBeenCalled();
+        promptSpy.mockRestore();
     });
 });

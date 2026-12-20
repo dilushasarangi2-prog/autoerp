@@ -486,12 +486,17 @@ export function RecordTripFinancialModal({
                             <Input label="Expense Date" type="date" value={businessDate} onChange={e => setBusinessDate(e.target.value)} required />
                             <LookupSelect label="Currency" value={currency} onChange={setCurrency} search={currencies} required loadOnOpen minSearchLength={0} />
                             <Input label="Net Amount" value={netAmount} onChange={e => setNetAmount(e.target.value)} placeholder="0.00" inputMode="decimal" required />
-                            <Input label="Tax Amount" value={taxAmount} onChange={e => setTaxAmount(e.target.value)} placeholder="0.00" inputMode="decimal" />
+                            <Input label="Receipt Input Tax" value={taxAmount} onChange={e => setTaxAmount(e.target.value)} placeholder="0.00" inputMode="decimal" />
                             {(activeScope === 'customer' || activeScope === 'both') && (
                                 <Input label="Customer Recovery Markup (Optional)" value={markupAmount} onChange={e => setMarkupAmount(e.target.value)} placeholder="0.00" inputMode="decimal" />
                             )}
                             <Input label="Receipt / Bill Reference" value={receiptRef} onChange={e => setReceiptRef(e.target.value)} placeholder="e.g. TOLL-991" />
                         </div>
+                        {(activeScope === 'customer' || activeScope === 'both') && (
+                            <p className="text-[11px] text-slate-600">
+                                Customer recoveries bill <strong>Net Amount + Markup</strong> and then apply the customer&apos;s configured Invoice Tax rules; receipt input tax is not added separately on 0%-tax customer invoices.
+                            </p>
+                        )}
 
                         {paidBy === ExpensePaidBy.DriverEmployee && (
                             <LookupSelect label="Employee (Optional if linked to chart driver)" value={employee} onChange={setEmployee} search={employees} loadOnOpen minSearchLength={0} />

@@ -41,8 +41,10 @@ it('uses the planned period for owner lookup and clears its selection when dates
     await waitFor(() => expect(planVehicleUse).toHaveBeenCalledWith(agreement, expect.objectContaining({ owner_agreement_id: 21, starts_at: timestampWithOffset(start), ends_at: timestampWithOffset(end) })));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save assignment' })).toBeEnabled());
     fireEvent.change(screen.getByLabelText('Planned return (optional)'), { target: { value: '' } });
-    expect(screen.getByRole('combobox', { name: 'Owner agreement' })).toHaveValue('');
-    expect(screen.getByRole('button', { name: 'Save assignment' })).toBeDisabled();
+    await waitFor(() => {
+        expect(screen.getByRole('combobox', { name: 'Owner agreement' })).toHaveValue('');
+        expect(screen.getByRole('button', { name: 'Save assignment' })).toBeDisabled();
+    });
 });
 it('makes open-ended coverage explicit in the source request', async () => {
     render(<VehicleUseEditor agreement={agreement} onSaved={vi.fn()} onCancel={vi.fn()} />);

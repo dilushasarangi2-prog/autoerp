@@ -16,8 +16,9 @@ import { toApiError, type ApiError } from '@/shared/api/apiError';
 import type { NamedResource } from '@/shared/types/common';
 import { isPositiveDecimal } from '@/shared/utils/decimal';
 import { businessDateInputValue } from '@/shared/utils/businessDate';
-import { searchOwnerAgreements } from './agreementApi';
-import { formatQuantityWithUnit, trimDecimalTrailingZeros } from './billingPresentation';
+import { AgreementKind } from './agreements';
+import * as agreementApi from './agreementApi';
+import { computeSafeBillingPeriod, formatQuantityWithUnit, trimDecimalTrailingZeros } from './billingPresentation';
 import {
     RentalBillingPreviewDocumentCard,
     RentalBillingPreviewShell,
@@ -91,6 +92,33 @@ export function RentalOwnerBillPreviewModal({
         });
     }, [abort, open, initialAgreementId, initialAgreementReference, startOfMonth, today]);
 
+    useEffect(() => {
+        if (
+            !open
+            || !activeAgreementId
+            || !Object.hasOwn(agreementApi, 'getAgreement')
+            || typeof agreementApi.getAgreement !== 'function'
+        ) {
+            return;
+        }
+        let active = true;
+        Promise.resolve(agreementApi.getAgreement(AgreementKind.Owner, activeAgreementId))
+            .then(ag => {
+                if (!active || !ag) return;
+                const safe = computeSafeBillingPeriod({
+                    startsOn: ag.starts_on,
+                    endsOn: ag.ends_on,
+                    today,
+                });
+                setStartDate(safe.from);
+                setEndDate(safe.until);
+            })
+            .catch(() => {
+                // Keep default dates if agreement details cannot be fetched
+            });
+        return () => { active = false; };
+    }, [open, activeAgreementId, today]);
+
     async function handleCalculatePreview(e?: React.FormEvent) {
         if (e) e.preventDefault();
 
@@ -127,7 +155,7 @@ export function RentalOwnerBillPreviewModal({
                         label="Vehicle Owner Agreement"
                         value={selectedAgreement}
                         onChange={setSelectedAgreement}
-                        search={searchOwnerAgreements}
+                        search={agreementApi.searchOwnerAgreements}
                         loadOnOpen
                         minSearchLength={0}
                         placeholder="Search by lessor or agreement ref..."

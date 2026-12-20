@@ -66,6 +66,7 @@ use Modules\VehicleRental\Enums\RentalExpenseStatus;
 use Modules\VehicleRental\Enums\RunningChartEntryType;
 use Modules\VehicleRental\Enums\RunningChartStatus;
 use Modules\VehicleRental\Enums\UsageChargeSource;
+use Modules\VehicleRental\Enums\VehicleUseStatus;
 use Modules\VehicleRental\Models\AgreementAdjustment;
 use Modules\VehicleRental\Models\BillingCycle;
 use Modules\VehicleRental\Models\BillingCycleChart;
@@ -1641,8 +1642,33 @@ final class RentalBillingDocumentService
             $driverFormula = '('.$driverFormula.") × {$custodyDays}/{$daysInPeriod} custody days";
         }
 
-        $vehicle = $agreement->vehicleUses->first()?->vehicle;
-        $vehicleNo = $vehicle?->registration_number ?? $vehicle?->vehicle_number ?? 'Fleet Vehicle';
+        $periodStartInstant = $fromDate->startOfDay()->utc()->format(OperationalFields::DATABASE_TIMESTAMP_FORMAT);
+        $periodEndInstant = $untilDate->addDay()->startOfDay()->utc()->format(OperationalFields::DATABASE_TIMESTAMP_FORMAT);
+        $periodUses = $agreement->vehicleUses
+            ->filter(function ($use) use ($periodStartInstant, $periodEndInstant): bool {
+                if (($use->status?->value ?? (string) $use->status) === VehicleUseStatus::Cancelled->value) {
+                    return false;
+                }
+                $startsAt = $use->starts_at?->utc()->format(OperationalFields::DATABASE_TIMESTAMP_FORMAT);
+                $endsAt = ($use->returned_at ?? $use->ends_at)?->utc()->format(OperationalFields::DATABASE_TIMESTAMP_FORMAT);
+
+                return ($startsAt === null || $startsAt < $periodEndInstant)
+                    && ($endsAt === null || $endsAt >= $periodStartInstant);
+            })
+            ->values();
+        $custodyUses = $periodUses->isNotEmpty()
+            ? $periodUses
+            : $agreement->vehicleUses->reject(fn ($use): bool => ($use->status?->value ?? (string) $use->status) === VehicleUseStatus::Cancelled->value)->values();
+
+        $custodyVehicles = $custodyUses->map(fn ($use) => $use->vehicle)->filter()->unique('id')->values();
+        $vehicle = $custodyVehicles->first();
+        $custodyVehicleNumbers = $custodyVehicles
+            ->map(fn ($v) => $v->registration_number ?? $v->vehicle_number)
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+        $vehicleNo = $custodyVehicleNumbers !== [] ? implode(', ', $custodyVehicleNumbers) : 'Fleet Vehicle';
         $vehicleMakeModel = trim(($vehicle?->make?->name ?? '').' '.($vehicle?->model?->name ?? ''));
 
         $lines = [];
@@ -1660,8 +1686,8 @@ final class RentalBillingDocumentService
             ];
         }
 
-        $periodStart = $fromDate->startOfDay()->utc()->format(OperationalFields::DATABASE_TIMESTAMP_FORMAT);
-        $periodEnd = $untilDate->addDay()->startOfDay()->utc()->format(OperationalFields::DATABASE_TIMESTAMP_FORMAT);
+        $periodStart = $periodStartInstant;
+        $periodEnd = $periodEndInstant;
 
         $finalizedCycleChartIds = BillingCycleChart::query()
             ->where('tenant_id', $context->tenantId)
@@ -2034,20 +2060,13 @@ final class RentalBillingDocumentService
             $grandTotal = $netSubtotal;
         }
 
-        $assignedVehicles = $charts
+        $chartVehicles = $charts
             ->map(fn (RunningChart $c) => $c->vehicleUse?->vehicle?->registration_number ?? $c->vehicleUse?->vehicle?->vehicle_number)
             ->filter()
             ->unique()
             ->values()
             ->all();
-        if ($assignedVehicles === []) {
-            $assignedVehicles = $agreement->vehicleUses
-                ->map(fn ($use) => $use->vehicle?->registration_number ?? $use->vehicle?->vehicle_number)
-                ->filter()
-                ->unique()
-                ->values()
-                ->all();
-        }
+        $assignedVehicles = array_values(array_unique([...$custodyVehicleNumbers, ...$chartVehicles]));
         if ($assignedVehicles === [] && $vehicle !== null) {
             $assignedVehicles = [$vehicleNo];
         }

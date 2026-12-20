@@ -24,6 +24,7 @@ vi.mock('./agreementApi', () => ({
     removeCycleItem: vi.fn(),
     previewCycleFinal: vi.fn(),
     finalizeBillingCycle: vi.fn(),
+    getBillingCycleExportUrl: vi.fn((id: number, format: string) => `/api/v1/vehicle-rental/billing-cycles/${id}/export/${format}`),
     listAgreementAdjustments: vi.fn().mockResolvedValue({ data: [] }),
     createAgreementAdjustment: vi.fn(),
     voidAgreementAdjustment: vi.fn(),
@@ -150,7 +151,7 @@ describe('BillingCycleWizardModal', () => {
         expect(screen.getByRole('checkbox', { name: 'Select chart RC-033' })).toBeDisabled();
         expect(screen.getByText('Usage billed separately')).toBeVisible();
         expect(agreementApi.createBillingCycle).toHaveBeenCalledWith(AgreementKind.Customer, mockAgreement.id, expect.objectContaining({
-            billing_mode: 'with_running_chart',
+            billing_mode: 'without_running_chart',
             finalization_mode: 'consolidated_revision',
             issue_initial_invoice: false,
         }));
@@ -243,9 +244,12 @@ describe('BillingCycleWizardModal', () => {
         expect(agreementApi.finalizeBillingCycle).not.toHaveBeenCalled();
         expect(await screen.findByRole('region', { name: 'Customer Rental Invoice preview' })).toBeInTheDocument();
         fireEvent.click(await screen.findByRole('button', { name: /Finalize Cycle & Issue Document/ }));
-        expect(agreementApi.finalizeBillingCycle).toHaveBeenCalledWith(25, expect.objectContaining({
-            preview_token: 'c'.repeat(64), document_preview_token: 'd'.repeat(64), line_choices: choices,
-        }), 1);
+        await waitFor(() => {
+            expect(agreementApi.finalizeBillingCycle).toHaveBeenCalledWith(25, expect.objectContaining({
+                preview_token: 'c'.repeat(64), document_preview_token: 'd'.repeat(64), line_choices: choices,
+            }), 1);
+        });
+        expect(await screen.findByText('Billing Cycle Finalized')).toBeInTheDocument();
     });
 
     it('loads authorized queued adjustments for the agreement and displays them in the consolidated wizard', async () => {
@@ -345,6 +349,9 @@ describe('BillingCycleWizardModal', () => {
             />,
         );
         expect(screen.getByText(/New Billing Cycle for AG-CUST-2026-001/i)).toBeInTheDocument();
+        await waitFor(() => {
+            expect(agreementApi.listAgreementAdjustments).toHaveBeenCalled();
+        });
     });
 
     it('auto-syncs selected running charts when advancing from Step 2 to Step 3', async () => {
@@ -386,7 +393,7 @@ describe('BillingCycleWizardModal', () => {
         });
     });
 
-    it('renders inline Agreement LookupSelect and mode toggle when opened without preselected agreement', () => {
+    it('renders inline Agreement LookupSelect and mode toggle when opened without preselected agreement', async () => {
         render(
             <BillingCycleWizardModal
                 open={true}
@@ -397,7 +404,7 @@ describe('BillingCycleWizardModal', () => {
             />,
         );
 
-        expect(screen.getByText('Generate Consolidated Billing Cycle Invoice')).toBeInTheDocument();
+        expect(await screen.findByText('Generate Consolidated Billing Cycle Invoice')).toBeInTheDocument();
         expect(screen.getByRole('combobox', { name: /Customer Agreement/i })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Consolidated Billing Cycle' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Advance Base Rent' })).toBeInTheDocument();
@@ -476,6 +483,279 @@ describe('BillingCycleWizardModal', () => {
                 customer_agreement_id: 10,
                 owner_agreement_id: 88,
             }));
+        });
+    });
+
+    it('treats 0-chart and all-blocked-chart cycles as optional on Step 2 and auto-detects eligible charts when jumping Step 1 -> Step 3', async () => {
+        const draftCycle: agreementApi.BillingCycle = {
+            ...mockExistingCycle,
+            status: 'draft',
+            billing_mode: 'without_running_chart',
+            finalization_mode: 'consolidated_revision',
+            initial_invoice: null,
+            notes: 'Hydrated September cycle note',
+        };
+        vi.mocked(agreementApi.getBillingCycle).mockResolvedValueOnce({
+            ...draftCycle,
+            charts: [],
+            items: [],
+        });
+        vi.mocked(agreementApi.getEligibleCycleCharts).mockResolvedValueOnce([
+            {
+                id: 91, reference: 'RC-BLK-091', starts_at: '2026-09-10T08:00:00Z', ends_at: '2026-09-10T12:00:00Z',
+                commercial_km: '50', normal_ot_minutes: 0, double_ot_minutes: 0, night_outs: 0,
+                driver_name: 'Driver', driver_reference: 'D1', vehicle_number: 'RV-1', vehicle_label: 'RV-1',
+                is_replacement: false, is_attached: false, is_already_finalized: true, billing_blocker: 'Billed in another cycle',
+            },
+        ]);
+        vi.mocked(agreementApi.previewCycleFinal).mockResolvedValue({
+            cycle_id: 25,
+            cycle_number: 'BC-202609-0001',
+            status: 'draft',
+            period_from: '2026-09-01',
+            period_until: '2026-09-30',
+            billing_mode: 'without_running_chart',
+            finalization_mode: 'consolidated_revision',
+            base_rent_amount: '45000.000000',
+            excess_km_amount: '0.000000',
+            overtime_amount: '0.000000',
+            night_out_amount: '0.000000',
+            tolls_amount: '0.000000',
+            additions_amount: '0.000000',
+            deductions_amount: '0.000000',
+            net_subtotal: '45000.000000',
+            tax_amount: '0.000000',
+            total_billed_amount: '0.000000',
+            initial_invoice: null,
+            gross_delta_amount: '45000.000000',
+            charts_count: 0,
+            items_count: 0,
+            preview_token: 'e'.repeat(64),
+            document_preview_token: 'f'.repeat(64),
+            review_lines: [],
+            expense_allocations: [{
+                id: 801,
+                allocation_type: 'customer_recovery',
+                allocation_type_label: 'Customer Recovery',
+                expense_number: 'EXP-202609-001',
+                expense_type: 'Toll Fee',
+                expense_date: '2026-09-10',
+                net_amount: '500.000000',
+                markup_amount: '100.000000',
+                tax_amount: '50.000000',
+                recoverable_amount: '600.000000',
+                total_amount: '650.000000',
+            }],
+            paired_agreements: [{
+                id: 88,
+                reference: 'AG-OWN-088',
+                party_name: 'Lessor 88',
+                vehicle_numbers: ['RV-1'],
+            }],
+            document_preview: {
+                kind: 'sales',
+                invoice_date: '2026-09-30',
+                due_date: null,
+                charges: '45600.000000',
+                line_allowances: '0.000000',
+                included_tax: '0.000000',
+                subtotal_before_tax: '45600.000000',
+                ordinary_tax: '0.000000',
+                withholding: '0.000000',
+                grand_total: '45600.000000',
+                lines: [],
+            },
+        });
+
+        render(
+            <BillingCycleWizardModal
+                open
+                onClose={vi.fn()}
+                kind={AgreementKind.Customer}
+                agreement={mockAgreement}
+                cycle={draftCycle}
+            />,
+        );
+
+        await waitFor(() => expect(agreementApi.getBillingCycle).toHaveBeenCalledWith(25));
+
+        fireEvent.click(screen.getByRole('tab', { name: /Running Charts/i }));
+        expect(await screen.findByText(/All running charts in this period are already billed or blocked/i)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Continue to Additions & Deductions/i })).toBeEnabled();
+
+        fireEvent.click(screen.getByRole('tab', { name: /Additions & Deductions/i }));
+        expect(await screen.findByText('EXP-202609-001')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /\+ Queue Addition \/ Deduction/i })).toBeEnabled();
+        fireEvent.click(screen.getByRole('button', { name: /\+ Queue Addition \/ Deduction/i }));
+        expect(screen.getByRole('option', { name: 'Both Customer & Owner' })).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('tab', { name: /Review & Finalize/i }));
+        expect(screen.getByLabelText(/Invoice Notes/i)).toHaveValue('Hydrated September cycle note');
+        expect(agreementApi.previewCycleFinal).toHaveBeenCalledWith(25, [], expect.objectContaining({
+            notes: 'Hydrated September cycle note',
+        }));
+    });
+
+    it('auto-detects eligible unblocked charts on direct Step 1 -> Step 3 jump and auto-cancels newly created empty draft on close', async () => {
+        const createdDraft: agreementApi.BillingCycle = {
+            ...mockExistingCycle,
+            id: 77,
+            cycle_number: 'BC-202609-0077',
+            status: 'draft',
+            billing_mode: 'without_running_chart',
+            finalization_mode: 'consolidated_revision',
+            initial_invoice: null,
+        };
+        const unblockedChart: agreementApi.EligibleRunningChart = {
+            id: 61, reference: 'RC-061', starts_at: '2026-09-12T08:00:00Z', ends_at: '2026-09-12T12:00:00Z',
+            commercial_km: '110', normal_ot_minutes: 0, double_ot_minutes: 0, night_outs: 0,
+            driver_name: 'Driver', driver_reference: 'D1', vehicle_number: 'RV-1', vehicle_label: 'RV-1',
+            is_replacement: false, is_attached: false, is_already_finalized: false, billing_blocker: null,
+        };
+        vi.mocked(agreementApi.createBillingCycle).mockResolvedValueOnce(createdDraft);
+        vi.mocked(agreementApi.getEligibleCycleCharts).mockResolvedValueOnce([unblockedChart]);
+        vi.mocked(agreementApi.attachCycleCharts).mockResolvedValueOnce({
+            ...createdDraft,
+            status: 'stage2_attached',
+            billing_mode: 'with_running_chart',
+            row_version: 2,
+        });
+        vi.mocked(agreementApi.cancelBillingCycle).mockResolvedValueOnce({ ...createdDraft, status: 'cancelled' });
+
+        const onClose = vi.fn();
+        render(
+            <BillingCycleWizardModal
+                open
+                onClose={onClose}
+                kind={AgreementKind.Customer}
+                agreement={mockAgreement}
+            />,
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: /Initialize Billing Cycle/i }));
+        expect(await screen.findByRole('heading', { name: /Billing Cycle BC-202609-0077/i })).toBeInTheDocument();
+
+        // Jump directly from Step 1 to Step 3 without visiting Step 2
+        fireEvent.click(screen.getByRole('tab', { name: /Additions & Deductions/i }));
+        await waitFor(() => {
+            expect(agreementApi.attachCycleCharts).toHaveBeenCalledWith(77, [61], 1);
+        });
+
+        // Close unfinalized newly created draft -> auto-cancels it
+        fireEvent.click(screen.getByRole('button', { name: /Close modal/i }));
+        await waitFor(() => {
+            expect(agreementApi.cancelBillingCycle).toHaveBeenCalledWith(77, 2, expect.stringContaining('closing wizard'));
+            expect(onClose).toHaveBeenCalled();
+        });
+    });
+
+    it('auto-detects charts on stage1_generated cycle jump Step 1 -> Step 3 and keeps Step 3 recoveries refreshed after adding an item', async () => {
+        const stage1Cycle: agreementApi.BillingCycle = {
+            ...mockExistingCycle,
+            id: 88,
+            cycle_number: 'BC-202609-0088',
+            status: 'stage1_generated',
+            billing_mode: 'with_running_chart',
+            finalization_mode: 'consolidated_revision',
+            initial_invoice: {
+                id: 177,
+                invoice_number: 'INV-2026-0177',
+                grand_total: '45000.000000',
+                status: 'issued',
+            },
+            charts: [],
+            items: [],
+        };
+        const previewWithRecovery: agreementApi.BillingCyclePreview = {
+            cycle_id: 88,
+            cycle_number: 'BC-202609-0088',
+            status: 'draft',
+            period_from: '2026-09-01',
+            period_until: '2026-09-30',
+            billing_mode: 'without_running_chart',
+            finalization_mode: 'consolidated_revision',
+            base_rent_amount: '45000.000000',
+            excess_km_amount: '0.000000',
+            overtime_amount: '0.000000',
+            night_out_amount: '0.000000',
+            tolls_amount: '0.000000',
+            additions_amount: '0.000000',
+            deductions_amount: '0.000000',
+            net_subtotal: '45000.000000',
+            tax_amount: '0.000000',
+            total_billed_amount: '45000.000000',
+            initial_invoice: {
+                id: 177,
+                invoice_number: 'INV-2026-0177',
+                grand_total: '45000.000000',
+                paid_total: '0.000000',
+                balance_due: '45000.000000',
+            },
+            gross_delta_amount: '0.000000',
+            charts_count: 0,
+            items_count: 0,
+            preview_token: 'e'.repeat(64),
+            review_lines: [],
+            expense_allocations: [{
+                id: 901,
+                allocation_type: 'customer_recovery',
+                allocation_type_label: 'Customer Recovery',
+                expense_number: 'EXP-202609-901',
+                expense_type: 'Parking',
+                expense_date: '2026-09-12',
+                net_amount: '300.000000',
+                markup_amount: '0.000000',
+                tax_amount: '0.000000',
+                recoverable_amount: '300.000000',
+                total_amount: '300.000000',
+            }],
+        };
+
+        vi.mocked(agreementApi.getBillingCycle).mockResolvedValue({ ...stage1Cycle, row_version: 2 });
+        vi.mocked(agreementApi.getEligibleCycleCharts).mockResolvedValueOnce([]);
+        vi.mocked(agreementApi.attachCycleCharts).mockResolvedValueOnce({
+            ...stage1Cycle,
+            billing_mode: 'without_running_chart',
+            row_version: 2,
+        });
+        vi.mocked(agreementApi.previewCycleFinal).mockResolvedValue(previewWithRecovery);
+        vi.mocked(agreementApi.addCycleItem).mockResolvedValueOnce({
+            id: 501,
+            billing_cycle_id: 88,
+            item_type: 'addition',
+            category: 'other',
+            description: 'Airport fee',
+            quantity: '1.000000',
+            unit_rate: '500.000000',
+            amount: '500.000000',
+        });
+
+        render(
+            <BillingCycleWizardModal
+                open
+                onClose={vi.fn()}
+                kind={AgreementKind.Customer}
+                agreement={mockAgreement}
+                cycle={stage1Cycle}
+            />,
+        );
+
+        await waitFor(() => expect(agreementApi.getBillingCycle).toHaveBeenCalledWith(88));
+        fireEvent.click(screen.getByRole('tab', { name: /Additions & Deductions/i }));
+
+        await waitFor(() => {
+            expect(agreementApi.attachCycleCharts).toHaveBeenCalledWith(88, [], 2);
+            expect(screen.getByText('EXP-202609-901')).toBeInTheDocument();
+        });
+
+        fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Airport fee' } });
+        fireEvent.change(screen.getByLabelText(/Unit Rate/i), { target: { value: '500' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Add Item' }));
+
+        await waitFor(() => {
+            expect(agreementApi.addCycleItem).toHaveBeenCalled();
+            expect(agreementApi.previewCycleFinal).toHaveBeenCalledTimes(2);
+            expect(screen.getByText('EXP-202609-901')).toBeInTheDocument();
         });
     });
 });

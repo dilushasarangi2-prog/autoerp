@@ -58,7 +58,12 @@ final class RentalExpenseResource extends JsonResource
             ] : null,
             'employee' => $this->employee ? [
                 'id' => $this->employee->id,
-                'name' => $this->employee->name ?? 'Employee',
+                'name' => $this->employee->display_name
+                    ?: (trim(implode(' ', array_filter([
+                        $this->employee->first_name,
+                        $this->employee->middle_name,
+                        $this->employee->last_name,
+                    ]))) ?: 'Employee'),
             ] : null,
             'expense_type' => $this->expense_type->value,
             'expense_type_label' => $this->expense_type->label(),
@@ -98,7 +103,15 @@ final class RentalExpenseResource extends JsonResource
                 ] : null,
                 'customer' => $a->customer ? ['id' => $a->customer->id, 'name' => $a->customer->name] : null,
                 'supplier' => $a->supplier ? ['id' => $a->supplier->id, 'name' => $a->supplier->name] : null,
-                'employee' => $a->employee ? ['id' => $a->employee->id, 'name' => $a->employee->name ?? 'Employee'] : null,
+                'employee' => $a->employee ? [
+                    'id' => $a->employee->id,
+                    'name' => $a->employee->display_name
+                        ?: (trim(implode(' ', array_filter([
+                            $a->employee->first_name,
+                            $a->employee->middle_name,
+                            $a->employee->last_name,
+                        ]))) ?: 'Employee'),
+                ] : null,
                 'target_customer_agreement' => $a->targetCustomerAgreement ? [
                     'id' => $a->targetCustomerAgreement->id,
                     'reference' => $a->targetCustomerAgreement->reference,

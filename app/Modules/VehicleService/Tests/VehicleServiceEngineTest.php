@@ -518,6 +518,79 @@ final class VehicleServiceEngineTest extends TestCase
         $this->assertSame(2, DB::table('promotion_offer_assignments')->where('card_id', $card['id'])->count());
     }
 
+    public function test_available_promotions_batch_loads_and_excludes_soft_deleted_items(): void
+    {
+        $context = $this->context();
+        $tenantId = (int) $context['tenant_id'];
+        $actorId = $this->cancellationActor($context);
+        $activeOffer = $this->withTenantExecutionContext($tenantId, fn (): array => app(PromotionOfferService::class)->create(
+            $tenantId, null, $actorId, [
+                'code' => 'KEEP-OFFER', 'name' => 'Keep offer',
+                'qualifying_item_id' => (int) $context['service']->id,
+                'reward_item_id' => (int) $context['service']->id,
+                'paid_quantity' => 3, 'reward_quantity' => 1, 'count_scope' => 'vehicle',
+                'starts_on' => '2026-01-01', 'ends_on' => null,
+            ],
+        ));
+        $deletedRewardItem = $this->item($tenantId, 'DEL-REWARD', ItemType::Service, false, $context['uom_id']);
+        $deletedOffer = $this->withTenantExecutionContext($tenantId, fn (): array => app(PromotionOfferService::class)->create(
+            $tenantId, null, $actorId, [
+                'code' => 'SOFTDEL-OFFER', 'name' => 'Deleted item offer',
+                'qualifying_item_id' => (int) $context['service']->id,
+                'reward_item_id' => (int) $deletedRewardItem->getKey(),
+                'paid_quantity' => 2, 'reward_quantity' => 1, 'count_scope' => 'vehicle',
+                'starts_on' => '2026-01-01', 'ends_on' => null,
+            ],
+        ));
+        $unassignedDeletedOffer = $this->withTenantExecutionContext($tenantId, fn (): array => app(PromotionOfferService::class)->create(
+            $tenantId, null, $actorId, [
+                'code' => 'UNASS-DEL-OFFER', 'name' => 'Unassigned deleted reward offer',
+                'qualifying_item_id' => (int) $context['service']->id,
+                'reward_item_id' => (int) $deletedRewardItem->getKey(),
+                'paid_quantity' => 2, 'reward_quantity' => 1, 'count_scope' => 'vehicle',
+                'starts_on' => '2026-01-01', 'ends_on' => null,
+            ],
+        ));
+        $template = $this->withTenantExecutionContext($tenantId, fn (): array => app(PromotionCardService::class)->createTemplate(
+            $tenantId, null, $actorId, [
+                'code' => 'BATCH-CARD', 'name' => 'Batch card',
+                'starts_on' => '2026-01-01', 'ends_on' => '2026-12-31',
+                'benefits' => [
+                    ['kind' => 'direct', 'item_id' => (int) $context['service']->id, 'discount_type' => 'free', 'use_limit' => 2],
+                    ['kind' => 'earned', 'offer_id' => $activeOffer['id']],
+                ],
+            ],
+        ));
+        $this->withTenantExecutionContext($tenantId, fn (): array => app(PromotionCardService::class)->issue(
+            $tenantId, null, $actorId, [
+                'template_id' => $template['id'], 'card_number' => 'BATCH-1',
+                'customer_id' => $context['customer_id'], 'vehicle_id' => $context['vehicle_id'],
+            ],
+        ));
+        $this->withTenantExecutionContext($tenantId, fn (): array => app(PromotionOfferService::class)->assign(
+            $tenantId, null, $actorId, (int) $deletedOffer['id'], [
+                'customer_id' => $context['customer_id'], 'vehicle_id' => $context['vehicle_id'], 'starts_on' => '2026-01-01',
+            ],
+        ));
+
+        DB::table('items')->where('id', $deletedRewardItem->getKey())->update(['deleted_at' => now()]);
+
+        DB::enableQueryLog();
+        DB::flushQueryLog();
+        $available = $this->withTenantExecutionContext($tenantId, fn (): array => app(PromotionRuntimeService::class)->available(
+            $tenantId, null, (int) $context['customer_id'], (int) $context['vehicle_id'],
+        ));
+        $queries = DB::getQueryLog();
+        DB::disableQueryLog();
+
+        $this->assertCount(1, $available['cards']);
+        $this->assertSame(2, $available['cards'][0]['benefits'][0]['remaining_uses']);
+        $this->assertCount(1, $available['offers']);
+        $this->assertSame($activeOffer['id'], $available['offers'][0]['offer_id']);
+        $this->assertNotContains($unassignedDeletedOffer['id'], $available['unassigned_offers']->pluck('id')->all());
+        $this->assertLessThanOrEqual(15, count($queries));
+    }
+
     public function test_line_item_search_prioritizes_name_prefixes_across_item_types(): void
     {
         $context = $this->context();

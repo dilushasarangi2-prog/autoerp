@@ -40,7 +40,11 @@ final class BillingCycleRequest extends TenantScopedRequest
                 : ['sometimes', 'required', 'integer', 'min:1'],
             'period_from' => ['sometimes', 'required', 'date_format:'.AgreementFields::DATE_FORMAT],
             'period_until' => ['sometimes', 'required', 'date_format:'.AgreementFields::DATE_FORMAT, 'after_or_equal:period_from'],
-            'billing_mode' => ['sometimes', 'string', Rule::enum(BillingCycleMode::class)],
+            'billing_mode' => ['sometimes', 'string', Rule::in([
+                BillingCycleMode::WithRunningChart->value,
+                BillingCycleMode::WithoutRunningChart->value,
+                'auto',
+            ])],
             'finalization_mode' => ['sometimes', 'string', 'in:supplementary_invoice,consolidated_revision,supplementary,consolidated'],
             'chart_ids' => ['sometimes', 'array'],
             'chart_ids.*' => ['integer', 'min:1', 'distinct'],

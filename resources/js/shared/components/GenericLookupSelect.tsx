@@ -141,13 +141,36 @@ export function GenericLookupSelect<T extends NamedResource>({
         setActiveIndex(-1);
     }, []);
 
+    const prevSearchRef = useRef(search);
+    const prevValueRef = useRef(value);
+    const hasResultsOrErrorRef = useRef(false);
+    useEffect(() => {
+        hasResultsOrErrorRef.current = options.length > 0
+            || meta !== undefined
+            || loadedSearch !== ''
+            || hasLoaded
+            || searchError !== ''
+            || loadMoreError !== ''
+            || activeIndex !== -1;
+    }, [options.length, meta, loadedSearch, hasLoaded, searchError, loadMoreError, activeIndex]);
+
     useEffect(() => {
         searchRef.current = search;
+        if (prevSearchRef.current === search) {
+            return;
+        }
+        prevSearchRef.current = search;
         cancelRequest();
-        queueMicrotask(clearResults);
+        if (hasResultsOrErrorRef.current) {
+            queueMicrotask(clearResults);
+        }
     }, [cancelRequest, clearResults, search]);
 
     useEffect(() => {
+        if (prevValueRef.current === value) {
+            return;
+        }
+        prevValueRef.current = value;
         if (value === null && preserveSearchOnClearRef.current) {
             preserveSearchOnClearRef.current = false;
             return;

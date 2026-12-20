@@ -18,6 +18,7 @@ vi.mock('./rentalBillingApi', () => ({
 
 vi.mock('./agreementApi', () => ({
     searchOwnerAgreements: vi.fn(),
+    getAgreement: vi.fn(),
 }));
 
 const mockBillPreview: rentalBillingApi.RentalOwnerBillPreview = {
@@ -147,5 +148,28 @@ describe('RentalOwnerBillPreviewModal', () => {
 
         expect(onProceed).toHaveBeenCalledWith(200, '2026-09-01', '2026-09-30', '10.0');
         expect(onClose).toHaveBeenCalled();
+    });
+
+    it('clamps initial settlement period safely within agreement bounds via getAgreement', async () => {
+        const agreementApi = await import('./agreementApi');
+        vi.mocked(agreementApi.getAgreement).mockResolvedValueOnce({
+            id: 200,
+            reference: 'AGR-OWN-200',
+            starts_on: '2026-09-12',
+            ends_on: '2026-09-22',
+        } as never);
+
+        render(
+            <RentalOwnerBillPreviewModal
+                open={true}
+                onClose={vi.fn()}
+                initialAgreementId={200}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(screen.getByLabelText('Start Date')).toHaveValue('2026-09-12');
+            expect(screen.getByLabelText('End Date')).toHaveValue('2026-09-22');
+        });
     });
 });

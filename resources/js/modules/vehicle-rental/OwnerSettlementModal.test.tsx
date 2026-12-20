@@ -216,6 +216,7 @@ describe('OwnerSettlementModal', () => {
         fireEvent.click(screen.getByRole('button', { name: /Review owner bill/i }));
         fireEvent.click(await screen.findByRole('button', { name: /Create owner bill draft/i }));
 
+        expect(await screen.findByText('BILL-2026-0090')).toBeInTheDocument();
         expect(agreementApi.generateOwnerSettlementBill).toHaveBeenCalledWith(expect.objectContaining({
             preview_token: 'c'.repeat(64),
             wht_rate: '5',

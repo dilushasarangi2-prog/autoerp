@@ -40,6 +40,7 @@ use Modules\Invoice\Models\Invoice;
 use Modules\Invoice\Services\InvoiceCreationService;
 use Modules\Invoice\Services\TaxedSourceInvoiceFactory;
 use Modules\Tax\DTOs\TaxAmountData;
+use Modules\VehicleRental\Constants\OperationalFields;
 use Modules\VehicleRental\Data\AgreementContext;
 use Modules\VehicleRental\Enums\AgreementAdjustmentStatus;
 use Modules\VehicleRental\Enums\AgreementAdjustmentType;
@@ -60,6 +61,7 @@ use Modules\VehicleRental\Enums\RunningChartEntryType;
 use Modules\VehicleRental\Enums\RunningChartStatus;
 use Modules\VehicleRental\Enums\UsageChargeComponent;
 use Modules\VehicleRental\Enums\UsageChargeSource;
+use Modules\VehicleRental\Enums\VehicleUseStatus;
 use Modules\VehicleRental\Models\AgreementAdjustment;
 use Modules\VehicleRental\Models\AgreementAdjustmentHistory;
 use Modules\VehicleRental\Models\BillingCycle;
@@ -69,6 +71,7 @@ use Modules\VehicleRental\Models\OwnerUsageCharge;
 use Modules\VehicleRental\Models\RentalCharge;
 use Modules\VehicleRental\Models\RentalExpenseAllocation;
 use Modules\VehicleRental\Models\RunningChart;
+use Modules\VehicleRental\Models\VehicleUse;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 final class OwnerSettlementBillingService
@@ -1180,12 +1183,16 @@ final class OwnerSettlementBillingService
         if ($drivers->isNotEmpty()) {
             $docReferences[] = ['label' => 'Assigned Driver(s)', 'value' => $drivers->implode(', ')];
         }
+        $previewNotes = trim((string) ($input['notes'] ?? '')) !== ''
+            ? trim((string) $input['notes'])
+            : 'Pro-forma settlement preview. Gross: '.$facts['gross_payable'].', WHT: '.$facts['wht_amount'].', Net Payable: '.$facts['net_payable'];
         $documentPreview = [
             'kind' => 'purchase',
             'invoice_date' => $invoiceDate,
             'due_date' => $dueDate,
             'period_from' => $startDate,
             'period_until' => $endDate,
+            'notes' => $previewNotes,
             'references' => $docReferences,
             'charges' => $chargesTotal,
             'line_allowances' => '0.000000',
@@ -1285,6 +1292,40 @@ final class OwnerSettlementBillingService
             'net_payable' => $facts['net_payable'],
         ];
 
+        $fromInstant = $start->utc()->format(OperationalFields::DATABASE_TIMESTAMP_FORMAT);
+        $untilInstant = $end->addSecond()->utc()->format(OperationalFields::DATABASE_TIMESTAMP_FORMAT);
+        $pairedAgreements = [];
+        $pairedUses = VehicleUse::query()
+            ->forContext($context->tenantId, $context->organizationUnitId)
+            ->where('owner_agreement_id', $agreement->id)
+            ->whereNotNull('customer_agreement_id')
+            ->where('starts_at', '<', $untilInstant)
+            ->where(function (Builder $q) use ($fromInstant): void {
+                $q->where(fn (Builder $r) => $r->whereNotNull('returned_at')->where('returned_at', '>=', $fromInstant))
+                    ->orWhere(fn (Builder $e) => $e->whereNull('returned_at')
+                        ->where(fn (Builder $open) => $open->whereNull('ends_at')->orWhere('ends_at', '>=', $fromInstant)));
+            })
+            ->where('status', '!=', VehicleUseStatus::Cancelled->value)
+            ->with(['customerAgreement.customer', 'vehicle'])
+            ->orderBy('starts_at')
+            ->get();
+        foreach ($pairedUses as $use) {
+            $pairedId = (int) $use->customer_agreement_id;
+            $regNo = $use->vehicle?->registration_number ?? $use->vehicle?->vehicle_number;
+            if (! isset($pairedAgreements[$pairedId])) {
+                $pairedParty = $use->customerAgreement?->customer;
+                $pairedAgreements[$pairedId] = [
+                    'id' => $pairedId,
+                    'reference' => $use->customerAgreement?->reference ?? ("Agreement #{$pairedId}"),
+                    'party_name' => $pairedParty?->name ?? 'Customer',
+                    'vehicle_numbers' => [],
+                ];
+            }
+            if ($regNo !== null && $regNo !== '' && ! in_array($regNo, $pairedAgreements[$pairedId]['vehicle_numbers'], true)) {
+                $pairedAgreements[$pairedId]['vehicle_numbers'][] = $regNo;
+            }
+        }
+
         return [
             'bill_number' => 'PROFORMA-SETTLE-'.$agreement->reference,
             'direction' => 'inbound',
@@ -1335,12 +1376,11 @@ final class OwnerSettlementBillingService
             'telematics' => $facts['telematics'],
             'charts' => $previewCharts,
             'expense_allocations' => $previewExpenseAllocations,
+            'paired_agreements' => array_values($pairedAgreements),
             'document_preview' => $documentPreview,
             'financial_breakdown' => $breakdownData,
             'breakdown' => $breakdownData,
-            'notes' => trim((string) ($input['notes'] ?? '')) !== ''
-                ? trim((string) $input['notes'])
-                : 'Pro-forma settlement preview. Gross: '.$facts['gross_payable'].', WHT: '.$facts['wht_amount'].', Net Payable: '.$facts['net_payable'],
+            'notes' => $previewNotes,
         ];
     }
 

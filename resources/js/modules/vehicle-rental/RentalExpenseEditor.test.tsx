@@ -108,7 +108,8 @@ describe('RentalExpenseEditor', () => {
         fireEvent.change(screen.getByRole('combobox', { name: 'Currency' }), { target: { value: 'LKR' } });
         fireEvent.click(await screen.findByRole('option', { name: 'LKR - Sri Lankan Rupee' }));
 
-        const submitBtn = screen.getByRole('button', { name: 'Save Expense Record' });
-        expect(submitBtn).toBeDisabled();
+        await waitFor(() => {
+            expect(screen.getByRole('button', { name: 'Save Expense Record' })).toBeDisabled();
+        });
     });
 });

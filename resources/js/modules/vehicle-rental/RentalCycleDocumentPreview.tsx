@@ -50,6 +50,9 @@ export function RentalCycleDocumentPreview({ document, agreement, kind }: Props)
                 {document.references?.filter(reference => !['Agreement Reference', 'Billing Period'].includes(reference.label)).map(reference => (
                     <div key={reference.label}><dt className="font-medium text-slate-700">{reference.label}</dt><dd>{reference.value}</dd></div>
                 ))}
+                {document.notes && (
+                    <div className="sm:col-span-2"><dt className="font-medium text-slate-700">Notes</dt><dd className="whitespace-pre-line text-slate-600">{document.notes}</dd></div>
+                )}
             </dl>
             <div className="overflow-x-auto">
                 <table className="w-full table-auto text-sm">

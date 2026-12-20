@@ -6,8 +6,9 @@
  * Phone: +94713525253
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Button } from '@/shared/components/Button';
+import { Input } from '@/shared/components/Input';
 import { ErrorAlert } from '@/shared/components/ErrorAlert';
 import { toApiError, type ApiError } from '@/shared/api/apiError';
 import { formatMoney } from '@/shared/utils/formatMoney';
@@ -66,6 +67,9 @@ export function TripAdjustmentsAndExpensesPanel({
     const [expenses, setExpenses] = useState<RentalExpense[]>([]);
     const [incidents, setIncidents] = useState<RentalIncident[]>([]);
     const [modalOpen, setModalOpen] = useState(false);
+    const [voiding, setVoiding] = useState<AgreementAdjustmentItem | null>(null);
+    const [voidReason, setVoidReason] = useState('');
+    const [voidSubmitting, setVoidSubmitting] = useState(false);
 
     useEffect(() => {
         if (!expanded) return;
@@ -98,14 +102,20 @@ export function TripAdjustmentsAndExpensesPanel({
         return () => controller.abort();
     }, [expanded, chartId, chartReference, revision]);
 
-    async function handleVoid(adj: AgreementAdjustmentItem) {
-        const reason = window.prompt(`Void adjustment ${adj.reference}? Enter reason:`);
-        if (!reason || reason.trim().length < 3) return;
+    async function handleVoidSubmit(e: FormEvent) {
+        e.preventDefault();
+        if (!voiding || voidReason.trim().length < 3 || voidSubmitting) return;
+        setVoidSubmitting(true);
+        setError(null);
         try {
-            await voidAgreementAdjustment(adj.id, adj.row_version, reason.trim());
+            await voidAgreementAdjustment(voiding.id, voiding.row_version, voidReason.trim());
+            setVoiding(null);
+            setVoidReason('');
             setRevision(v => v + 1);
         } catch (err) {
             setError(toApiError(err));
+        } finally {
+            setVoidSubmitting(false);
         }
     }
 
@@ -176,13 +186,51 @@ export function TripAdjustmentsAndExpensesPanel({
                                     <div className="flex items-center gap-2">
                                         <span className="font-semibold text-slate-900">{formatMoney(adj.amount)}</span>
                                         {adj.status === 'authorized' && canRecord && (
-                                            <Button type="button" variant="secondary" onClick={() => void handleVoid(adj)}>
+                                            <Button
+                                                type="button"
+                                                variant="secondary"
+                                                onClick={() => {
+                                                    setVoiding(adj);
+                                                    setVoidReason('');
+                                                    setError(null);
+                                                }}
+                                            >
                                                 Void
                                             </Button>
                                         )}
                                     </div>
                                 </div>
                             ))}
+
+                            {voiding && (
+                                <form onSubmit={handleVoidSubmit} className="rounded-lg border border-rose-200 bg-rose-50/70 p-3 space-y-2">
+                                    <Input
+                                        label={`Reason to void adjustment ${voiding.reference}`}
+                                        value={voidReason}
+                                        onChange={e => setVoidReason(e.target.value)}
+                                        placeholder="Enter cancellation / void reason (min 3 characters)"
+                                        minLength={3}
+                                        required
+                                    />
+                                    <div className="flex justify-end gap-2">
+                                        <Button
+                                            type="button"
+                                            variant="secondary"
+                                            size="sm"
+                                            disabled={voidSubmitting}
+                                            onClick={() => {
+                                                setVoiding(null);
+                                                setVoidReason('');
+                                            }}
+                                        >
+                                            Cancel Void
+                                        </Button>
+                                        <Button type="submit" variant="danger" size="sm" loading={voidSubmitting} disabled={voidReason.trim().length < 3}>
+                                            Confirm Void
+                                        </Button>
+                                    </div>
+                                </form>
+                            )}
                         </div>
                     )}
 
