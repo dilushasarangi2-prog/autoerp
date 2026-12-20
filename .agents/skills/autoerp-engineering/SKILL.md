@@ -89,6 +89,10 @@ Migrations represent **immutable database schema specifications**, not dynamic a
   - Pair `both`-party adjustments as two linked `AgreementAdjustment` rows sharing `correlation_group_id` so Customer and Owner billing lifecycles remain independent without double-application; restrict dual-pool pass-through `RentalExpenseAllocation` splits to non-company `paid_by` expenses (`owner` / `driver_employee`).
   - Exclude `OwnerReimbursement` pass-through lines from WHT calculation base, supplier input tax, and `VehicleProfitabilityReportService` `owner_lease_cost` so owner-paid expenses are never double-counted.
   - Register any new rental `InvoiceSource` type across `RentalInvoiceQuery`, `RentalInvoicePrintLayoutProvider`, `RentalBillingDocumentService`, `RentalReportDocuments`, and `AgreementFinancialSummaryService`.
+- **Optional Running Charts, Custody Overlap & Cross-Module Employee Contracts (`VehicleRental`):**
+  - Treat Running Charts as optional in Customer and Owner billing (`auto` detection; `attachRunningCharts([])` reverts `billing_mode` to `WithoutRunningChart` and resyncs `Agreed Driver Rate`), hydrate existing cycles via `getBillingCycle(id)` on wizard reopen, forward cycle/finalize `notes`, clamp initial modal periods with `computeSafeBillingPeriod()`, and default operational dates via `RentalCalendar::civilDate()` / `RentalCalendar::today($context)`.
+  - Resolve `paired_agreements` from overlapping non-cancelled `VehicleUse` custody records (giving actual `returned_at` precedence over planned `ends_at`) so `Both Customer & Owner` adjustments work without Running Charts, and keep `RentalDriverPricing` aligned with `BaseRentPreview` on agreement-start anniversary-month proration while filtering statement `driver_amount` strictly to `Addition` items.
+  - Resolve `HrEmployee` display labels via `display_name` (falling back to `first_name` / `middle_name` / `last_name`) rather than `$employee->name`, and keep `GenericLookupSelect` callbacks memoized and effects guarded against no-op mounts to avoid React `act(...)` warnings in Vitest.
 
 ---
 
