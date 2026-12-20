@@ -12,27 +12,17 @@ import { useAuth } from '@/modules/auth/AuthProvider';
 import { hasPermission } from '@/modules/auth/accessControl';
 import { Button } from '@/shared/components/Button';
 import { ContentHeader } from '@/shared/components/ContentHeader';
-import { Input } from '@/shared/components/Input';
-import { Select } from '@/shared/components/Select';
-import { RentalDocumentStatusBadge } from './RentalDocumentStatusBadge';
-import { rentalBalanceStatusOptions, rentalDocumentStatusOptions } from './rentalDocumentStatuses';
-import { MoneyDisplay } from '@/shared/components/MoneyDisplay';
-import { RentalBillingSummaryMoney } from './RentalBillingSummaryMoney';
-import { LoadingState } from '@/shared/components/LoadingState';
-import { ErrorAlert } from '@/shared/components/ErrorAlert';
-import { Pagination } from '@/shared/components/Pagination';
 import { Tabs } from '@/shared/components/Tabs';
 import { toApiError, type ApiError } from '@/shared/api/apiError';
 import { AgreementKind, agreementPermissions } from './agreements';
 import { BILLING_PERMISSION } from './baseRentBillingApi';
 import {
-    listRentalBillingDocuments,
     getRentalBillingSummary,
     type RentalBillingSummary,
-    type PaginatedBillingDocuments,
 } from './rentalBillingApi';
+import { RentalBillingListView } from './RentalBillingListView';
 import { RentalBillingDocumentDetailModal } from './RentalBillingDocumentDetailModal';
-import { RentalInvoiceCreateModal } from './RentalInvoiceCreateModal';
+import { BillingCycleWizardModal } from './BillingCycleWizardModal';
 import { OwnerSettlementModal } from './OwnerSettlementModal';
 import { RentalQuotationPreviewModal } from './RentalQuotationPreviewModal';
 import { RentalOwnerBillPreviewModal } from './RentalOwnerBillPreviewModal';
@@ -46,7 +36,6 @@ export default function RentalInvoicesAndBillsPage() {
 
     const [tab, setTab] = useState<'ar' | 'ap'>(() => (!canCustomerView && canOwnerView ? 'ap' : 'ar'));
 
-    // Keep tab in sync with permissions if changed
     useEffect(() => {
         if (!canCustomerView && canOwnerView && tab === 'ar') {
             queueMicrotask(() => setTab('ap'));
@@ -55,24 +44,10 @@ export default function RentalInvoicesAndBillsPage() {
         }
     }, [canCustomerView, canOwnerView, tab]);
 
-    // Summary metrics
     const [summary, setSummary] = useState<RentalBillingSummary | null>(null);
-
-    // List and pagination
-    const [paginated, setPaginated] = useState<PaginatedBillingDocuments>({
-        data: [],
-        meta: { current_page: 1, last_page: 1, per_page: 25, total: 0, from: null, to: null },
-    });
-    const [loadingList, setLoadingList] = useState(false);
-    const [error, setError] = useState<ApiError | null>(null);
-
-    // Filters
-    const [search, setSearch] = useState('');
-    const [statusFilter, setStatusFilter] = useState('');
-    const [balanceFilter, setBalanceFilter] = useState('');
-    const [dateFrom, setDateFrom] = useState('');
-    const [dateTo, setDateTo] = useState('');
-    const [page, setPage] = useState(1);
+    const [loadingSummary, setLoadingSummary] = useState(false);
+    const [summaryError, setSummaryError] = useState<ApiError | null>(null);
+    const [refreshKey, setRefreshKey] = useState(0);
 
     // Modals
     const [selectedDetailId, setSelectedDetailId] = useState<number | null>(null);
@@ -85,38 +60,17 @@ export default function RentalInvoicesAndBillsPage() {
     const [ownerBillPreviewOpen, setOwnerBillPreviewOpen] = useState(false);
 
     const loadSummary = useCallback(async (signal?: AbortSignal) => {
+        setLoadingSummary(true);
+        setSummaryError(null);
         try {
             const data = await getRentalBillingSummary(signal);
-            setSummary(data);
-        } catch {
-            // Non-critical, ignore summary error
+            if (!signal?.aborted) setSummary(data);
+        } catch (err) {
+            if (!signal?.aborted) setSummaryError(toApiError(err));
+        } finally {
+            if (!signal?.aborted) setLoadingSummary(false);
         }
     }, []);
-
-    const loadDocuments = useCallback(async (signal?: AbortSignal) => {
-        setLoadingList(true);
-        setError(null);
-        try {
-            const result = await listRentalBillingDocuments(
-                {
-                    direction: tab === 'ar' ? 'outbound' : 'inbound',
-                    search: search.trim() || undefined,
-                    status: statusFilter || undefined,
-                    balance_status: balanceFilter || undefined,
-                    date_from: dateFrom || undefined,
-                    date_to: dateTo || undefined,
-                    page,
-                    per_page: 25,
-                },
-                signal
-            );
-            setPaginated(result);
-        } catch (err) {
-            setError(toApiError(err));
-        } finally {
-            setLoadingList(false);
-        }
-    }, [tab, search, statusFilter, balanceFilter, dateFrom, dateTo, page]);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -126,23 +80,14 @@ export default function RentalInvoicesAndBillsPage() {
         return () => controller.abort();
     }, [loadSummary]);
 
-    useEffect(() => {
-        const controller = new AbortController();
-        queueMicrotask(() => {
-            if (!controller.signal.aborted) void loadDocuments(controller.signal);
-        });
-        return () => controller.abort();
-    }, [loadDocuments]);
-
     function handleTabSwitch(nextTab: 'ar' | 'ap') {
         if (nextTab === tab) return;
         setTab(nextTab);
-        setPage(1);
     }
 
     function handleRefreshAll() {
-        loadSummary();
-        loadDocuments();
+        setRefreshKey(k => k + 1);
+        void loadSummary();
     }
 
     return (
@@ -161,77 +106,87 @@ export default function RentalInvoicesAndBillsPage() {
                             Refresh
                         </Button>
 
-                        <Button
-                            type="button"
-                            variant="secondary"
-                            onClick={() => {
-                                if (tab === 'ar') {
-                                    setQuotationPreviewOpen(true);
-                                } else {
-                                    setOwnerBillPreviewOpen(true);
-                                }
-                            }}
-                            title={tab === 'ar' ? 'Preview Quotation Document' : 'Preview Pro-Forma Settlement'}
-                        >
-                            <span>📄</span>
-                            <span className="ml-1">{tab === 'ar' ? 'Quotation Preview' : 'Settlement Preview'}</span>
-                        </Button>
-
-                        {canCustomerBill && (
+                        {tab === 'ar' ? (
                             <>
                                 <Button
                                     type="button"
                                     variant="secondary"
-                                    onClick={() => {
-                                        setInvoiceCreateMode('base');
-                                        setInvoiceCreateOpen(true);
-                                    }}
+                                    onClick={() => setQuotationPreviewOpen(true)}
+                                    title="Preview Quotation Document"
                                 >
-                                    + Advance Base Rent
+                                    Quotation Preview
                                 </Button>
 
+                                {canCustomerBill && (
+                                    <>
+                                        <Button
+                                            type="button"
+                                            variant="secondary"
+                                            onClick={() => {
+                                                setInvoiceCreateMode('base');
+                                                setInvoiceCreatePrefill({});
+                                                setInvoiceCreateOpen(true);
+                                            }}
+                                        >
+                                            + Advance Base Rent
+                                        </Button>
+
+                                        <Button
+                                            type="button"
+                                            variant="primary"
+                                            onClick={() => {
+                                                setInvoiceCreateMode('cycle');
+                                                setInvoiceCreatePrefill({});
+                                                setInvoiceCreateOpen(true);
+                                            }}
+                                        >
+                                            + Billing Cycle Invoice
+                                        </Button>
+                                    </>
+                                )}
+                            </>
+                        ) : (
+                            <>
                                 <Button
                                     type="button"
-                                    variant="primary"
-                                    onClick={() => {
-                                        setInvoiceCreateMode('cycle');
-                                        setInvoiceCreateOpen(true);
-                                    }}
+                                    variant="secondary"
+                                    onClick={() => setOwnerBillPreviewOpen(true)}
+                                    title="Preview Pro-Forma Settlement"
                                 >
-                                    + Billing Cycle Invoice
+                                    Settlement Preview
                                 </Button>
-                            </>
-                        )}
 
-                        {canOwnerBill && (
-                            <Button
-                                type="button"
-                                variant="secondary"
-                                onClick={() => setOwnerSettlementOpen(true)}
-                            >
-                                + Owner Settlement Bill
-                            </Button>
+                                {canOwnerBill && (
+                                    <Button
+                                        type="button"
+                                        variant="primary"
+                                        onClick={() => {
+                                            setSettlePrefill({});
+                                            setOwnerSettlementOpen(true);
+                                        }}
+                                    >
+                                        + Owner Settlement Bill
+                                    </Button>
+                                )}
+                            </>
                         )}
                     </>
                 }
             />
 
-            {/* Error Notification */}
-            <ErrorAlert error={error} inline />
-
             {/* Direct Page Switcher */}
-            <div className="flex items-center gap-4 text-xs font-semibold text-slate-500 border-b border-slate-200 pb-2">
+            <div className="flex items-center gap-4 border-b border-slate-200 pb-2 text-xs font-semibold text-slate-500">
                 <span className="text-slate-400">Dedicated Views:</span>
                 <Link
                     to="/vehicle-rental/customer-invoices"
-                    className="text-blue-600 hover:text-blue-800 hover:underline font-semibold"
+                    className="font-semibold text-blue-600 hover:text-blue-800 hover:underline"
                 >
                     Customer Invoices Page (AR) &rarr;
                 </Link>
                 <span className="text-slate-300">|</span>
                 <Link
                     to="/vehicle-rental/owner-bills"
-                    className="text-blue-600 hover:text-blue-800 hover:underline font-semibold"
+                    className="font-semibold text-blue-600 hover:text-blue-800 hover:underline"
                 >
                     Vehicle Owner Bills Page (AP) &rarr;
                 </Link>
@@ -267,277 +222,30 @@ export default function RentalInvoicesAndBillsPage() {
                 onChange={handleTabSwitch}
             />
 
-            {/* Metric KPI Cards */}
-            {tab === 'ar' && (
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                    <div className="p-4 rounded-xl border border-slate-200 bg-white shadow-2xs">
-                        <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                            Total Invoiced (AR)
-                        </div>
-                        <div className="mt-2 text-xl font-bold font-mono text-slate-900">
-                            {summary ? <RentalBillingSummaryMoney summary={summary?.customer_ar} metric="total_invoiced" /> : '-'}
-                        </div>
-                        <div className="mt-1 text-xs text-slate-400">Total gross charges billed</div>
-                    </div>
+            <RentalBillingListView
+                direction={tab === 'ar' ? 'outbound' : 'inbound'}
+                summary={tab === 'ar' ? summary?.customer_ar : summary?.owner_ap}
+                loadingSummary={loadingSummary}
+                summaryError={summaryError}
+                canBill={tab === 'ar' ? canCustomerBill : canOwnerBill}
+                refreshKey={refreshKey}
+                onViewDocument={setSelectedDetailId}
+                onPreviewClick={() => (tab === 'ar' ? setQuotationPreviewOpen(true) : setOwnerBillPreviewOpen(true))}
+                previewButtonLabel={tab === 'ar' ? 'Try Quotation Preview' : 'Try Settlement Preview'}
+                onCreateClick={() => {
+                    if (tab === 'ar') {
+                        setInvoiceCreateMode('cycle');
+                        setInvoiceCreatePrefill({});
+                        setInvoiceCreateOpen(true);
+                    } else {
+                        setSettlePrefill({});
+                        setOwnerSettlementOpen(true);
+                    }
+                }}
+                createButtonLabel={tab === 'ar' ? '+ New Cycle Invoice' : '+ New Owner Bill'}
+                onDocumentsMutated={handleRefreshAll}
+            />
 
-                    <div className="p-4 rounded-xl border border-slate-200 bg-white shadow-2xs">
-                        <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                            Total Collected
-                        </div>
-                        <div className="mt-2 text-xl font-bold font-mono text-emerald-600">
-                            {summary ? <RentalBillingSummaryMoney summary={summary?.customer_ar} metric="total_collected" /> : '-'}
-                        </div>
-                        <div className="mt-1 text-xs text-slate-400">Paid customer receipts</div>
-                    </div>
-
-                    <div className="p-4 rounded-xl border border-slate-200 bg-white shadow-2xs">
-                        <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                            Outstanding Receivables
-                        </div>
-                        <div className="mt-2 text-xl font-bold font-mono text-blue-600">
-                            {summary ? <RentalBillingSummaryMoney summary={summary?.customer_ar} metric="total_outstanding" /> : '-'}
-                        </div>
-                        <div className="mt-1 text-xs text-slate-400">Current open receivables</div>
-                    </div>
-
-                    <div className="p-4 rounded-xl border border-rose-200 bg-rose-50/50 shadow-2xs">
-                        <div className="text-xs font-semibold uppercase tracking-wider text-rose-700">
-                            Overdue Receivables
-                        </div>
-                        <div className="mt-2 text-xl font-bold font-mono text-rose-600">
-                            {summary ? <RentalBillingSummaryMoney summary={summary?.customer_ar} metric="overdue_amount" /> : '-'}
-                        </div>
-                        <div className="mt-1 text-xs text-rose-800">
-                            {summary ? `${summary.customer_ar.overdue_count} invoices overdue` : '-'}
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {tab === 'ap' && (
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                    <div className="p-4 rounded-xl border border-slate-200 bg-white shadow-2xs">
-                        <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                            Owner Charges at Stated Rates
-                        </div>
-                        <div className="mt-2 text-xl font-bold font-mono text-slate-900">
-                            {summary ? <RentalBillingSummaryMoney summary={summary?.owner_ap} metric="total_gross_billed" /> : '-'}
-                        </div>
-                        <div className="mt-1 text-xs text-slate-400">Gross lessor lease hire</div>
-                    </div>
-
-                    <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/50 shadow-2xs">
-                        <div className="text-xs font-semibold uppercase tracking-wider text-amber-800">
-                            Withholding Tax
-                        </div>
-                        <div className="mt-2 text-xl font-bold font-mono text-amber-700">
-                            {summary ? <RentalBillingSummaryMoney summary={summary?.owner_ap} metric="total_wht_withheld" /> : '-'}
-                        </div>
-                        <div className="mt-1 text-xs text-amber-800">Statutory tax retained</div>
-                    </div>
-
-                    <div className="p-4 rounded-xl border border-slate-200 bg-white shadow-2xs">
-                        <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                            Net Paid to Owners
-                        </div>
-                        <div className="mt-2 text-xl font-bold font-mono text-emerald-600">
-                            {summary ? <RentalBillingSummaryMoney summary={summary?.owner_ap} metric="total_net_paid" /> : '-'}
-                        </div>
-                        <div className="mt-1 text-xs text-slate-400">Total owner disbursements</div>
-                    </div>
-
-                    <div className="p-4 rounded-xl border border-slate-200 bg-white shadow-2xs">
-                        <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                            Outstanding Payables
-                        </div>
-                        <div className="mt-2 text-xl font-bold font-mono text-blue-600">
-                            {summary ? <RentalBillingSummaryMoney summary={summary?.owner_ap} metric="total_outstanding" /> : '-'}
-                        </div>
-                        <div className="mt-1 text-xs text-slate-400">Net payable balance due</div>
-                    </div>
-                </div>
-            )}
-
-            {/* Filter Bar */}
-            <div className="p-4 rounded-xl border border-slate-200 bg-white shadow-2xs space-y-4">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-                    <Input
-                        label="Search"
-                        placeholder="Invoice #, party name, agreement ref..."
-                        value={search}
-                        onChange={e => {
-                            setSearch(e.target.value);
-                            setPage(1);
-                        }}
-                    />
-
-                    <Select
-                        label="Document Status"
-                        options={rentalDocumentStatusOptions}
-                        value={statusFilter}
-                        onChange={e => {
-                            setStatusFilter(e.target.value);
-                            setPage(1);
-                        }}
-                        placeholder="All Statuses"
-                    />
-
-                    <Select
-                        label="Balance Status"
-                        options={rentalBalanceStatusOptions}
-                        value={balanceFilter}
-                        onChange={e => {
-                            setBalanceFilter(e.target.value);
-                            setPage(1);
-                        }}
-                        placeholder="All Balances"
-                    />
-
-                    <Input
-                        label="From Date"
-                        type="date"
-                        value={dateFrom}
-                        onChange={e => {
-                            setDateFrom(e.target.value);
-                            setPage(1);
-                        }}
-                    />
-
-                    <Input
-                        label="To Date"
-                        type="date"
-                        value={dateTo}
-                        onChange={e => {
-                            setDateTo(e.target.value);
-                            setPage(1);
-                        }}
-                    />
-                </div>
-            </div>
-
-            {/* Documents Table */}
-            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-2xs">
-                {loadingList && <LoadingState label="Loading billing documents..." />}
-
-                {!loadingList && (
-                    <table className="min-w-full text-xs text-left divide-y divide-slate-200">
-                        <thead className="bg-slate-50 text-slate-600 font-semibold">
-                            <tr>
-                                <th className="py-3 px-4">Document #</th>
-                                <th className="py-3 px-4">Date</th>
-                                <th className="py-3 px-4">Due Date</th>
-                                <th className="py-3 px-4">{tab === 'ar' ? 'Customer' : 'Vehicle Owner'}</th>
-                                <th className="py-3 px-4">Agreement Ref</th>
-                                <th className="py-3 px-4">Vehicle</th>
-                                {tab === 'ap' && <th className="py-3 px-4 text-right">Charges at Stated Rates</th>}
-                                {tab === 'ap' && <th className="py-3 px-4 text-right">Withholding</th>}
-                                <th className="py-3 px-4 text-right">{tab === 'ar' ? 'Grand Total' : 'Net Payable'}</th>
-                                <th className="py-3 px-4 text-right">Paid</th>
-                                <th className="py-3 px-4 text-right">Balance Due</th>
-                                <th className="py-3 px-4 text-center">Status</th>
-                                <th className="py-3 px-4 text-right">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 text-slate-800">
-                            {paginated.data.map(doc => (
-                                <tr
-                                    key={doc.id}
-                                    onClick={() => setSelectedDetailId(doc.id)}
-                                    className="cursor-pointer hover:bg-slate-50/75 transition-colors"
-                                >
-                                    <td className="py-3 px-4 font-mono font-bold text-slate-900">
-                                        {doc.invoice_number}
-                                    </td>
-                                    <td className="py-3 px-4 text-slate-600">
-                                        {doc.invoice_date ?? '-'}
-                                    </td>
-                                    <td className="py-3 px-4 text-slate-600">
-                                        {doc.due_date ?? '-'}
-                                    </td>
-                                    <td className="py-3 px-4">
-                                        <div className="font-medium text-slate-900">{doc.party.name}</div>
-                                        <div className="text-2xs text-slate-400">{doc.party.code}</div>
-                                    </td>
-                                    <td className="py-3 px-4 font-medium text-slate-700">
-                                        {doc.agreement?.reference ?? '-'}
-                                    </td>
-                                    <td className="py-3 px-4">
-                                        {doc.vehicle?.registration_number ? (
-                                            <div>
-                                                <div className="font-semibold text-slate-900">
-                                                    {doc.vehicle.registration_number}
-                                                </div>
-                                                <div className="text-2xs text-slate-400">
-                                                    {doc.vehicle.make_model}
-                                                </div>
-                                            </div>
-                                        ) : (
-                                            <span className="text-slate-400">-</span>
-                                        )}
-                                    </td>
-                                    {tab === 'ap' && (
-                                        <td className="py-3 px-4 text-right font-mono text-slate-700">
-                                            <MoneyDisplay value={doc.gross_amount} currency={doc.currency.code} decimalPlaces={doc.currency.decimal_places ?? undefined} preservePrecision />
-                                        </td>
-                                    )}
-                                    {tab === 'ap' && (
-                                        <td className="py-3 px-4 text-right font-mono text-amber-700">
-                                            {Number(doc.wht_amount) > 0 ? (
-                                                <>- <MoneyDisplay value={doc.wht_amount} currency={doc.currency.code} decimalPlaces={doc.currency.decimal_places ?? undefined} preservePrecision /></>
-                                            ) : (
-                                                '-'
-                                            )}
-                                        </td>
-                                    )}
-                                    <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
-                                        <MoneyDisplay value={doc.grand_total} currency={doc.currency.code} decimalPlaces={doc.currency.decimal_places ?? undefined} preservePrecision />
-                                    </td>
-                                    <td className="py-3 px-4 text-right font-mono font-medium text-emerald-600">
-                                        <MoneyDisplay value={doc.paid_total} currency={doc.currency.code} decimalPlaces={doc.currency.decimal_places ?? undefined} preservePrecision />
-                                    </td>
-                                    <td className="py-3 px-4 text-right font-mono font-bold">
-                                        <span className={Number(doc.balance_due) > 0 ? 'text-rose-600' : 'text-slate-400'}>
-                                            <MoneyDisplay value={doc.balance_due} currency={doc.currency.code} decimalPlaces={doc.currency.decimal_places ?? undefined} preservePrecision />
-                                        </span>
-                                    </td>
-                                    <td className="py-3 px-4 text-center">
-                                        <div className="flex flex-col items-center gap-1">
-                                            <RentalDocumentStatusBadge {...doc} />
-                                        </div>
-                                    </td>
-                                    <td className="py-3 px-4 text-right" onClick={e => e.stopPropagation()}>
-                                        <Button
-                                            type="button"
-                                            variant="secondary"
-                                            onClick={() => setSelectedDetailId(doc.id)}
-                                        >
-                                            View
-                                        </Button>
-                                    </td>
-                                </tr>
-                            ))}
-                            {paginated.data.length === 0 && (
-                                <tr>
-                                    <td colSpan={tab === 'ap' ? 13 : 11} className="py-8 text-center text-slate-400">
-                                        No billing documents found matching the selected filters.
-                                    </td>
-                                </tr>
-                            )}
-                        </tbody>
-                    </table>
-                )}
-
-                {/* Pagination */}
-                <div className="p-4 border-t border-slate-200">
-                    <Pagination
-                        meta={paginated.meta}
-                        onPageChange={nextPage => setPage(nextPage)}
-                        disabled={loadingList}
-                    />
-                </div>
-            </div>
-
-            {/* Document Detail Modal */}
             <RentalBillingDocumentDetailModal
                 open={Boolean(selectedDetailId)}
                 documentId={selectedDetailId}
@@ -545,21 +253,22 @@ export default function RentalInvoicesAndBillsPage() {
                 onDocumentUpdated={handleRefreshAll}
             />
 
-            {/* Invoice Creation Wizard Modal */}
-            <RentalInvoiceCreateModal
+            <BillingCycleWizardModal
                 open={invoiceCreateOpen}
                 onClose={() => {
                     setInvoiceCreateOpen(false);
                     setInvoiceCreatePrefill({});
                 }}
+                kind={AgreementKind.Customer}
                 initialMode={invoiceCreateMode}
+                allowModeToggle
                 initialAgreementId={invoiceCreatePrefill.agreementId}
                 initialPeriodFrom={invoiceCreatePrefill.periodFrom}
                 initialPeriodUntil={invoiceCreatePrefill.periodUntil}
+                startWithCompleteInvoice
                 onInvoiceCreated={handleRefreshAll}
             />
 
-            {/* Owner Settlement Modal */}
             <OwnerSettlementModal
                 open={ownerSettlementOpen}
                 onClose={() => {
@@ -570,12 +279,9 @@ export default function RentalInvoicesAndBillsPage() {
                 defaultStartDate={settlePrefill.startDate}
                 defaultEndDate={settlePrefill.endDate}
                 defaultWhtRate={settlePrefill.whtRate}
-                onBillGenerated={() => {
-                    handleRefreshAll();
-                }}
+                onBillGenerated={handleRefreshAll}
             />
 
-            {/* Quotation Preview Modal */}
             <RentalQuotationPreviewModal
                 open={quotationPreviewOpen}
                 onClose={() => setQuotationPreviewOpen(false)}
@@ -587,7 +293,6 @@ export default function RentalInvoicesAndBillsPage() {
                 }}
             />
 
-            {/* Owner Bill Preview Modal */}
             <RentalOwnerBillPreviewModal
                 open={ownerBillPreviewOpen}
                 onClose={() => setOwnerBillPreviewOpen(false)}

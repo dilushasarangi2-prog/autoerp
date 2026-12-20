@@ -294,8 +294,10 @@ export interface RentalQuotationLine {
     line_number: number;
     description: string;
     quantity: string;
+    unit?: string | null;
     unit_price: string;
     discount_amount: string;
+    tax_amount?: string;
     line_total: string;
 }
 
@@ -372,6 +374,7 @@ export interface RentalQuotationPreview {
         gross_subtotal: string;
         discount_total: string;
         net_subtotal: string;
+        tax_rate?: string;
         tax_amount: string;
         grand_total: string;
         net_payable: string;
@@ -385,6 +388,8 @@ export interface RentalOwnerBillPreviewRequest {
     end_date: string;
     wht_rate?: string | number;
     invoice_date?: string;
+    due_date?: string | null;
+    notes?: string | null;
     include_maintenance_chargebacks?: boolean;
     line_overrides?: OwnerBillLineOverride[];
     line_choices?: RentalLineChoice[];
@@ -420,6 +425,28 @@ export interface RentalOwnerBillAdjustment {
     type: string;
     effect: string;
     amount: string;
+}
+
+export interface RentalOwnerPreviewChart {
+    id: number;
+    reference: string;
+    starts_at: string | null;
+    ends_at: string | null;
+    commercial_km: string;
+    normal_ot_minutes: number;
+    double_ot_minutes: number;
+    triple_ot_minutes: number;
+    night_outs: number;
+    driver_name: string;
+    vehicle_number: string;
+}
+
+export interface RentalOwnerPreviewExpenseAllocation {
+    id: number;
+    expense_number: string;
+    expense_type: string;
+    expense_date: string | null;
+    total_amount: string;
 }
 
 export interface RentalOwnerBillPreview {
@@ -461,6 +488,19 @@ export interface RentalOwnerBillPreview {
     }>;
     review_lines: RentalReviewLine[];
     adjustments: RentalOwnerBillAdjustment[];
+    telematics?: {
+        trips_count: number;
+        commercial_km: string;
+        normal_ot_hours: string;
+        double_ot_hours: string;
+        triple_ot_hours: string;
+        night_outs: number;
+        assigned_vehicles: string[];
+        assigned_drivers: string[];
+    } | null;
+    charts?: RentalOwnerPreviewChart[];
+    expense_allocations?: RentalOwnerPreviewExpenseAllocation[];
+    document_preview?: import('./agreementApi').BillingCycleDocumentPreview | null;
     financial_breakdown: {
         gross_payable: string;
         tax_amount?: string;

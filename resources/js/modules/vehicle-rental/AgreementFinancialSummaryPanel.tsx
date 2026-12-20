@@ -49,6 +49,7 @@ import {
 } from './agreementApi';
 import { BillingCycleWizardModal } from './BillingCycleWizardModal';
 import { OwnerSettlementModal } from './OwnerSettlementModal';
+import { computeSafeBillingPeriod, formatBillingModeLabel } from './billingPresentation';
 import { ReassignmentHistoryPanel } from './ReassignmentHistoryPanel';
 import { AgreementPaymentModal } from './AgreementPaymentModal';
 import { RentalBillingDocumentDetailModal } from './RentalBillingDocumentDetailModal';
@@ -1208,7 +1209,7 @@ export function AgreementFinancialSummaryPanel({ kind, agreement, canManageAdjus
                                     Generate one consolidated itemized invoice per period combining base rent, running charts, expense recoveries, queued adjustments, and taxes (two-stage billing optional).
                                 </p>
                             </div>
-                            {canManageAdjustments && agreement.status === AgreementStatus.Active && (
+                            {isCustomer && canManageAdjustments && agreement.status === AgreementStatus.Active && (
                                 <Button
                                     variant="secondary"
                                     onClick={() => {
@@ -1242,20 +1243,38 @@ export function AgreementFinancialSummaryPanel({ kind, agreement, canManageAdjus
                                             <td className="px-4 py-3 text-slate-600">
                                                 {formatBusinessDate(cycle.period_from)} – {formatBusinessDate(cycle.period_until)}
                                             </td>
-                                            <td className="px-4 py-3 capitalize text-slate-700">{cycle.billing_mode}</td>
+                                            <td className="px-4 py-3 text-slate-700">{formatBillingModeLabel(cycle.billing_mode)}</td>
                                             <td className="px-4 py-3"><StatusBadge status={cycle.status} /></td>
                                             <td className="px-4 py-3">
                                                 {cycle.initial_invoice ? (
-                                                    <span className="font-semibold text-blue-700">{cycle.initial_invoice.invoice_number}</span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setSelectedDocumentId(cycle.initial_invoice!.id)}
+                                                        className="font-semibold text-blue-700 hover:underline"
+                                                    >
+                                                        {cycle.initial_invoice.invoice_number}
+                                                    </button>
                                                 ) : (
                                                     <span className="text-slate-400 italic">—</span>
                                                 )}
                                             </td>
                                             <td className="px-4 py-3">
                                                 {cycle.final_invoice ? (
-                                                    <span className="font-semibold text-emerald-700">{cycle.final_invoice.invoice_number}</span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setSelectedDocumentId(cycle.final_invoice!.id)}
+                                                        className="font-semibold text-emerald-700 hover:underline"
+                                                    >
+                                                        {cycle.final_invoice.invoice_number}
+                                                    </button>
                                                 ) : cycle.supplementary_invoice ? (
-                                                    <span className="font-semibold text-indigo-700">{cycle.supplementary_invoice.invoice_number}</span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setSelectedDocumentId(cycle.supplementary_invoice!.id)}
+                                                        className="font-semibold text-indigo-700 hover:underline"
+                                                    >
+                                                        {cycle.supplementary_invoice.invoice_number}
+                                                    </button>
                                                 ) : (
                                                     <span className="text-slate-400 italic">Pending</span>
                                                 )}
@@ -1338,20 +1357,26 @@ export function AgreementFinancialSummaryPanel({ kind, agreement, canManageAdjus
                 />
             )}
 
-            {showOwnerSettlementModal && (
-                <OwnerSettlementModal
-                    open={showOwnerSettlementModal}
-                    onClose={() => setShowOwnerSettlementModal(false)}
-                    ownerAgreementId={agreement.id}
-                    ownerAgreementReference={agreement.reference}
-                    defaultStartDate={agreement.starts_on ?? undefined}
-                    defaultEndDate={agreement.ends_on ?? undefined}
-                    onBillGenerated={() => {
-                        setShowOwnerSettlementModal(false);
-                        reloadSummary();
-                    }}
-                />
-            )}
+            {showOwnerSettlementModal && (() => {
+                const safeSettlementPeriod = computeSafeBillingPeriod({
+                    startsOn: agreement.starts_on,
+                    endsOn: agreement.ends_on,
+                    today,
+                });
+                return (
+                    <OwnerSettlementModal
+                        open={showOwnerSettlementModal}
+                        onClose={() => setShowOwnerSettlementModal(false)}
+                        ownerAgreementId={agreement.id}
+                        ownerAgreementReference={agreement.reference}
+                        defaultStartDate={safeSettlementPeriod.from}
+                        defaultEndDate={safeSettlementPeriod.until}
+                        onBillGenerated={() => {
+                            reloadSummary();
+                        }}
+                    />
+                );
+            })()}
 
             {showPaymentModal && summary && (
                 <AgreementPaymentModal

@@ -261,7 +261,7 @@ describe('CustomerInvoicesPage', () => {
                     direction: 'outbound',
                     search: 'INV-2026',
                 }),
-                undefined
+                expect.any(AbortSignal),
             );
         });
     });

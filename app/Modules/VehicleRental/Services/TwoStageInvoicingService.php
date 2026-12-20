@@ -1355,20 +1355,59 @@ final class TwoStageInvoicingService
         $consolidated = $this->applyDeductionsAsDiscounts($charges['lines'], $charges['sourceLines'],
             $cycle->items->where('item_type', BillingCycleItemType::Deduction), $review);
 
+        $todayDate = $this->calendar->today($context)->toDateString();
+        $preparedLines = $consolidated['lines'];
+        $netSubtotal = (string) $cycle->net_subtotal;
+        $taxAmount = (string) $cycle->tax_amount;
+        $grandTotal = $this->math->compare((string) $cycle->total_billed_amount, '0.000000') > 0
+            ? (string) $cycle->total_billed_amount
+            : $this->math->add($netSubtotal, $taxAmount, 6);
+
+        if ($cycle->status !== BillingCycleStatus::Finalized && $preparedLines !== []) {
+            $prepared = $this->invoiceFactory->prepareTax(new CreateInvoiceData(
+                tenantId: $context->tenantId,
+                organizationUnitId: $context->organizationUnitId,
+                invoiceType: InvoiceType::Sales,
+                direction: InvoiceDirection::Outbound,
+                invoiceDate: $todayDate,
+                currencyId: $cycle->currency_id,
+                exchangeRate: (string) $cycle->exchange_rate,
+                partyType: InvoicePartyType::Customer->value,
+                partyId: $agreement->customer_id,
+                lines: $preparedLines,
+            ));
+            $taxCalc = $prepared->taxCalculation;
+            $preparedLines = $prepared->lines;
+            $taxAmount = $this->math->sub($taxCalc->taxAmount, $taxCalc->withholdingAmount);
+            $netSubtotal = $this->math->sub($this->math->add($taxCalc->totalAmount, $taxCalc->withholdingAmount), $taxAmount);
+            $grandTotal = $taxCalc->totalAmount;
+        }
+
+        $taxRate = $this->math->isPositive($netSubtotal) && $this->math->isPositive($taxAmount)
+            ? rtrim(rtrim($this->math->div($this->math->mul($taxAmount, '100', 6), $netSubtotal, 4), '0'), '.')
+            : '0';
+
         $linesArray = [];
-        foreach ($consolidated['lines'] as $line) {
+        $computedGrossSubtotal = '0.000000';
+        $computedDiscountTotal = '0.000000';
+        foreach ($preparedLines as $line) {
             $discount = isset($line->discountAmount) && is_numeric($line->discountAmount) ? (string) $line->discountAmount : '0.000000';
-            $lineTotal = $this->math->sub(
-                $this->math->mul((string) $line->quantity, (string) $line->unitPrice, 6),
-                $discount,
-                6
+            $lineSubtotal = $this->math->mul((string) $line->quantity, (string) $line->unitPrice, 6);
+            $computedGrossSubtotal = $this->math->add($computedGrossSubtotal, $lineSubtotal, 6);
+            $computedDiscountTotal = $this->math->add($computedDiscountTotal, $discount, 6);
+            $lineOrdinaryTax = $this->math->sub(
+                (string) ($line->taxAmount ?? '0.000000'),
+                (string) ($line->metadata[InvoiceTaxMetadata::WITHHOLDING_AMOUNT] ?? '0.000000'),
             );
+            $lineTotal = $this->math->sub($lineSubtotal, $discount, 6);
             $linesArray[] = [
                 'line_number' => $line->lineNumber,
                 'description' => $line->description,
                 'quantity' => (string) $line->quantity,
+                'unit' => $line->metadata['rental_unit'] ?? null,
                 'unit_price' => (string) $line->unitPrice,
                 'discount_amount' => $discount,
+                'tax_amount' => $lineOrdinaryTax,
                 'line_total' => $lineTotal,
             ];
         }
@@ -1386,38 +1425,53 @@ final class TwoStageInvoicingService
         $tripleOtHours = $this->math->div((string) $tripleOtMinutes, '60', 6);
 
         $assignedVehicles = $cycle->charts->map(fn ($c) => $c->vehicle?->registration_number ?? $c->vehicle?->vehicle_number)->filter()->unique()->values()->all();
-        $assignedDrivers = $cycle->charts->pluck('runningChart.driver_name_snapshot')->filter()->unique()->values()->all();
+        if ($assignedVehicles === [] && $agreement !== null) {
+            $assignedVehicles = $agreement->vehicleUses
+                ->map(fn ($use) => $use->vehicle?->registration_number ?? $use->vehicle?->vehicle_number)
+                ->filter()
+                ->unique()
+                ->values()
+                ->all();
+        }
+        $assignedDrivers = $cycle->charts->pluck('runningChart.driver_name_snapshot')
+            ->concat($cycle->items->pluck('driver.display_name'))
+            ->filter()
+            ->reject(fn (string $name): bool => $name === 'Assigned Driver')
+            ->unique()
+            ->values()
+            ->all();
 
-        $grossSubtotal = $this->math->add(
-            (string) $cycle->base_rent_amount,
-            $this->math->add(
-                (string) $cycle->excess_km_amount,
+        $grossSubtotal = $cycle->status !== BillingCycleStatus::Finalized
+            ? $computedGrossSubtotal
+            : $this->math->add(
+                (string) $cycle->base_rent_amount,
                 $this->math->add(
-                    (string) $cycle->overtime_amount,
+                    (string) $cycle->excess_km_amount,
                     $this->math->add(
-                        (string) $cycle->night_out_amount,
-                        $this->math->add((string) $cycle->tolls_amount, (string) $cycle->additions_amount, 6),
+                        (string) $cycle->overtime_amount,
+                        $this->math->add(
+                            (string) $cycle->night_out_amount,
+                            $this->math->add((string) $cycle->tolls_amount, (string) $cycle->additions_amount, 6),
+                            6
+                        ),
                         6
                     ),
                     6
                 ),
                 6
-            ),
-            6
-        );
+            );
 
-        $discountTotal = (string) $cycle->deductions_amount;
-        $netSubtotal = (string) $cycle->net_subtotal;
-        $taxAmount = (string) $cycle->tax_amount;
-        $grandTotal = $this->math->compare((string) $cycle->total_billed_amount, '0.000000') > 0
-            ? (string) $cycle->total_billed_amount
-            : $this->math->add($netSubtotal, $taxAmount, 6);
+        $discountTotal = $cycle->status !== BillingCycleStatus::Finalized
+            ? $computedDiscountTotal
+            : (string) $cycle->deductions_amount;
 
         return [
             'quotation_number' => 'QUOT-'.($agreement?->reference ?? 'DRAFT')."-C{$cycle->cycle_number}",
-            'quotation_date' => $this->calendar->today($context)->toDateString(),
+            'quotation_date' => $todayDate,
             'currency_code' => $agreement?->currency_code_snapshot,
             'direction' => $kind === AgreementKind::Customer ? 'outbound' : 'inbound',
+            'is_preview' => true,
+            'persisted' => false,
             'customer' => $party ? [
                 'id' => $party->id,
                 'name' => $party->display_name ?? $party->name,
@@ -1468,6 +1522,7 @@ final class TwoStageInvoicingService
                 'gross_subtotal' => $grossSubtotal,
                 'discount_total' => $discountTotal,
                 'net_subtotal' => $netSubtotal,
+                'tax_rate' => $taxRate,
                 'tax_amount' => $taxAmount,
                 'grand_total' => $grandTotal,
                 'net_payable' => $grandTotal,

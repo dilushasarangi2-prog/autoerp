@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace Modules\VehicleRental\Http\Requests;
 
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Modules\Core\Http\Requests\TenantScopedRequest;
 use Modules\VehicleRental\Data\AgreementContext;
@@ -26,9 +27,10 @@ final class OwnerSettlementBillRequest extends TenantScopedRequest
             'start_date' => ['required', 'date_format:Y-m-d'],
             'end_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:start_date'],
             'invoice_date' => ['sometimes', 'date_format:Y-m-d'],
-            'due_date' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:invoice_date'],
+            'due_date' => ['nullable', 'date_format:Y-m-d', Rule::when($this->filled('invoice_date'), ['after_or_equal:invoice_date'])],
             'wht_rate' => ['sometimes', 'decimal:0,6', 'min:0', 'max:100'],
             'exchange_rate' => ['sometimes', 'decimal:0,6', 'gt:0'],
+            'notes' => ['nullable', 'string', 'max:1000'],
             'preview_token' => ['required_with:line_overrides,line_choices', 'string', 'regex:/\A[a-f0-9]{64}\z/'],
             ...self::lineOverrideRules(),
             ...self::lineChoiceRules(),

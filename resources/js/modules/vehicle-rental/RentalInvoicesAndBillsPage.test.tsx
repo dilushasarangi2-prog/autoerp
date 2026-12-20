@@ -415,14 +415,17 @@ describe('RentalInvoicesAndBillsPage', () => {
         });
     });
 
-    it('opens owner settlement modal when + Owner Settlement Bill is clicked', async () => {
+    it('opens owner settlement modal when + Owner Settlement Bill is clicked on AP tab', async () => {
         renderPage();
 
-        const createOwnerBillBtn = screen.getByRole('button', { name: '+ Owner Settlement Bill' });
+        expect(screen.queryByRole('button', { name: '+ Owner Settlement Bill' })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('tab', { name: /Vehicle Owner Bills \(AP\)/i }));
+
+        const createOwnerBillBtn = await screen.findByRole('button', { name: '+ Owner Settlement Bill' });
         fireEvent.click(createOwnerBillBtn);
 
         await waitFor(() => {
-            expect(screen.getByText('Generate Inbound AP Supplier Bill')).toBeInTheDocument();
+            expect(screen.getByText('Generate Vehicle Owner Bill')).toBeInTheDocument();
             expect(screen.getByLabelText('Settlement Period Start')).toBeInTheDocument();
             expect(screen.getByLabelText('Settlement Period End')).toBeInTheDocument();
             expect(screen.getByLabelText('WHT Rate (%)')).toBeInTheDocument();
@@ -487,5 +490,20 @@ describe('RentalInvoicesAndBillsPage', () => {
             'vehicle-rental.customer-agreements.bill',
             'vehicle-rental.owner-agreements.bill',
         ];
+    });
+
+    it('renders Drafts KPI, party LookupSelect filter, and Reset button in unified list view', async () => {
+        renderPage();
+
+        await waitFor(() => {
+            expect(screen.getByText('Draft Invoices')).toBeInTheDocument();
+            expect(screen.getByRole('combobox', { name: 'Customer' })).toBeInTheDocument();
+        });
+
+        const searchInput = screen.getByLabelText('Search');
+        fireEvent.change(searchInput, { target: { value: 'INV-2026' } });
+        const resetBtn = await screen.findByRole('button', { name: 'Reset' });
+        fireEvent.click(resetBtn);
+        expect(searchInput).toHaveValue('');
     });
 });

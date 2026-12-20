@@ -523,3 +523,35 @@ it('queues and voids consolidated agreement adjustments from the agreement panel
         expect(voidAgreementAdjustment).toHaveBeenCalledWith(501, 1, 'Entered twice');
     });
 });
+
+it('exposes + New Billing Cycle only for customer agreements and not owner agreements', async () => {
+    const { rerender } = render(
+        <MemoryRouter>
+            <AgreementFinancialSummaryPanel
+                kind={AgreementKind.Customer}
+                agreement={mockAgreement}
+                canManageAdjustments={true}
+            />
+        </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('button', { name: '+ New Billing Cycle' })).toBeInTheDocument();
+
+    rerender(
+        <MemoryRouter>
+            <AgreementFinancialSummaryPanel
+                kind={AgreementKind.Owner}
+                agreement={mockAgreement}
+                canManageAdjustments={true}
+            />
+        </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('button', { name: 'Generate Owner Settlement Bill' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '+ New Billing Cycle' })).not.toBeInTheDocument();
+
+    // Open-ended owner agreement must clamp default period to current month rather than starts_on in an earlier month
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Owner Settlement Bill' }));
+    const startInput = await screen.findByLabelText('Settlement Period Start') as HTMLInputElement;
+    expect(startInput.value).not.toBe('2026-09-07');
+});

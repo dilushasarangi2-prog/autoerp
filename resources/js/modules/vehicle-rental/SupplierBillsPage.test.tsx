@@ -267,7 +267,7 @@ describe('SupplierBillsPage', () => {
                     direction: 'inbound',
                     search: 'BILL-999',
                 }),
-                undefined
+                expect.any(AbortSignal),
             );
         });
     });

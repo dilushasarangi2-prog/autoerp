@@ -16,10 +16,25 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Modules\Core\Services\DecimalMath;
 use Modules\Core\Tenancy\TenantFeature;
+use Modules\Tax\Services\TaxMasterDataService;
 use Modules\VehicleRental\Enums\AgreementAction;
+use Modules\VehicleRental\Enums\AgreementAdjustmentCategory;
+use Modules\VehicleRental\Enums\AgreementAdjustmentType;
 use Modules\VehicleRental\Enums\AgreementKind;
+use Modules\VehicleRental\Enums\DriverIdentitySource;
+use Modules\VehicleRental\Enums\RentalExpenseAllocationStatus;
+use Modules\VehicleRental\Enums\RentalExpenseAllocationType;
+use Modules\VehicleRental\Enums\RentalExpenseStatus;
+use Modules\VehicleRental\Enums\RentalExpenseType;
+use Modules\VehicleRental\Enums\RunningChartAction;
+use Modules\VehicleRental\Enums\VehicleUseAction;
+use Modules\VehicleRental\Models\RentalExpense;
+use Modules\VehicleRental\Models\RentalExpenseAllocation;
 use Modules\VehicleRental\Services\AgreementService;
 use Modules\VehicleRental\Services\RentalAuthorization;
+use Modules\VehicleRental\Services\RunningChartService;
+use Modules\VehicleRental\Services\TwoStageInvoicingService;
+use Modules\VehicleRental\Services\VehicleUseService;
 use Tests\TestCase;
 
 class RentalQuotationPreviewTest extends TestCase
@@ -188,5 +203,186 @@ class RentalQuotationPreviewTest extends TestCase
         $this->assertSame($invoicesBefore, DB::table('invoices')->count(), 'Invoices count must not change on owner bill preview');
         $this->assertSame($invoiceLinesBefore, DB::table('invoice_lines')->count(), 'Invoice lines count must not change on owner bill preview');
         $this->assertSame($cyclesBefore, DB::table('vehicle_rental_billing_cycles')->count(), 'Billing cycles count must not change on owner bill preview');
+    }
+
+    public function test_customer_quotation_preview_uses_tax_module_and_includes_queued_adjustments_recoveries_and_drivers(): void
+    {
+        [$context, $customerData, $ownerData] = $this->loginFixture(
+            array_keys(RentalAuthorization::descriptions()),
+            [TenantFeature::VEHICLE_RENTAL, TenantFeature::INVOICE]
+        );
+
+        $agreementId = 0;
+        $cycleId = 0;
+        $invoicesBefore = 0;
+
+        $this->withTenantExecutionContext($context->tenantId, function () use ($context, $customerData, $ownerData, &$agreementId, &$cycleId, &$invoicesBefore): void {
+            $taxes = app(TaxMasterDataService::class);
+            $tax = $taxes->saveTax([
+                'tenant_id' => $context->tenantId,
+                'organization_unit_id' => $context->organizationUnitId,
+                'code' => 'QUOT-VAT',
+                'name' => 'Quotation VAT 15%',
+                'tax_type' => 'VAT',
+                'calculation_method' => 'exclusive',
+                'payable' => true,
+                'active' => true,
+            ]);
+            $taxes->saveRate($tax, ['rate' => '15', 'effective_from' => '2026-01-01', 'effective_to' => null, 'active' => true]);
+            $taxes->saveGroup([
+                'tenant_id' => $context->tenantId,
+                'organization_unit_id' => $context->organizationUnitId,
+                'code' => 'QUOT-VAT-DEFAULT',
+                'name' => 'Quotation VAT Default',
+                'is_default' => true,
+                'active' => true,
+            ], [['tax_id' => $tax->id, 'sequence' => 1, 'active' => true]]);
+
+            $agreements = app(AgreementService::class);
+            $customerData['starts_on'] = '2026-09-01';
+            $customerData['ends_on'] = '2026-09-30';
+            $customerData['agreed_on'] = '2026-09-01';
+            $customerData['terms'] = [
+                'base_rate' => '20000.000000',
+                'included_km' => '100.000000',
+                'excess_km_rate' => '50.000000',
+            ];
+            $custAg = $agreements->create(AgreementKind::Customer, $context, $customerData);
+            $custAg = $agreements->change(AgreementKind::Customer, $context, $custAg->id, (int) $custAg->row_version, AgreementAction::Activate);
+            $agreementId = $custAg->id;
+
+            $ownerData['starts_on'] = '2026-09-01';
+            $ownerData['ends_on'] = '2026-09-30';
+            $ownerData['agreed_on'] = '2026-09-01';
+            $ownerAg = $agreements->create(AgreementKind::Owner, $context, $ownerData);
+            $ownerAg = $agreements->change(AgreementKind::Owner, $context, $ownerAg->id, (int) $ownerAg->row_version, AgreementAction::Activate);
+
+            $uses = app(VehicleUseService::class);
+            $use = $uses->plan($context, $custAg->id, (int) $custAg->row_version, [
+                'vehicle_id' => $ownerAg->vehicle_id,
+                'owner_agreement_id' => $ownerAg->id,
+                'starts_at' => '2026-09-01T08:00:00+00:00',
+                'ends_at' => '2026-09-30T18:00:00+00:00',
+            ]);
+            $use = $uses->transition($context, $use->id, (int) $use->row_version, VehicleUseAction::Handover, [
+                'occurred_at' => '2026-09-01T08:00:00+00:00',
+                'odometer' => '1000.000000',
+                'reason' => 'Handover',
+            ]);
+
+            $charts = app(RunningChartService::class);
+            $chart = $charts->create($context, $use->id, (int) $use->row_version, [
+                'reference' => 'RC-QUOT-01',
+                'starts_at' => '2026-09-05T08:00:00+00:00',
+                'ends_at' => '2026-09-05T17:00:00+00:00',
+                'start_odometer' => '1000.000000',
+                'end_odometer' => '1140.000000',
+                'commercial_km' => '140.000000',
+                'driver_identity_source' => DriverIdentitySource::External->value,
+                'driver_name_snapshot' => 'Nimal Perera',
+                'driver_reference_snapshot' => 'DRV-QUOT-1',
+            ]);
+            $chart = $charts->change($context, $chart->id, (int) $chart->row_version, RunningChartAction::Finalize, ['reason' => 'Finalized']);
+
+            // Confirmed customer expense recovery (1000 + 200 markup = 1200)
+            $expense = new RentalExpense;
+            $expense->tenant_id = $context->tenantId;
+            $expense->organization_unit_id = $context->organizationUnitId;
+            $expense->expense_number = 'EXP-QUOT-01';
+            $expense->expense_type = RentalExpenseType::Toll;
+            $expense->status = RentalExpenseStatus::Allocated;
+            $expense->vehicle_id = $ownerAg->vehicle_id;
+            $expense->vehicle_label_snapshot = 'CAR-QUOT';
+            $expense->fingerprint = 'FP-QUOT-01';
+            $expense->expense_date = '2026-09-12';
+            $expense->currency_id = $custAg->currency_id;
+            $expense->currency_code_snapshot = $custAg->currency_code_snapshot;
+            $expense->gross_amount = '1000.000000';
+            $expense->tax_amount = '0.000000';
+            $expense->net_amount = '1000.000000';
+            $expense->description = 'Expressway toll recovery';
+            $expense->created_by = $context->actorId;
+            $expense->save();
+
+            $alloc = new RentalExpenseAllocation;
+            $alloc->tenant_id = $context->tenantId;
+            $alloc->organization_unit_id = $context->organizationUnitId;
+            $alloc->expense_id = $expense->id;
+            $alloc->sequence = 1;
+            $alloc->allocation_type = RentalExpenseAllocationType::CustomerRecovery;
+            $alloc->target_customer_agreement_id = $custAg->id;
+            $alloc->net_amount = '1000.000000';
+            $alloc->markup_amount = '200.000000';
+            $alloc->total_amount = '1200.000000';
+            $alloc->status = RentalExpenseAllocationStatus::Confirmed;
+            $alloc->save();
+
+            $billing = app(TwoStageInvoicingService::class);
+            $cycle = $billing->createCycle(AgreementKind::Customer, $context, $custAg->id, [
+                'period_from' => '2026-09-01',
+                'period_until' => '2026-09-30',
+                'billing_mode' => 'with_running_chart',
+                'finalization_mode' => 'consolidated_revision',
+                'issue_initial_invoice' => false,
+            ]);
+            $billing->attachRunningCharts($context, $cycle->id, [$chart->id], (int) $cycle->row_version);
+            $cycleId = $cycle->id;
+
+            $invoicesBefore = DB::table('invoices')->count();
+        });
+
+        // Queued authorized adjustments via HTTP API: +800 debit, -3000 credit
+        $this->postJson('/api/v1/vehicle-rental/adjustments', [
+            'customer_agreement_id' => $agreementId,
+            'adjustment_type' => AgreementAdjustmentType::DebitNote->value,
+            'category' => AgreementAdjustmentCategory::Other->value,
+            'amount' => '800.000000',
+            'reason' => 'Airport waiting surcharge',
+        ])->assertCreated();
+        $this->postJson('/api/v1/vehicle-rental/adjustments', [
+            'customer_agreement_id' => $agreementId,
+            'adjustment_type' => AgreementAdjustmentType::CreditNote->value,
+            'category' => AgreementAdjustmentCategory::DowntimeCompensation->value,
+            'amount' => '3000.000000',
+            'reason' => 'Service downtime rebate',
+        ])->assertCreated();
+
+        // 1. Agreement-based preview without manual tax_rate or tolls_amount
+        // Base 20000 + Excess KM (40 * 50 = 2000) + Recovery 1200 + Debit 800 = 24000 gross
+        // Less Credit 3000 discount = 21000 net; 15% Tax = 3150; Grand Total = 24150
+        $resAgreement = $this->postJson('/api/v1/vehicle-rental/billing/quotation-preview', [
+            'agreement_id' => $agreementId,
+            'period_from' => '2026-09-01',
+            'period_until' => '2026-09-30',
+        ])->assertOk();
+
+        $agData = $resAgreement->json('data');
+        $this->assertSame(['Nimal Perera'], $agData['telematics']['assigned_drivers']);
+        $this->assertSame('0.000000', $agData['financial_breakdown']['tolls_amount']);
+        $this->assertEqualsWithDelta(24000.0, (float) $agData['financial_breakdown']['gross_subtotal'], 0.01);
+        $this->assertEqualsWithDelta(3000.0, (float) $agData['financial_breakdown']['discount_total'], 0.01);
+        $this->assertEqualsWithDelta(21000.0, (float) $agData['financial_breakdown']['net_subtotal'], 0.01);
+        $this->assertSame('15', $agData['financial_breakdown']['tax_rate']);
+        $this->assertEqualsWithDelta(3150.0, (float) $agData['financial_breakdown']['tax_amount'], 0.01);
+        $this->assertEqualsWithDelta(24150.0, (float) $agData['financial_breakdown']['grand_total'], 0.01);
+        foreach ($agData['lines'] as $line) {
+            $this->assertGreaterThanOrEqual(0.0, (float) $line['unit_price']);
+        }
+
+        // 2. Unfinalized cycle-based preview computes identical Tax Module totals and coherent gross/discount/net
+        $resCycle = $this->postJson('/api/v1/vehicle-rental/billing/quotation-preview', [
+            'billing_cycle_id' => $cycleId,
+        ])->assertOk();
+
+        $cyData = $resCycle->json('data');
+        $this->assertSame(['Nimal Perera'], $cyData['telematics']['assigned_drivers']);
+        $this->assertEqualsWithDelta(24000.0, (float) $cyData['financial_breakdown']['gross_subtotal'], 0.01);
+        $this->assertEqualsWithDelta(3000.0, (float) $cyData['financial_breakdown']['discount_total'], 0.01);
+        $this->assertEqualsWithDelta(21000.0, (float) $cyData['financial_breakdown']['net_subtotal'], 0.01);
+        $this->assertSame('15', $cyData['financial_breakdown']['tax_rate']);
+        $this->assertEqualsWithDelta(3150.0, (float) $cyData['financial_breakdown']['tax_amount'], 0.01);
+        $this->assertEqualsWithDelta(24150.0, (float) $cyData['financial_breakdown']['grand_total'], 0.01);
+
+        $this->assertSame($invoicesBefore, DB::table('invoices')->count());
     }
 }

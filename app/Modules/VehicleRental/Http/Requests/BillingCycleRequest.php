@@ -61,7 +61,7 @@ final class BillingCycleRequest extends TenantScopedRequest
             'issue_initial_invoice' => ['sometimes', 'boolean'],
             'use_existing_base_invoice' => ['sometimes', 'boolean'],
             'invoice_date' => ['sometimes', 'date_format:'.AgreementFields::DATE_FORMAT],
-            'due_date' => ['nullable', 'date_format:'.AgreementFields::DATE_FORMAT, 'after_or_equal:invoice_date'],
+            'due_date' => ['nullable', 'date_format:'.AgreementFields::DATE_FORMAT, Rule::when($this->filled('invoice_date'), ['after_or_equal:invoice_date'])],
             'exchange_rate' => ['sometimes', 'decimal:0,6', 'regex:'.AgreementFields::DECIMAL_PATTERN, 'gt:0'],
         ];
     }

@@ -39,6 +39,7 @@ use Modules\Invoice\Enums\InvoiceType;
 use Modules\Invoice\Models\Invoice;
 use Modules\Invoice\Services\InvoiceCreationService;
 use Modules\Invoice\Services\TaxedSourceInvoiceFactory;
+use Modules\Tax\DTOs\TaxAmountData;
 use Modules\VehicleRental\Data\AgreementContext;
 use Modules\VehicleRental\Enums\AgreementAdjustmentStatus;
 use Modules\VehicleRental\Enums\AgreementAdjustmentType;
@@ -158,7 +159,12 @@ final class OwnerSettlementBillingService
             $applicableAdjDeductions = $facts['adjustment_deductions'];
             $netPayable = $facts['net_payable'];
 
-            $notes = trim('Owner Settlement AP Bill. Gross: '.$grossPayable.', WHT: '.$whtAmount.', Net Payable: '.$netPayable."\n".$facts['review_notes']);
+            $userNotes = trim((string) ($input['notes'] ?? ''));
+            $notes = implode("\n", array_filter([
+                $userNotes !== '' ? $userNotes : null,
+                'Owner Settlement AP Bill. Gross: '.$grossPayable.', WHT: '.$whtAmount.', Net Payable: '.$netPayable,
+                $facts['review_notes'] !== '' ? $facts['review_notes'] : null,
+            ]));
 
             $hasWht = $this->math->compare($whtAmount, '0.000000') > 0;
             $hasMaintenance = $this->math->compare($applicableMaintenance, '0.000000') > 0;
@@ -1062,11 +1068,95 @@ final class OwnerSettlementBillingService
         $whtRate = $this->math->normalize((string) ($input['wht_rate'] ?? '0'));
 
         $invoiceDate = (string) ($input['invoice_date'] ?? $this->calendar->today($context)->toDateString());
+        $dueDate = ! empty($input['due_date']) ? (string) $input['due_date'] : null;
         $facts = $this->calculateOwnerSettlementFacts($agreement, $start, $end, $whtRate, $invoiceDate, $context, lineOverrides: $input['line_overrides'] ?? [], lineChoices: $input['line_choices'] ?? []);
 
         $partyCode = $agreement->party?->code ?? $agreement->party?->supplier_number ?? '-';
         $partyPhone = $agreement->party?->phone ?? $agreement->party?->mobile ?? null;
         $vehicleNo = $agreement->vehicle?->registration_number ?? $agreement->vehicle?->vehicle_number ?? 'Fleet Vehicle';
+
+        $chargesTotal = $this->math->sum(array_map(
+            fn (InvoiceLineData $line): string => $this->math->mul($line->quantity, $line->unitPrice),
+            $facts['lines'],
+        ));
+        $includedTax = $facts['tax_calculation'] === null
+            ? '0.000000'
+            : $this->math->sum(collect($facts['tax_calculation']->lineResults)
+                ->flatMap(fn ($line): array => $line->taxes)
+                ->filter(fn (TaxAmountData $amount): bool => ! $amount->isWithholding
+                    && $amount->calculationMethod === InvoiceTaxMetadata::CALCULATION_METHOD_INCLUSIVE)
+                ->pluck('taxAmount'));
+        $subtotalBeforeTax = $facts['tax_calculation'] === null
+            ? $chargesTotal
+            : $this->math->sub(
+                $this->math->add($facts['tax_calculation']->totalAmount, $facts['tax_calculation']->withholdingAmount),
+                $facts['tax_amount'],
+            );
+        $otherDeductions = $this->math->add($facts['maintenance_deductions'], $facts['adjustment_deductions']);
+        $drivers = $facts['charts']->pluck('driver_name_snapshot')->filter()
+            ->reject(fn (string $name): bool => $name === 'Assigned Driver')->unique()->values();
+        $docReferences = [
+            ['label' => 'Vehicle Registration', 'value' => $vehicleNo],
+            ['label' => 'Settlement Period', 'value' => $startDate.' To '.$endDate],
+        ];
+        if ($drivers->isNotEmpty()) {
+            $docReferences[] = ['label' => 'Assigned Driver(s)', 'value' => $drivers->implode(', ')];
+        }
+        $documentPreview = [
+            'kind' => 'purchase',
+            'invoice_date' => $invoiceDate,
+            'due_date' => $dueDate,
+            'period_from' => $startDate,
+            'period_until' => $endDate,
+            'references' => $docReferences,
+            'charges' => $chargesTotal,
+            'line_allowances' => '0.000000',
+            'included_tax' => $includedTax,
+            'subtotal_before_tax' => $subtotalBeforeTax,
+            'ordinary_tax' => $facts['tax_amount'],
+            'withholding' => $facts['wht_amount'],
+            'other_deductions' => $otherDeductions,
+            'grand_total' => $facts['net_payable'],
+            'lines' => array_map(fn (InvoiceLineData $line, int $idx): array => [
+                'line_number' => $line->lineNumber,
+                'description' => $line->description,
+                'quantity' => $line->quantity,
+                'unit' => $line->metadata['rental_unit'] ?? null,
+                'unit_price' => $line->unitPrice,
+                'formula' => $line->metadata['rental_formula'] ?? null,
+                'original_amount' => $line->metadata['rental_original_amount'] ?? null,
+                'override_reason' => $line->metadata['rental_override_reason'] ?? null,
+                'discount_amount' => $line->discountAmount,
+                'allowances' => $line->metadata['rental_line_deductions'] ?? [],
+                'ordinary_tax' => $facts['preview_lines'][$idx]['tax_amount'] ?? '0.000000',
+                'line_total' => $line->lineTotal ?? $facts['preview_lines'][$idx]['line_total'] ?? '0.000000',
+            ], $facts['lines'], array_keys($facts['lines'])),
+        ];
+
+        $facts['charts']->loadMissing('vehicleUse.vehicle');
+        $previewCharts = $facts['charts']->filter()->map(fn (RunningChart $chart): array => [
+            'id' => $chart->id,
+            'reference' => $chart->reference,
+            'starts_at' => $chart->starts_at?->setTimezone($timezone)->format('Y-m-d H:i'),
+            'ends_at' => $chart->ends_at?->setTimezone($timezone)->format('Y-m-d H:i'),
+            'commercial_km' => (string) ($chart->commercial_km ?? '0.000000'),
+            'normal_ot_minutes' => (int) ($chart->normal_ot_minutes ?? 0),
+            'double_ot_minutes' => (int) ($chart->double_ot_minutes ?? 0),
+            'triple_ot_minutes' => (int) ($chart->triple_ot_minutes ?? 0),
+            'night_outs' => (int) ($chart->night_outs ?? 0),
+            'driver_name' => $chart->driver_name_snapshot ?? 'Assigned Driver',
+            'vehicle_number' => $chart->vehicleUse?->vehicle?->registration_number
+                ?? $chart->vehicleUse?->vehicle?->vehicle_number
+                ?? $vehicleNo,
+        ])->values()->all();
+
+        $previewExpenseAllocations = $facts['expense_allocations']->map(fn (RentalExpenseAllocation $alloc): array => [
+            'id' => $alloc->id,
+            'expense_number' => $alloc->expense?->expense_number ?? ('EXP-'.$alloc->expense_id),
+            'expense_type' => $alloc->expense?->expense_type?->label() ?? 'Expense',
+            'expense_date' => $alloc->expense?->expense_date?->toDateString(),
+            'total_amount' => (string) $alloc->total_amount,
+        ])->values()->all();
 
         $breakdownData = [
             'gross_payable' => $facts['gross_payable'],
@@ -1150,9 +1240,14 @@ final class OwnerSettlementBillingService
             'line_items' => $facts['preview_lines'],
             'adjustments' => $facts['preview_adjustments'],
             'telematics' => $facts['telematics'],
+            'charts' => $previewCharts,
+            'expense_allocations' => $previewExpenseAllocations,
+            'document_preview' => $documentPreview,
             'financial_breakdown' => $breakdownData,
             'breakdown' => $breakdownData,
-            'notes' => 'Pro-forma settlement preview. Gross: '.$facts['gross_payable'].', WHT: '.$facts['wht_amount'].', Net Payable: '.$facts['net_payable'],
+            'notes' => trim((string) ($input['notes'] ?? '')) !== ''
+                ? trim((string) $input['notes'])
+                : 'Pro-forma settlement preview. Gross: '.$facts['gross_payable'].', WHT: '.$facts['wht_amount'].', Net Payable: '.$facts['net_payable'],
         ];
     }
 

@@ -23,6 +23,9 @@ use Illuminate\Validation\ValidationException;
 use Modules\Core\Services\DecimalMath;
 use Modules\Core\Tenancy\TenantFeature;
 use Modules\Invoice\Constants\InvoicePermission;
+use Modules\Invoice\Constants\InvoiceTaxMetadata;
+use Modules\Invoice\DTOs\CreateInvoiceData;
+use Modules\Invoice\DTOs\InvoiceLineData;
 use Modules\Invoice\Enums\AdjustmentEffect;
 use Modules\Invoice\Enums\AdjustmentType;
 use Modules\Invoice\Enums\InvoiceDirection;
@@ -35,6 +38,7 @@ use Modules\Invoice\Models\InvoiceAdjustment;
 use Modules\Invoice\Models\InvoiceLine;
 use Modules\Invoice\Services\InvoiceFinancialPresentation;
 use Modules\Invoice\Services\InvoiceStatusService;
+use Modules\Invoice\Services\TaxedSourceInvoiceFactory;
 use Modules\Payment\Constants\PaymentPermission;
 use Modules\Payment\Enums\AllocationStatus;
 use Modules\Payment\Enums\PaymentDirection;
@@ -47,6 +51,7 @@ use Modules\Tenant\Services\TenantEntitlementService;
 use Modules\User\Services\UserAccessResolver;
 use Modules\VehicleRental\Constants\OperationalFields;
 use Modules\VehicleRental\Data\AgreementContext;
+use Modules\VehicleRental\Enums\AgreementAdjustmentType;
 use Modules\VehicleRental\Enums\AgreementKind;
 use Modules\VehicleRental\Enums\AgreementStatus;
 use Modules\VehicleRental\Enums\BaseChargeSource;
@@ -55,6 +60,9 @@ use Modules\VehicleRental\Enums\BillingCycleItemCategory;
 use Modules\VehicleRental\Enums\BillingCycleStatus;
 use Modules\VehicleRental\Enums\RentalBasis;
 use Modules\VehicleRental\Enums\RentalDocumentBalanceStatus;
+use Modules\VehicleRental\Enums\RentalExpenseAllocationStatus;
+use Modules\VehicleRental\Enums\RentalExpenseAllocationType;
+use Modules\VehicleRental\Enums\RentalExpenseStatus;
 use Modules\VehicleRental\Enums\RunningChartEntryType;
 use Modules\VehicleRental\Enums\RunningChartStatus;
 use Modules\VehicleRental\Enums\UsageChargeSource;
@@ -90,6 +98,7 @@ final class RentalBillingDocumentService
         private readonly OwnerSettlementBillingService $ownerSettlementBillingService,
         private readonly TenantEntitlementService $entitlements,
         private readonly MileageAllowance $mileage,
+        private readonly TaxedSourceInvoiceFactory $invoiceFactory,
     ) {}
 
     /**
@@ -1624,16 +1633,20 @@ final class RentalBillingDocumentService
         $vehicleNo = $vehicle?->registration_number ?? $vehicle?->vehicle_number ?? 'Fleet Vehicle';
         $vehicleMakeModel = trim(($vehicle?->make?->name ?? '').' '.($vehicle?->model?->name ?? ''));
 
-        $lines = [
-            [
-                'line_number' => 1,
+        $lines = [];
+        $lineNum = 1;
+        if ($this->math->isPositive($baseRent)) {
+            $lines[] = [
+                'line_number' => $lineNum++,
                 'description' => "Base Rental Fee · {$vehicleNo} · {$custodyDays}/{$daysInPeriod} Custody Days ({$fromStr} To {$untilStr})",
-                'quantity' => $isDaily ? (string) $custodyDays : '1',
+                'quantity' => $isDaily ? (string) $custodyDays : '1.000000',
+                'unit' => $isDaily ? 'days' : null,
                 'unit_price' => $isDaily ? $baseRate : $baseRent,
                 'discount_amount' => '0.000000',
+                'tax_amount' => '0.000000',
                 'line_total' => $baseRent,
-            ],
-        ];
+            ];
+        }
 
         $periodStart = $fromDate->startOfDay()->utc()->format(OperationalFields::DATABASE_TIMESTAMP_FORMAT);
         $periodEnd = $untilDate->addDay()->startOfDay()->utc()->format(OperationalFields::DATABASE_TIMESTAMP_FORMAT);
@@ -1645,6 +1658,9 @@ final class RentalBillingDocumentService
             ->where('status', RunningChartStatus::Finalized)
             ->where('starts_at', '>=', $periodStart)
             ->where('ends_at', '<=', $periodEnd)
+            ->with(['vehicleUse.vehicle.make', 'vehicleUse.vehicle.model'])
+            ->orderBy('starts_at')
+            ->orderBy('id')
             ->get();
 
         $commercialKm = '0.000000';
@@ -1699,15 +1715,15 @@ final class RentalBillingDocumentService
             ? (string) $input['tolls_amount']
             : '0.000000';
 
-        $lineNum = 2;
-
         if ($this->math->compare($driverAmount, '0.000000') > 0) {
             $lines[] = [
                 'line_number' => $lineNum++,
                 'description' => 'Driver services and allowance · '.$driverFormula,
-                'quantity' => $isDaily ? (string) $custodyDays : '1',
+                'quantity' => $isDaily ? (string) $custodyDays : '1.000000',
+                'unit' => $isDaily ? 'days' : null,
                 'unit_price' => $isDaily ? $driverRate : $driverAmount,
                 'discount_amount' => '0.000000',
+                'tax_amount' => '0.000000',
                 'line_total' => $driverAmount,
             ];
         }
@@ -1717,8 +1733,10 @@ final class RentalBillingDocumentService
                 'line_number' => $lineNum++,
                 'description' => "Excess Mileage Charge · {$excessKm} km @ {$excessRate}/km",
                 'quantity' => $excessKm,
+                'unit' => 'km',
                 'unit_price' => $excessRate,
                 'discount_amount' => '0.000000',
+                'tax_amount' => '0.000000',
                 'line_total' => $excessKmAmount,
             ];
         }
@@ -1737,8 +1755,10 @@ final class RentalBillingDocumentService
                 'line_number' => $lineNum++,
                 'description' => "Driver Overtime · {$tier} · {$measure} @ {$rate}/hr",
                 'quantity' => $extends ? $hours : '1.000000',
+                'unit' => $extends ? 'hrs' : null,
                 'unit_price' => $extends ? $rate : $amount,
                 'discount_amount' => '0.000000',
+                'tax_amount' => '0.000000',
                 'line_total' => $amount,
             ];
         }
@@ -1748,8 +1768,10 @@ final class RentalBillingDocumentService
                 'line_number' => $lineNum++,
                 'description' => "Driver Night-Out Allowance · {$nightOutsCount} Nights @ {$nightOutRate}",
                 'quantity' => (string) $nightOutsCount,
+                'unit' => 'nights',
                 'unit_price' => $nightOutRate,
                 'discount_amount' => '0.000000',
+                'tax_amount' => '0.000000',
                 'line_total' => $nightOutAmount,
             ];
         }
@@ -1759,13 +1781,15 @@ final class RentalBillingDocumentService
                 'line_number' => $lineNum++,
                 'description' => 'Expressway Tolls & Parking Charges',
                 'quantity' => '1.000000',
+                'unit' => null,
                 'unit_price' => $tollsAmount,
                 'discount_amount' => '0.000000',
+                'tax_amount' => '0.000000',
                 'line_total' => $tollsAmount,
             ];
         }
 
-        // Additions
+        // Additions (AC differentials, confirmed customer recoveries, pending authorized debit adjustments, manual inputs)
         $additionsAmount = '0.000000';
         foreach ($charts as $chart) {
             $charge = $this->airConditioningPricing->forChart($chart, $agreement->terms ?? []);
@@ -1777,11 +1801,82 @@ final class RentalBillingDocumentService
                 'line_number' => $lineNum++,
                 'description' => $charge['label'].' · '.$charge['formula'],
                 'quantity' => $charge['distance'],
+                'unit' => 'km',
                 'unit_price' => $charge['rate'],
                 'discount_amount' => '0.000000',
+                'tax_amount' => '0.000000',
                 'line_total' => $charge['amount'],
             ];
         }
+
+        $cutoff = min($untilStr, $today->toDateString());
+        $recoveries = RentalExpenseAllocation::query()
+            ->where('tenant_id', $context->tenantId)
+            ->where('organization_unit_id', $context->organizationUnitId)
+            ->where('target_customer_agreement_id', $agreement->id)
+            ->where('allocation_type', RentalExpenseAllocationType::CustomerRecovery)
+            ->where('status', RentalExpenseAllocationStatus::Confirmed->value)
+            ->whereNull('invoice_id')
+            ->where('net_amount', '>', '0')
+            ->where('withholding_amount', '0')
+            ->whereHas('expense', fn (Builder $query) => $query
+                ->where('organization_unit_id', $context->organizationUnitId)
+                ->where('status', RentalExpenseStatus::Allocated)
+                ->where('currency_id', $agreement->currency_id)
+                ->where('expense_date', '<=', $cutoff))
+            ->with('expense')
+            ->orderBy('id')
+            ->get();
+        foreach ($recoveries as $recovery) {
+            $recoverableAmount = $this->math->add((string) $recovery->net_amount, (string) ($recovery->markup_amount ?? '0'));
+            if (! $this->math->isPositive($recoverableAmount)) {
+                continue;
+            }
+            $additionsAmount = $this->math->add($additionsAmount, $recoverableAmount, 6);
+            $expense = $recovery->expense;
+            $lines[] = [
+                'line_number' => $lineNum++,
+                'description' => 'Expense recovery ['.$expense->expense_number.'] · '.$expense->expense_type->label().' · '.$expense->expense_date->toDateString(),
+                'quantity' => '1.000000',
+                'unit' => null,
+                'unit_price' => $recoverableAmount,
+                'discount_amount' => '0.000000',
+                'tax_amount' => '0.000000',
+                'line_total' => $recoverableAmount,
+            ];
+        }
+
+        $queuedAdjustments = AgreementAdjustment::query()
+            ->where('tenant_id', $context->tenantId)
+            ->where('organization_unit_id', $context->organizationUnitId)
+            ->where('customer_agreement_id', $agreement->id)
+            ->pendingCycleBilling()
+            ->orderBy('id')
+            ->get();
+
+        $deductionsAmount = '0.000000';
+        foreach ($queuedAdjustments as $adj) {
+            $adjAmt = (string) $adj->amount;
+            if (! $this->math->isPositive($adjAmt)) {
+                continue;
+            }
+            if ($adj->adjustment_type === AgreementAdjustmentType::DebitNote) {
+                $additionsAmount = $this->math->add($additionsAmount, $adjAmt, 6);
+                $lines[] = [
+                    'line_number' => $lineNum++,
+                    'description' => "Adjustment [{$adj->reference}] - {$adj->category->label()}: {$adj->reason}",
+                    'quantity' => '1.000000',
+                    'unit' => null,
+                    'unit_price' => $adjAmt,
+                    'discount_amount' => '0.000000',
+                    'tax_amount' => '0.000000',
+                    'line_total' => $adjAmt,
+                ];
+            } else {
+                $deductionsAmount = $this->math->add($deductionsAmount, $adjAmt, 6);
+            }
+        }
+
         $additions = is_array($input['additions'] ?? null) ? $input['additions'] : [];
         foreach ($additions as $addition) {
             $addAmt = isset($addition['amount']) && is_numeric($addition['amount']) ? (string) $addition['amount'] : '0.000000';
@@ -1791,28 +1886,21 @@ final class RentalBillingDocumentService
                     'line_number' => $lineNum++,
                     'description' => (string) ($addition['description'] ?? 'Sundry Addition'),
                     'quantity' => '1.000000',
+                    'unit' => null,
                     'unit_price' => $addAmt,
                     'discount_amount' => '0.000000',
+                    'tax_amount' => '0.000000',
                     'line_total' => $addAmt,
                 ];
             }
         }
 
-        // Deductions as discounts
-        $deductionsAmount = '0.000000';
+        // Manual simulation deductions
         $deductions = is_array($input['deductions'] ?? null) ? $input['deductions'] : [];
         foreach ($deductions as $deduction) {
             $dedAmt = isset($deduction['amount']) && is_numeric($deduction['amount']) ? (string) $deduction['amount'] : '0.000000';
             if ($this->math->compare($dedAmt, '0.000000') > 0) {
                 $deductionsAmount = $this->math->add($deductionsAmount, $dedAmt, 6);
-                $lines[] = [
-                    'line_number' => $lineNum++,
-                    'description' => ((string) ($deduction['description'] ?? 'Promotional Discount')).' (Discount)',
-                    'quantity' => '1.000000',
-                    'unit_price' => '-'.$dedAmt,
-                    'discount_amount' => '0.000000',
-                    'line_total' => '-'.$dedAmt,
-                ];
             }
         }
 
@@ -1833,11 +1921,95 @@ final class RentalBillingDocumentService
         if ($this->math->compare($grossSubtotal, $deductionsAmount) < 0) {
             throw ValidationException::withMessages(['deductions' => ['Quotation deductions cannot exceed the gross charges.']]);
         }
+
+        // Allocate deductions as discount_amount across positive charge lines (matching invoice creation)
+        $remainingDiscount = $deductionsAmount;
+        foreach ($lines as &$line) {
+            if (! $this->math->isPositive($remainingDiscount)) {
+                break;
+            }
+            $available = $this->math->mul((string) $line['quantity'], (string) $line['unit_price'], 6);
+            if ($this->math->isPositive($available)) {
+                $discountToApply = $this->math->compare($remainingDiscount, $available) >= 0 ? $available : $remainingDiscount;
+                $line['discount_amount'] = $discountToApply;
+                $line['line_total'] = $this->math->sub($available, $discountToApply, 6);
+                $remainingDiscount = $this->math->sub($remainingDiscount, $discountToApply, 6);
+            }
+        }
+        unset($line);
+
         $netSubtotal = $this->math->sub($grossSubtotal, $deductionsAmount);
 
-        $taxRate = (string) ($input['tax_rate'] ?? $agreement->terms['tax_rate'] ?? '0.000000');
-        $taxAmount = $this->math->div($this->math->mul($netSubtotal, $taxRate, 6), '100.000000', 6);
-        $grandTotal = $this->math->add($netSubtotal, $taxAmount, 6);
+        $hasExplicitTaxRate = isset($input['tax_rate']) && $input['tax_rate'] !== '' && $input['tax_rate'] !== null;
+        if ($hasExplicitTaxRate) {
+            $taxRate = (string) $input['tax_rate'];
+            $taxAmount = $this->math->div($this->math->mul($netSubtotal, $taxRate, 6), '100.000000', 6);
+            $grandTotal = $this->math->add($netSubtotal, $taxAmount, 6);
+        } elseif ($lines !== []) {
+            $invoiceLines = array_map(
+                fn (array $line): InvoiceLineData => new InvoiceLineData(
+                    lineNumber: (int) $line['line_number'],
+                    description: (string) $line['description'],
+                    quantity: (string) $line['quantity'],
+                    unitPrice: (string) $line['unit_price'],
+                    lineType: InvoiceLineType::Charge,
+                    discountAmount: (string) $line['discount_amount'],
+                ),
+                $lines,
+            );
+            $prepared = $this->invoiceFactory->prepareTax(new CreateInvoiceData(
+                tenantId: $context->tenantId,
+                organizationUnitId: $context->organizationUnitId,
+                invoiceType: InvoiceType::Sales,
+                direction: InvoiceDirection::Outbound,
+                invoiceDate: $today->toDateString(),
+                currencyId: $agreement->currency_id,
+                partyType: InvoicePartyType::Customer->value,
+                partyId: $agreement->customer_id,
+                lines: $invoiceLines,
+            ));
+            $taxCalc = $prepared->taxCalculation;
+            $taxAmount = $this->math->sub($taxCalc->taxAmount, $taxCalc->withholdingAmount);
+            $netSubtotal = $this->math->sub($this->math->add($taxCalc->totalAmount, $taxCalc->withholdingAmount), $taxAmount);
+            $grandTotal = $taxCalc->totalAmount;
+            $taxRate = $this->math->isPositive($netSubtotal) && $this->math->isPositive($taxAmount)
+                ? rtrim(rtrim($this->math->div($this->math->mul($taxAmount, '100', 6), $netSubtotal, 4), '0'), '.')
+                : '0';
+            foreach ($prepared->lines as $idx => $preparedLine) {
+                $lines[$idx]['tax_amount'] = $this->math->sub(
+                    $preparedLine->taxAmount,
+                    (string) ($preparedLine->metadata[InvoiceTaxMetadata::WITHHOLDING_AMOUNT] ?? '0.000000'),
+                );
+            }
+        } else {
+            $taxRate = '0';
+            $taxAmount = '0.000000';
+            $grandTotal = $netSubtotal;
+        }
+
+        $assignedVehicles = $charts
+            ->map(fn (RunningChart $c) => $c->vehicleUse?->vehicle?->registration_number ?? $c->vehicleUse?->vehicle?->vehicle_number)
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+        if ($assignedVehicles === []) {
+            $assignedVehicles = $agreement->vehicleUses
+                ->map(fn ($use) => $use->vehicle?->registration_number ?? $use->vehicle?->vehicle_number)
+                ->filter()
+                ->unique()
+                ->values()
+                ->all();
+        }
+        if ($assignedVehicles === [] && $vehicle !== null) {
+            $assignedVehicles = [$vehicleNo];
+        }
+        $assignedDrivers = $charts->pluck('driver_name_snapshot')
+            ->filter()
+            ->reject(fn (string $name): bool => $name === 'Assigned Driver')
+            ->unique()
+            ->values()
+            ->all();
 
         $partyCode = $agreement->party?->code ?? $agreement->party?->customer_number ?? '-';
         $partyPhone = $agreement->party?->phone ?? $agreement->party?->mobile ?? null;
@@ -1892,8 +2064,8 @@ final class RentalBillingDocumentService
                 'double_ot_hours' => $doubleOtHours,
                 'triple_ot_hours' => $tripleOtHours,
                 'night_outs' => $nightOutsCount,
-                'assigned_vehicles' => [$vehicleNo],
-                'assigned_drivers' => [],
+                'assigned_vehicles' => $assignedVehicles,
+                'assigned_drivers' => $assignedDrivers,
             ],
             'vehicle_attributions' => [],
             'driver_attributions' => [],

@@ -2556,4 +2556,65 @@ final class RentalBillingDocumentTest extends TestCase
             $this->assertGreaterThan(0, $chartId);
         });
     }
+
+    public function test_owner_settlement_bill_persists_notes_and_preview_returns_charts_allocations_and_document_preview(): void
+    {
+        [$context, , $ownerData] = $this->loginFixture(
+            array_keys(RentalAuthorization::descriptions()),
+            [TenantFeature::VEHICLE_RENTAL, TenantFeature::INVOICE],
+        );
+
+        $ownerId = 0;
+        $this->withTenantExecutionContext($context->tenantId, function () use ($context, $ownerData, &$ownerId): void {
+            $agreements = app(AgreementService::class);
+            $ownerAg = $agreements->create(AgreementKind::Owner, $context, array_merge($ownerData, [
+                'starts_on' => '2026-09-01',
+                'ends_on' => '2026-09-30',
+                'agreed_on' => '2026-09-01',
+                'terms' => ['base_rate' => '40000.000000'],
+            ]));
+            $ownerAg = $agreements->change(AgreementKind::Owner, $context, $ownerAg->id, (int) $ownerAg->row_version, AgreementAction::Activate);
+            $ownerId = $ownerAg->id;
+        });
+
+        $preview = $this->postJson('/api/v1/vehicle-rental/billing/owner-bill-preview', [
+            'owner_agreement_id' => $ownerId,
+            'start_date' => '2026-09-01',
+            'end_date' => '2026-09-30',
+            'invoice_date' => '2026-09-30',
+            'due_date' => '2026-10-15',
+            'wht_rate' => '5',
+            'notes' => 'Fleet ops verified September mileage.',
+        ])->assertOk();
+
+        $preview->assertJsonPath('data.document_preview.kind', 'purchase')
+            ->assertJsonPath('data.document_preview.due_date', '2026-10-15')
+            ->assertJsonPath('data.notes', 'Fleet ops verified September mileage.')
+            ->assertJsonStructure(['data' => ['charts', 'expense_allocations', 'document_preview']]);
+
+        // Also verify due_date is accepted when invoice_date is omitted (defaults to today)
+        $this->postJson('/api/v1/vehicle-rental/billing/owner-bill-preview', [
+            'owner_agreement_id' => $ownerId,
+            'start_date' => '2026-09-01',
+            'end_date' => '2026-09-30',
+            'due_date' => '2099-12-31',
+        ])->assertOk()->assertJsonPath('data.document_preview.due_date', '2099-12-31');
+
+        $created = $this->postJson('/api/v1/vehicle-rental/owner-settlement-bill', [
+            'owner_agreement_id' => $ownerId,
+            'expected_version' => $preview->json('data.agreement.version'),
+            'preview_token' => $preview->json('data.preview_token'),
+            'start_date' => '2026-09-01',
+            'end_date' => '2026-09-30',
+            'invoice_date' => '2026-09-30',
+            'due_date' => '2026-10-15',
+            'wht_rate' => '5',
+            'exchange_rate' => '1.000000',
+            'notes' => 'Fleet ops verified September mileage.',
+        ])->assertCreated();
+
+        $billId = (int) $created->json('data.id');
+        $detail = $this->getJson("/api/v1/vehicle-rental/billing/documents/{$billId}")->assertOk();
+        $this->assertStringContainsString('Fleet ops verified September mileage.', (string) $detail->json('data.notes'));
+    }
 }

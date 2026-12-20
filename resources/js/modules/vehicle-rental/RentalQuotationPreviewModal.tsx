@@ -7,18 +7,21 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { Modal } from '@/shared/components/Modal';
 import { Button } from '@/shared/components/Button';
 import { Input } from '@/shared/components/Input';
 import { LookupSelect } from '@/shared/components/LookupSelect';
-import { LoadingState } from '@/shared/components/LoadingState';
-import { ErrorAlert } from '@/shared/components/ErrorAlert';
 import { useAbortableRequest } from '@/shared/hooks/useAbortableRequest';
 import { MoneyDisplay } from '@/shared/components/MoneyDisplay';
 import { toApiError, type ApiError } from '@/shared/api/apiError';
 import type { NamedResource } from '@/shared/types/common';
 import { businessDateInputValue } from '@/shared/utils/businessDate';
+import { isPositiveDecimal } from '@/shared/utils/decimal';
 import { searchCustomerAgreements } from './agreementApi';
+import { formatQuantityWithUnit, trimDecimalTrailingZeros } from './billingPresentation';
+import {
+    RentalBillingPreviewDocumentCard,
+    RentalBillingPreviewShell,
+} from './RentalBillingPreviewShell';
 import {
     previewRentalQuotation,
     type RentalQuotationPreview,
@@ -32,6 +35,7 @@ interface Props {
     initialAgreementReference?: string;
     initialCycleId?: number;
     onCreateInvoice?: (agreementId: number, periodFrom: string, periodUntil: string) => void;
+    /** @deprecated Use onCreateInvoice instead. */
     onProceedToCreateInvoice?: (agreementId: number) => void;
 }
 
@@ -50,25 +54,25 @@ export function RentalQuotationPreviewModal({
     const [selectedAgreement, setSelectedAgreement] = useState<NamedResource | null>(
         initialAgreementId
             ? { id: initialAgreementId, name: initialAgreementReference || 'Selected customer agreement' }
-            : null
+            : null,
     );
     const [periodFrom, setPeriodFrom] = useState(startOfMonth);
     const [periodUntil, setPeriodUntil] = useState(today);
 
     // Optional override parameters
     const [showOverrides, setShowOverrides] = useState(false);
-    const [custodyDays, setCustodyDays] = useState<string>('');
-    const [excessKm, setExcessKm] = useState<string>('');
-    const [normalOtHours, setNormalOtHours] = useState<string>('');
-    const [doubleOtHours, setDoubleOtHours] = useState<string>('');
-    const [tripleOtHours, setTripleOtHours] = useState<string>('');
-    const [nightOuts, setNightOuts] = useState<string>('');
-    const [tollsAmount, setTollsAmount] = useState<string>('');
-    const [taxRate, setTaxRate] = useState<string>('');
-    const [additionDesc, setAdditionDesc] = useState<string>('');
-    const [additionAmount, setAdditionAmount] = useState<string>('');
-    const [discountDesc, setDiscountDesc] = useState<string>('');
-    const [discountAmount, setDiscountAmount] = useState<string>('');
+    const [custodyDays, setCustodyDays] = useState('');
+    const [excessKm, setExcessKm] = useState('');
+    const [normalOtHours, setNormalOtHours] = useState('');
+    const [doubleOtHours, setDoubleOtHours] = useState('');
+    const [tripleOtHours, setTripleOtHours] = useState('');
+    const [nightOuts, setNightOuts] = useState('');
+    const [tollsAmount, setTollsAmount] = useState('');
+    const [taxRate, setTaxRate] = useState('');
+    const [additionDesc, setAdditionDesc] = useState('');
+    const [additionAmount, setAdditionAmount] = useState('');
+    const [discountDesc, setDiscountDesc] = useState('');
+    const [discountAmount, setDiscountAmount] = useState('');
 
     // Quotation Result State
     const [loading, setLoading] = useState(false);
@@ -85,6 +89,24 @@ export function RentalQuotationPreviewModal({
                 setReview(null);
                 setError(null);
                 setLoading(false);
+                setShowOverrides(false);
+                setCustodyDays('');
+                setExcessKm('');
+                setNormalOtHours('');
+                setDoubleOtHours('');
+                setTripleOtHours('');
+                setNightOuts('');
+                setTollsAmount('');
+                setTaxRate('');
+                setAdditionDesc('');
+                setAdditionAmount('');
+                setDiscountDesc('');
+                setDiscountAmount('');
+                if (!initialAgreementId) {
+                    setSelectedAgreement(null);
+                }
+                setPeriodFrom(startOfMonth);
+                setPeriodUntil(today);
                 return;
             }
 
@@ -95,7 +117,7 @@ export function RentalQuotationPreviewModal({
                 });
             }
         });
-    }, [abort, open, initialAgreementId, initialAgreementReference]);
+    }, [abort, open, initialAgreementId, initialAgreementReference, startOfMonth, today]);
 
     const payload: RentalQuotationPreviewRequest = {};
 
@@ -153,372 +175,341 @@ export function RentalQuotationPreviewModal({
         }
     }
 
-    return (
-        <Modal
-            open={open}
-            onClose={onClose}
-            title="Rental Quotation & Pro-Forma Preview"
-        >
-            <div className="space-y-6">
-                {/* Simulation Notice Banner */}
-                <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-4 text-sm text-blue-900">
-                    <div className="flex items-start gap-3">
-                        <div className="mt-0.5 rounded-full bg-blue-100 p-1 text-blue-700">
-                            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                            </svg>
+    const resolvedTaxRate = preview?.financial_breakdown.tax_rate ?? (taxRate || '0');
+    const showDiscountColumn = Boolean(preview?.lines.some(line => isPositiveDecimal(line.discount_amount || '0')));
+    const showLineTaxColumn = Boolean(preview?.lines.some(line => isPositiveDecimal(line.tax_amount || '0')));
+
+    const controls = (
+        <form onSubmit={handleGeneratePreview} className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-4">
+                <div className="sm:col-span-2">
+                    <LookupSelect
+                        label="Customer Agreement"
+                        value={selectedAgreement}
+                        onChange={setSelectedAgreement}
+                        search={searchCustomerAgreements}
+                        loadOnOpen
+                        minSearchLength={0}
+                        placeholder="Search customer agreement..."
+                        disabled={Boolean(initialAgreementId || initialCycleId)}
+                    />
+                </div>
+
+                <div>
+                    <Input
+                        label="Period From"
+                        type="date"
+                        value={periodFrom}
+                        max={periodUntil || undefined}
+                        onChange={e => {
+                            const next = e.target.value;
+                            setPeriodFrom(next);
+                            if (periodUntil && next && next > periodUntil) {
+                                setPeriodUntil(next);
+                            }
+                        }}
+                        disabled={Boolean(initialCycleId)}
+                        required
+                    />
+                </div>
+
+                <div>
+                    <Input
+                        label="Period Until"
+                        type="date"
+                        value={periodUntil}
+                        min={periodFrom || undefined}
+                        onChange={e => setPeriodUntil(e.target.value)}
+                        disabled={Boolean(initialCycleId)}
+                        required
+                    />
+                </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-3">
+                {initialCycleId ? (
+                    <p className="text-xs text-slate-600">This estimate uses the saved billing cycle period and amounts.</p>
+                ) : (
+                    <button
+                        type="button"
+                        className="text-xs font-medium text-blue-600 hover:text-blue-800"
+                        onClick={() => setShowOverrides(!showOverrides)}
+                    >
+                        {showOverrides ? '▲ Hide Advanced Telematics & Adjustments' : '▼ Customize Overtime, Mileage & Discounts'}
+                    </button>
+                )}
+                <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    loading={loading}
+                    disabled={!activeAgreementId && !initialCycleId}
+                >
+                    {preview ? 'Update Preview Calculation' : 'Generate Quotation Preview'}
+                </Button>
+            </div>
+
+            {showOverrides && !initialCycleId && (
+                <div className="grid grid-cols-2 gap-3 border-t border-slate-200/80 pt-4 text-xs sm:grid-cols-4">
+                    <Input
+                        label="Custody Days (Proration)"
+                        type="number"
+                        min="0"
+                        placeholder="e.g. 30"
+                        value={custodyDays}
+                        onChange={e => setCustodyDays(e.target.value)}
+                    />
+                    <Input
+                        label="Excess KM"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        placeholder="e.g. 50"
+                        value={excessKm}
+                        onChange={e => setExcessKm(e.target.value)}
+                    />
+                    <Input
+                        label="Normal OT Hours"
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        placeholder="Normal OT"
+                        value={normalOtHours}
+                        onChange={e => setNormalOtHours(e.target.value)}
+                    />
+                    <Input
+                        label="Double OT Hours"
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        placeholder="Double OT"
+                        value={doubleOtHours}
+                        onChange={e => setDoubleOtHours(e.target.value)}
+                    />
+                    <Input
+                        label="Triple OT Hours"
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        placeholder="Triple OT"
+                        value={tripleOtHours}
+                        onChange={e => setTripleOtHours(e.target.value)}
+                    />
+                    <Input
+                        label="Driver Night Outs"
+                        type="number"
+                        min="0"
+                        placeholder="Nights"
+                        value={nightOuts}
+                        onChange={e => setNightOuts(e.target.value)}
+                    />
+                    <Input
+                        label="Manual Tolls Override"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        placeholder="Tolls amount"
+                        value={tollsAmount}
+                        onChange={e => setTollsAmount(e.target.value)}
+                    />
+                    <Input
+                        label="Tax Rate (%) Override"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max="100"
+                        placeholder="Use Tax Module rate"
+                        value={taxRate}
+                        onChange={e => setTaxRate(e.target.value)}
+                    />
+                    <div className="col-span-2">
+                        <label className="mb-1.5 block font-medium text-slate-700">Ad-hoc Addition</label>
+                        <div className="flex gap-2">
+                            <Input
+                                placeholder="Description (e.g. Airport fee)"
+                                aria-label="Addition description"
+                                value={additionDesc}
+                                onChange={e => setAdditionDesc(e.target.value)}
+                            />
+                            <div className="w-28 shrink-0">
+                                <Input
+                                    type="number"
+                                    placeholder="Amount"
+                                    aria-label="Addition amount"
+                                    value={additionAmount}
+                                    onChange={e => setAdditionAmount(e.target.value)}
+                                />
+                            </div>
                         </div>
-                        <div className="flex-1">
-                            <p className="font-semibold text-blue-950">Quotation estimate</p>
-                            <p className="mt-1 text-xs text-blue-800">
-                                This quotation estimates prorated custody, overtime at the selected rates, excess mileage, tolls, adjustments, and tax.
-                                Review and adjust the estimate here. The invoice workflow calculates the draft from the agreement and its billing inputs.
-                            </p>
+                    </div>
+                    <div className="col-span-2">
+                        <label className="mb-1.5 block font-medium text-slate-700">Promotional Discount</label>
+                        <div className="flex gap-2">
+                            <Input
+                                placeholder="Description (e.g. 5% rebate)"
+                                aria-label="Discount description"
+                                value={discountDesc}
+                                onChange={e => setDiscountDesc(e.target.value)}
+                            />
+                            <div className="w-28 shrink-0">
+                                <Input
+                                    type="number"
+                                    placeholder="Amount"
+                                    aria-label="Discount amount"
+                                    value={discountAmount}
+                                    onChange={e => setDiscountAmount(e.target.value)}
+                                />
+                            </div>
                         </div>
                     </div>
                 </div>
+            )}
+        </form>
+    );
 
-                {error && <ErrorAlert error={error} />}
+    const previewContent = preview ? (
+        <RentalBillingPreviewDocumentCard
+            tone="customer"
+            badgeLabel="Pro-Forma Quotation"
+            documentNumber={preview.quotation_number}
+            subtitle={`Issue Date: ${preview.quotation_date} · Valid for rental term`}
+            amountLabel="Estimated Grand Total"
+            amountValue={preview.financial_breakdown.grand_total}
+            currencyCode={preview.currency_code}
+            partyLabel="Customer"
+            partyName={preview.customer?.name || 'Valued Customer'}
+            partySubtext={preview.customer?.phone}
+            agreementRef={preview.agreement?.reference || '—'}
+            agreementMeta={preview.agreement?.billing_basis || 'Monthly'}
+            periodFrom={preview.period.from}
+            periodUntil={preview.period.until}
+            vehiclesText={preview.telematics?.assigned_vehicles?.join(', ') || 'Standard Allocated Fleet'}
+            driversText={preview.telematics?.assigned_drivers?.length ? preview.telematics.assigned_drivers.join(', ') : null}
+            telematicsMeta={`Commercial KM: ${trimDecimalTrailingZeros(preview.telematics?.commercial_km || '0')} km (${preview.telematics?.trips_count ?? 0} trips)`}
+        >
+            <div className="overflow-x-auto rounded-lg border border-slate-200">
+                <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+                    <thead className="bg-slate-50 font-semibold uppercase tracking-wider text-slate-700">
+                        <tr>
+                            <th scope="col" className="px-4 py-2.5">#</th>
+                            <th scope="col" className="px-4 py-2.5">Item Description</th>
+                            <th scope="col" className="px-4 py-2.5 text-right">Quantity</th>
+                            <th scope="col" className="px-4 py-2.5 text-right">Rate</th>
+                            {showDiscountColumn && <th scope="col" className="px-4 py-2.5 text-right">Discount</th>}
+                            {showLineTaxColumn && <th scope="col" className="px-4 py-2.5 text-right">Tax</th>}
+                            <th scope="col" className="px-4 py-2.5 text-right">Amount</th>
+                        </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white text-slate-800">
+                        {preview.lines && preview.lines.length > 0 ? (
+                            preview.lines.map((line, idx) => (
+                                <tr key={line.line_number ?? idx} className="hover:bg-slate-50/50">
+                                    <td className="px-4 py-2.5 font-mono text-slate-400">{line.line_number || idx + 1}</td>
+                                    <td className="px-4 py-2.5 font-medium text-slate-900">{line.description}</td>
+                                    <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-slate-600">
+                                        {formatQuantityWithUnit(line.quantity, line.unit)}
+                                    </td>
+                                    <td className="whitespace-nowrap px-4 py-2.5 text-right text-slate-600">
+                                        <MoneyDisplay currency={preview.currency_code ?? undefined} value={line.unit_price} />
+                                    </td>
+                                    {showDiscountColumn && (
+                                        <td className="whitespace-nowrap px-4 py-2.5 text-right text-rose-600">
+                                            {isPositiveDecimal(line.discount_amount || '0') ? (
+                                                <>-<MoneyDisplay currency={preview.currency_code ?? undefined} value={line.discount_amount} /></>
+                                            ) : '—'}
+                                        </td>
+                                    )}
+                                    {showLineTaxColumn && (
+                                        <td className="whitespace-nowrap px-4 py-2.5 text-right text-slate-600">
+                                            <MoneyDisplay currency={preview.currency_code ?? undefined} value={line.tax_amount ?? '0'} />
+                                        </td>
+                                    )}
+                                    <td className="whitespace-nowrap px-4 py-2.5 text-right font-semibold text-slate-900">
+                                        <MoneyDisplay currency={preview.currency_code ?? undefined} value={line.line_total} />
+                                    </td>
+                                </tr>
+                            ))
+                        ) : (
+                            <tr>
+                                <td colSpan={5 + (showDiscountColumn ? 1 : 0) + (showLineTaxColumn ? 1 : 0)} className="px-4 py-4 text-center text-slate-400">
+                                    No itemized charges generated for this period.
+                                </td>
+                            </tr>
+                        )}
+                    </tbody>
+                </table>
+            </div>
 
-                {/* Configuration Controls Form */}
-                <form onSubmit={handleGeneratePreview} className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-4">
-                        <div className="sm:col-span-2">
-                            <LookupSelect
-                                label="Customer Agreement"
-                                value={selectedAgreement}
-                                onChange={setSelectedAgreement}
-                                search={searchCustomerAgreements}
-                                placeholder="Search customer agreement..."
-                                disabled={Boolean(initialAgreementId || initialCycleId)}
-                            />
-                        </div>
+            <div className="flex flex-col items-start justify-between gap-4 border-t border-slate-200 pt-4 md:flex-row">
+                <div className="space-y-1 text-xs text-slate-500">
+                    <p className="font-semibold text-slate-700">Quotation Notes &amp; Conditions:</p>
+                    <p>• Excess kilometers and overtime tiers are assessed from finalized running charts.</p>
+                    <p>• Confirmed expense recoveries and queued authorized adjustments are included automatically.</p>
+                    <p>• Applicable taxes are calculated from the tenant Tax Module unless overridden.</p>
+                </div>
 
-                        <div>
-                            <Input
-                                label="Period From"
-                                type="date"
-                                value={periodFrom}
-                                onChange={e => setPeriodFrom(e.target.value)}
-                                disabled={Boolean(initialCycleId)}
-                                required
-                            />
-                        </div>
-
-                        <div>
-                            <Input
-                                label="Period Until"
-                                type="date"
-                                value={periodUntil}
-                                onChange={e => setPeriodUntil(e.target.value)}
-                                disabled={Boolean(initialCycleId)}
-                                required
-                            />
-                        </div>
+                <div className="w-full space-y-2 text-xs md:w-72">
+                    <div className="flex justify-between py-1 text-slate-600">
+                        <span>Gross Subtotal:</span>
+                        <MoneyDisplay currency={preview.currency_code ?? undefined} value={preview.financial_breakdown.gross_subtotal} />
                     </div>
-
-                    <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3">
-                        {initialCycleId ? <p className="text-sm text-slate-600">This estimate uses the saved billing cycle period and amounts.</p> : <button
-                            type="button"
-                            className="text-xs font-medium text-blue-600 hover:text-blue-800"
-                            onClick={() => setShowOverrides(!showOverrides)}
-                        >
-                            {showOverrides ? '▲ Hide Advanced Telematics & Adjustments' : '▼ Customize Overtime, Mileage & Discounts'}
-                        </button>}
-                        <Button
-                            type="submit"
-                            variant="primary"
-                            size="sm"
-                            loading={loading}
-                            disabled={!activeAgreementId && !initialCycleId}
-                        >
-                            {preview ? 'Update Preview Calculation' : 'Generate Quotation Preview'}
-                        </Button>
-                    </div>
-
-                    {showOverrides && !initialCycleId && (
-                        <div className="mt-4 border-t border-slate-100 pt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
-                            <Input
-                                label="Custody Days (Proration)"
-                                type="number"
-                                min="0"
-                                placeholder="e.g. 30"
-                                value={custodyDays}
-                                onChange={e => setCustodyDays(e.target.value)}
-                            />
-                            <Input
-                                label="Excess KM"
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                placeholder="e.g. 50"
-                                value={excessKm}
-                                onChange={e => setExcessKm(e.target.value)}
-                            />
-                            <Input
-                                label="Normal OT Hours"
-                                type="number"
-                                step="0.1"
-                                min="0"
-                                placeholder="Normal OT"
-                                value={normalOtHours}
-                                onChange={e => setNormalOtHours(e.target.value)}
-                            />
-                            <Input
-                                label="Double OT Hours"
-                                type="number"
-                                step="0.1"
-                                min="0"
-                                placeholder="Double OT"
-                                value={doubleOtHours}
-                                onChange={e => setDoubleOtHours(e.target.value)}
-                            />
-                            <Input
-                                label="Triple OT Hours"
-                                type="number"
-                                step="0.1"
-                                min="0"
-                                placeholder="Triple OT"
-                                value={tripleOtHours}
-                                onChange={e => setTripleOtHours(e.target.value)}
-                            />
-                            <Input
-                                label="Driver Night Outs"
-                                type="number"
-                                min="0"
-                                placeholder="Nights"
-                                value={nightOuts}
-                                onChange={e => setNightOuts(e.target.value)}
-                            />
-                            <Input
-                                label="Highway Tolls"
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                placeholder="Tolls amount"
-                                value={tollsAmount}
-                                onChange={e => setTollsAmount(e.target.value)}
-                            />
-                            <Input
-                                label="Tax Rate (%)"
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                max="100"
-                                placeholder="Use agreement rate"
-                                value={taxRate}
-                                onChange={e => setTaxRate(e.target.value)}
-                            />
-                            <div className="col-span-2">
-                                <label className="mb-1.5 block font-medium text-slate-700">Ad-hoc Addition</label>
-                                <div className="flex gap-2">
-                                    <Input
-                                        placeholder="Description (e.g. Airport fee)"
-                                        aria-label="Addition description"
-                                        value={additionDesc}
-                                        onChange={e => setAdditionDesc(e.target.value)}
-                                    />
-                                    <div className="w-28 shrink-0">
-                                        <Input
-                                            type="number"
-                                            placeholder="Amount"
-                                            aria-label="Addition amount"
-                                            value={additionAmount}
-                                            onChange={e => setAdditionAmount(e.target.value)}
-                                        />
-                                    </div>
-                                </div>
-                            </div>
-                            <div className="col-span-2">
-                                <label className="mb-1.5 block font-medium text-slate-700">Promotional Discount</label>
-                                <div className="flex gap-2">
-                                    <Input
-                                        placeholder="Description (e.g. 5% rebate)"
-                                        aria-label="Discount description"
-                                        value={discountDesc}
-                                        onChange={e => setDiscountDesc(e.target.value)}
-                                    />
-                                    <div className="w-28 shrink-0">
-                                        <Input
-                                            type="number"
-                                            placeholder="Amount"
-                                            aria-label="Discount amount"
-                                            value={discountAmount}
-                                            onChange={e => setDiscountAmount(e.target.value)}
-                                        />
-                                    </div>
-                                </div>
-                            </div>
+                    {isPositiveDecimal(preview.financial_breakdown.discount_total || '0') && (
+                        <div className="flex justify-between py-1 font-medium text-rose-600">
+                            <span>Deductions / Discount:</span>
+                            <span>-<MoneyDisplay currency={preview.currency_code ?? undefined} value={preview.financial_breakdown.discount_total} /></span>
                         </div>
                     )}
-                </form>
-
-                {/* Loading State */}
-                {loading && <LoadingState label="Calculating simulated quotation metrics & telematics breakdown..." />}
-
-                {/* Quotation Document View */}
-                {review && !preview && <p role="status" className="text-sm text-slate-600">Inputs changed. Generate a new quotation to review the updated amounts.</p>}
-                {!loading && preview && (
-                    <div className="rounded-xl border border-slate-300 bg-white p-6 shadow-sm font-sans space-y-6">
-                        {/* Quotation Document Header */}
-                        <div className="flex flex-col md:flex-row md:items-center justify-between border-b border-slate-200 pb-5">
-                            <div>
-                                <span className="inline-block rounded bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-800 uppercase tracking-wide">
-                                    Pro-Forma Quotation
-                                </span>
-                                <h2 className="mt-1 text-2xl font-bold text-slate-900 tracking-tight">
-                                    {preview.quotation_number}
-                                </h2>
-                                <p className="text-xs text-slate-500 mt-0.5">
-                                    Issue Date: {preview.quotation_date} · Valid for rental term
-                                </p>
-                            </div>
-                            <div className="mt-4 md:mt-0 text-right">
-                                <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block">Quoted Amount</span>
-                                <span className="text-3xl font-extrabold text-blue-700">
-                                    <MoneyDisplay currency={preview.currency_code ?? undefined} value={preview.financial_breakdown.grand_total} />
-                                </span>
-                            </div>
-                        </div>
-
-                        {/* Agreement & Customer Context Details */}
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 rounded-lg bg-slate-50 p-4 text-xs border border-slate-100">
-                            <div>
-                                <span className="text-slate-400 font-medium block">Customer</span>
-                                <span className="font-semibold text-slate-900 text-sm block mt-0.5">
-                                    {preview.customer?.name || 'Valued Customer'}
-                                </span>
-                                {preview.customer?.phone && (
-                                    <span className="text-slate-500 block">{preview.customer.phone}</span>
-                                )}
-                            </div>
-                            <div>
-                                <span className="text-slate-400 font-medium block">Agreement & Term</span>
-                                <span className="font-semibold text-slate-900 block mt-0.5">
-                                    {preview.agreement?.reference} ({preview.agreement?.billing_basis || 'Monthly'})
-                                </span>
-                                <span className="text-slate-500 block">
-                                    Period: {preview.period.from} To {preview.period.until}
-                                </span>
-                            </div>
-                            <div>
-                                <span className="text-slate-400 font-medium block">Assigned Fleet Vehicle</span>
-                                <span className="font-semibold text-slate-900 block mt-0.5">
-                                    {preview.telematics?.assigned_vehicles?.join(', ') || 'Standard Allocated Fleet'}
-                                </span>
-                                <span className="text-slate-500 block">
-                                    Total Commercial KM: <span>{preview.telematics?.commercial_km || '0.00'} km</span>
-                                </span>
-                            </div>
-                        </div>
-
-                        {/* Itemized Line Items Table */}
-                        <div className="overflow-hidden rounded-lg border border-slate-200">
-                            <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-                                <thead className="bg-slate-50 text-slate-700 font-semibold uppercase tracking-wider">
-                                    <tr>
-                                        <th scope="col" className="px-4 py-2.5">#</th>
-                                        <th scope="col" className="px-4 py-2.5">Item Description</th>
-                                        <th scope="col" className="px-4 py-2.5 text-right">Quantity</th>
-                                        <th scope="col" className="px-4 py-2.5 text-right">Rate</th>
-                                        <th scope="col" className="px-4 py-2.5 text-right">Amount</th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100 bg-white text-slate-800">
-                                    {preview.lines && preview.lines.length > 0 ? (
-                                        preview.lines.map((line, idx) => (
-                                            <tr key={idx} className="hover:bg-slate-50/50">
-                                                <td className="px-4 py-2.5 text-slate-400 font-medium">{line.line_number || idx + 1}</td>
-                                                <td className="px-4 py-2.5 font-medium text-slate-900">{line.description}</td>
-                                                <td className="px-4 py-2.5 text-right text-slate-600">{Number(line.quantity).toFixed(2)}</td>
-                                                <td className="px-4 py-2.5 text-right text-slate-600">
-                                                    <MoneyDisplay currency={preview.currency_code ?? undefined} value={line.unit_price} />
-                                                </td>
-                                                <td className="px-4 py-2.5 text-right font-semibold text-slate-900">
-                                                    <MoneyDisplay currency={preview.currency_code ?? undefined} value={line.line_total} />
-                                                </td>
-                                            </tr>
-                                        ))
-                                    ) : (
-                                        <tr>
-                                            <td colSpan={5} className="px-4 py-4 text-center text-slate-400">
-                                                No itemized charges generated for this period.
-                                            </td>
-                                        </tr>
-                                    )}
-                                </tbody>
-                            </table>
-                        </div>
-
-                        {/* Financial Totals Summary Breakdown */}
-                        <div className="flex flex-col md:flex-row justify-between items-start gap-4 border-t border-slate-200 pt-4">
-                            <div className="text-xs text-slate-500 space-y-1">
-                                <p className="font-semibold text-slate-700">Quotation Notes & Conditions:</p>
-                                <p>• Excess kilometers and multi-tier overtime rates are assessed based on confirmed running charts.</p>
-                                <p>• Fuel, highway tolls, and agreed driver allowances are billed at cost recovery.</p>
-                                <p>• Final billing is subject to actual vehicle inspection and check-in odometer logs.</p>
-                            </div>
-
-                            <div className="w-full md:w-72 space-y-2 text-xs">
-                                <div className="flex justify-between py-1 text-slate-600">
-                                    <span>Gross Subtotal:</span>
-                                    <MoneyDisplay currency={preview.currency_code ?? undefined} value={preview.financial_breakdown.gross_subtotal} />
-                                </div>
-                                {Number(preview.financial_breakdown.discount_total || 0) > 0 && (
-                                    <div className="flex justify-between py-1 text-rose-600 font-medium">
-                                        <span>Deductions / Discount:</span>
-                                        <span>-<MoneyDisplay currency={preview.currency_code ?? undefined} value={preview.financial_breakdown.discount_total} /></span>
-                                    </div>
-                                )}
-                                <div className="flex justify-between py-1 font-semibold text-slate-800 border-t border-slate-100">
-                                    <span>Net Subtotal:</span>
-                                    <MoneyDisplay currency={preview.currency_code ?? undefined} value={preview.financial_breakdown.net_subtotal} />
-                                </div>
-                                {Number(preview.financial_breakdown.tax_amount || 0) > 0 && (
-                                    <div className="flex justify-between py-1 text-slate-600">
-                                        <span>Applicable Tax ({taxRate}%):</span>
-                                        <MoneyDisplay currency={preview.currency_code ?? undefined} value={preview.financial_breakdown.tax_amount} />
-                                    </div>
-                                )}
-                                <div className="flex justify-between py-2 text-sm font-bold text-slate-900 border-t-2 border-slate-300">
-                                    <span>Estimated Grand Total:</span>
-                                    <span className="text-blue-700">
-                                        <MoneyDisplay currency={preview.currency_code ?? undefined} value={preview.financial_breakdown.grand_total} />
-                                    </span>
-                                </div>
-                            </div>
-                        </div>
+                    <div className="flex justify-between border-t border-slate-100 py-1 font-semibold text-slate-800">
+                        <span>Net Subtotal:</span>
+                        <MoneyDisplay currency={preview.currency_code ?? undefined} value={preview.financial_breakdown.net_subtotal} />
                     </div>
-                )}
-
-                {/* Modal Bottom Footer Actions */}
-                <div className="flex w-full items-center justify-between border-t border-slate-200 pt-4">
-                    <span className="text-xs text-slate-500">
-                        ⚡ Preview simulation only — exactly 0 database records are written.
-                    </span>
-                    <div className="flex gap-2">
-                        <Button variant="secondary" onClick={onClose}>
-                            Close
-                        </Button>
-                        {preview && (onProceedToCreateInvoice || onCreateInvoice) && preview.agreement?.id && !loading && (
-                            <Button
-                                variant="primary"
-                                onClick={() => {
-                                    const agrId = preview.agreement.id;
-                                    if (onProceedToCreateInvoice) {
-                                        onProceedToCreateInvoice(agrId);
-                                    } else if (onCreateInvoice) {
-                                        onCreateInvoice(agrId, preview.period.from, preview.period.until);
-                                    }
-                                    onClose();
-                                }}
-                            >
-                                Continue to Invoice Draft
-                            </Button>
-                        )}
+                    {isPositiveDecimal(preview.financial_breakdown.tax_amount || '0') && (
+                        <div className="flex justify-between py-1 text-slate-600">
+                            <span>Applicable Tax ({resolvedTaxRate}%):</span>
+                            <MoneyDisplay currency={preview.currency_code ?? undefined} value={preview.financial_breakdown.tax_amount} />
+                        </div>
+                    )}
+                    <div className="flex justify-between border-t-2 border-blue-500 py-2 text-sm font-bold text-slate-900">
+                        <span>Estimated Grand Total:</span>
+                        <span className="text-blue-700">
+                            <MoneyDisplay currency={preview.currency_code ?? undefined} value={preview.financial_breakdown.grand_total} />
+                        </span>
                     </div>
                 </div>
             </div>
-        </Modal>
+        </RentalBillingPreviewDocumentCard>
+    ) : null;
+
+    const canProceed = Boolean(preview && (onCreateInvoice || onProceedToCreateInvoice) && preview.agreement?.id);
+
+    return (
+        <RentalBillingPreviewShell
+            open={open}
+            onClose={onClose}
+            title="Rental Quotation & Pro-Forma Preview"
+            tone="customer"
+            bannerTitle="Quotation estimate"
+            bannerDescription="Estimates prorated base rent, finalized running charts (overtime, excess mileage), confirmed expense recoveries, queued adjustments, and taxes before creating a draft invoice."
+            error={error}
+            loading={loading}
+            loadingLabel="Calculating simulated quotation metrics & telematics breakdown..."
+            staleWarning={Boolean(review && !preview)}
+            staleMessage="Inputs changed. Generate a new quotation to review the updated amounts."
+            controls={controls}
+            previewContent={previewContent}
+            footerNote="Preview simulation only — zero database records are written."
+            canProceed={canProceed}
+            proceedLabel="Continue to Invoice Draft"
+            onProceed={() => {
+                if (!preview?.agreement?.id) return;
+                const agrId = preview.agreement.id;
+                if (onCreateInvoice) {
+                    onCreateInvoice(agrId, preview.period.from, preview.period.until);
+                } else if (onProceedToCreateInvoice) {
+                    onProceedToCreateInvoice(agrId);
+                }
+                onClose();
+            }}
+        />
     );
 }

@@ -28,6 +28,7 @@ export function RentalCycleDocumentPreview({ document, agreement, kind }: Props)
         { label: 'Subtotal before tax', amount: document.subtotal_before_tax },
         { label: 'Tax', amount: document.ordinary_tax, optional: true },
         { label: 'Less withholding', amount: document.withholding, deduction: true, optional: true },
+        { label: 'Less deductions & recoveries', amount: document.other_deductions ?? '0', deduction: true, optional: true },
     ];
 
     return (

@@ -39,7 +39,7 @@ interface Props {
     open: boolean;
     onClose: () => void;
     documentId: number | null;
-    onDocumentUpdated?: () => void;
+    onDocumentUpdated?: (updated?: RentalBillingDetail) => void;
 }
 
 export function RentalBillingDocumentDetailModal({
@@ -140,7 +140,7 @@ export function RentalBillingDocumentDetailModal({
             setDetail(updated);
             setEditing(false);
             if (onDocumentUpdated) {
-                onDocumentUpdated();
+                onDocumentUpdated(updated);
             }
         } catch (err) {
             setError(toApiError(err));
@@ -169,7 +169,7 @@ export function RentalBillingDocumentDetailModal({
             setDetail(updated);
             setCancelling(false);
             if (onDocumentUpdated) {
-                onDocumentUpdated();
+                onDocumentUpdated(updated);
             }
         } catch (err) {
             setError(toApiError(err));

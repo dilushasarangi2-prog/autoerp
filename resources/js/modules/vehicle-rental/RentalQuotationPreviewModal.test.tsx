@@ -130,7 +130,8 @@ describe('RentalQuotationPreviewModal', () => {
             );
             expect(screen.getByText('QUOT-AGR-CUST-100-C1')).toBeInTheDocument();
             expect(screen.getByText('Alpha Freight Systems')).toBeInTheDocument();
-            expect(screen.getByText('1120.000000 km')).toBeInTheDocument();
+            expect(screen.getByText(/1120 km/)).toBeInTheDocument();
+            expect(screen.getByText(/Sunil Perera/)).toBeInTheDocument();
             expect(screen.getByText(/Base Rental Fee · WP-CAS-1234/i)).toBeInTheDocument();
             expect(screen.getByText(/Excess Mileage Charge · 120 km/i)).toBeInTheDocument();
         });
@@ -164,6 +165,49 @@ describe('RentalQuotationPreviewModal', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Continue to Invoice Draft' }));
 
         expect(onProceed).toHaveBeenCalledWith(100);
+        expect(onClose).toHaveBeenCalled();
+    });
+
+    it('renders backend tax_rate, normalized quantities with units, and forwards period via onCreateInvoice', async () => {
+        vi.mocked(rentalBillingApi.previewRentalQuotation).mockResolvedValue({
+            ...mockQuotationPreview,
+            lines: [
+                {
+                    line_number: 1,
+                    description: 'Excess Mileage Charge',
+                    quantity: '40.000000',
+                    unit: 'km',
+                    unit_price: '50.000000',
+                    discount_amount: '0.000000',
+                    tax_amount: '300.000000',
+                    line_total: '2000.000000',
+                },
+            ],
+            financial_breakdown: {
+                ...mockQuotationPreview.financial_breakdown,
+                tax_rate: '15',
+                tax_amount: '300.000000',
+                grand_total: '2300.000000',
+            },
+        });
+        const onCreate = vi.fn();
+        const onClose = vi.fn();
+
+        render(
+            <RentalQuotationPreviewModal
+                open={true}
+                onClose={onClose}
+                initialAgreementId={100}
+                onCreateInvoice={onCreate}
+            />,
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: 'Generate Quotation Preview' }));
+        expect(await screen.findByText('Applicable Tax (15%):')).toBeInTheDocument();
+        expect(screen.getByText('40 km')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Continue to Invoice Draft' }));
+        expect(onCreate).toHaveBeenCalledWith(100, '2026-09-01', '2026-09-30');
         expect(onClose).toHaveBeenCalled();
     });
 });

@@ -17,11 +17,16 @@ vi.mock('./agreementApi', () => ({
     getBillingCycle: vi.fn(),
     getEligibleCycleCharts: vi.fn(),
     attachCycleCharts: vi.fn(),
+    cancelBillingCycle: vi.fn(),
+    getAgreement: vi.fn(),
+    searchCustomerAgreements: vi.fn(),
     addCycleItem: vi.fn(),
     removeCycleItem: vi.fn(),
     previewCycleFinal: vi.fn(),
     finalizeBillingCycle: vi.fn(),
     listAgreementAdjustments: vi.fn().mockResolvedValue({ data: [] }),
+    createAgreementAdjustment: vi.fn(),
+    voidAgreementAdjustment: vi.fn(),
 }));
 
 const mockAgreement: Agreement = {
@@ -283,5 +288,118 @@ describe('BillingCycleWizardModal', () => {
         });
 
         expect(await screen.findByText(/1 pending queued adjustment will be included automatically/i)).toBeInTheDocument();
+    });
+
+    it('cancels a draft cycle from Step 2 and resets cleanly across close and reopen', async () => {
+        const draftCycle: agreementApi.BillingCycle = {
+            ...mockExistingCycle,
+            status: 'draft',
+            billing_mode: 'with_running_chart',
+            initial_invoice: null,
+        };
+        vi.mocked(agreementApi.getEligibleCycleCharts).mockResolvedValue([]);
+        vi.mocked(agreementApi.cancelBillingCycle).mockResolvedValue({ ...draftCycle, status: 'cancelled' });
+
+        const { rerender } = render(
+            <BillingCycleWizardModal
+                open={true}
+                onClose={vi.fn()}
+                kind={AgreementKind.Customer}
+                agreement={mockAgreement}
+                cycle={draftCycle}
+            />,
+        );
+
+        expect(screen.getByText('With Running Charts')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('tab', { name: /Running Charts/i }));
+        await waitFor(() => expect(agreementApi.getEligibleCycleCharts).toHaveBeenCalledWith(25));
+
+        fireEvent.click(screen.getAllByRole('button', { name: 'Cancel Draft Cycle' })[0]);
+        fireEvent.change(screen.getByLabelText(/Reason for Cancelling Draft Cycle/i), {
+            target: { value: 'No running charts for period' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: 'Confirm Cancel Draft Cycle' }));
+
+        await waitFor(() => {
+            expect(agreementApi.cancelBillingCycle).toHaveBeenCalledWith(25, 1, 'No running charts for period');
+        });
+        expect(await screen.findByRole('button', { name: /Initialize Billing Cycle/i })).toBeInTheDocument();
+
+        // Reopen with cycle={null}: must reset cleanly without leaking previous cycle
+        rerender(
+            <BillingCycleWizardModal
+                open={false}
+                onClose={vi.fn()}
+                kind={AgreementKind.Customer}
+                agreement={mockAgreement}
+                cycle={null}
+            />,
+        );
+        rerender(
+            <BillingCycleWizardModal
+                open={true}
+                onClose={vi.fn()}
+                kind={AgreementKind.Customer}
+                agreement={mockAgreement}
+                cycle={null}
+            />,
+        );
+        expect(screen.getByText(/New Billing Cycle for AG-CUST-2026-001/i)).toBeInTheDocument();
+    });
+
+    it('auto-syncs selected running charts when advancing from Step 2 to Step 3', async () => {
+        const draftCycle: agreementApi.BillingCycle = {
+            ...mockExistingCycle,
+            status: 'draft',
+            billing_mode: 'with_running_chart',
+            initial_invoice: null,
+        };
+        const chart: agreementApi.EligibleRunningChart = {
+            id: 41, reference: 'RC-041', starts_at: '2026-09-10T08:00:00Z', ends_at: '2026-09-10T12:00:00Z',
+            commercial_km: '100', normal_ot_minutes: 0, double_ot_minutes: 0, night_outs: 0,
+            driver_name: 'Driver A', driver_reference: 'D1', vehicle_number: 'CAB-1', vehicle_label: 'CAB-1',
+            is_replacement: false, is_attached: false, is_already_finalized: false, billing_blocker: null,
+        };
+        vi.mocked(agreementApi.getEligibleCycleCharts).mockResolvedValue([chart]);
+        vi.mocked(agreementApi.attachCycleCharts).mockResolvedValue({ ...draftCycle, row_version: 2 });
+
+        render(
+            <BillingCycleWizardModal
+                open={true}
+                onClose={vi.fn()}
+                kind={AgreementKind.Customer}
+                agreement={mockAgreement}
+                cycle={draftCycle}
+            />,
+        );
+
+        fireEvent.click(screen.getByRole('tab', { name: /Running Charts/i }));
+        const checkbox = await screen.findByRole('checkbox', { name: 'Select chart RC-041' });
+        fireEvent.click(checkbox);
+        // Navigate Step 2 -> Step 1 -> Step 3 to verify dirty charts still sync when advancing past Step 2
+        fireEvent.click(screen.getByRole('tab', { name: /Setup & Period/i }));
+        fireEvent.click(screen.getByRole('tab', { name: /Additions & Deductions/i }));
+
+        await waitFor(() => {
+            expect(agreementApi.attachCycleCharts).toHaveBeenCalledWith(25, [41], 1);
+            expect(screen.getByText(/Add Line Item Adjustment/i)).toBeInTheDocument();
+        });
+    });
+
+    it('renders inline Agreement LookupSelect and mode toggle when opened without preselected agreement', () => {
+        render(
+            <BillingCycleWizardModal
+                open={true}
+                onClose={vi.fn()}
+                kind={AgreementKind.Customer}
+                allowModeToggle
+                startWithCompleteInvoice
+            />,
+        );
+
+        expect(screen.getByText('Generate Consolidated Billing Cycle Invoice')).toBeInTheDocument();
+        expect(screen.getByRole('combobox', { name: /Customer Agreement/i })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Consolidated Billing Cycle' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Advance Base Rent' })).toBeInTheDocument();
     });
 });

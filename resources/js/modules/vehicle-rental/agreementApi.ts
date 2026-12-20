@@ -510,6 +510,7 @@ export interface BillingCycleDocumentPreview {
     subtotal_before_tax: string;
     ordinary_tax: string;
     withholding: string;
+    other_deductions?: string;
     grand_total: string;
     lines: Array<{
         line_number: number;
@@ -739,10 +740,11 @@ export const generateOwnerSettlementBill = (payload: {
     invoice_date?: string;
     due_date?: string | null;
     exchange_rate?: string;
+    notes?: string | null;
     line_overrides?: import('./rentalBillingApi').OwnerBillLineOverride[];
     line_choices?: import('./rentalBillingApi').RentalLineChoice[];
 }) =>
-    apiClient.post<ApiResource<{ id: number; invoice_number: string }>>(`${AGREEMENT_API}/owner-settlement-bill`, payload).then(r => r.data.data);
+    apiClient.post<ApiResource<{ id: number; invoice_number: string; row_version?: number; status?: string }>>(`${AGREEMENT_API}/owner-settlement-bill`, payload).then(r => r.data.data);
 
 // -------------------------------------------------------------------------
 // Agreement Adjustments
