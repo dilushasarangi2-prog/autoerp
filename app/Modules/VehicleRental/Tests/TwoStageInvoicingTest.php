@@ -2556,14 +2556,17 @@ final class TwoStageInvoicingTest extends TestCase
                 'issue_initial_invoice' => false,
             ]);
 
-            // Assert items were synced into cycle
-            $addItem = $cycle->items()->where('item_type', BillingCycleItemType::Addition)->where('amount', '5000.000000')->first();
+            // Draft cycles no longer duplicate open adjustments into persisted cycle items pre-finalization;
+            // instead previewFinalStage() surfaces them as reviewed line items and finalize() persists them.
+            $this->assertSame(0, $cycle->items()->where('description', 'like', 'Adjustment [ADJ-%')->count());
+            $initialPreview = $invoicing->previewFinalStage($context, $cycle->id);
+            $addItem = collect($initialPreview['line_items'])->first(fn (array $item): bool => $item['item_type'] === BillingCycleItemType::Addition->value && $item['amount'] === '5000.000000');
             $this->assertNotNull($addItem);
-            $this->assertSame(BillingCycleItemCategory::DamageRecharge, $addItem->category);
+            $this->assertSame(BillingCycleItemCategory::DamageRecharge->value, $addItem['category']);
 
-            $dedItem = $cycle->items()->where('item_type', BillingCycleItemType::Deduction)->where('amount', '2000.000000')->first();
+            $dedItem = collect($initialPreview['line_items'])->first(fn (array $item): bool => $item['item_type'] === BillingCycleItemType::Deduction->value && $item['amount'] === '2000.000000');
             $this->assertNotNull($dedItem);
-            $this->assertSame(BillingCycleItemCategory::GoodwillDiscount, $dedItem->category);
+            $this->assertSame(BillingCycleItemCategory::GoodwillDiscount->value, $dedItem['category']);
 
             $override = $invoicing->addItem($context, $cycle->id, [
                 'adjustment_target' => 'base_rent_amount',

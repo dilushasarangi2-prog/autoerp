@@ -25,6 +25,9 @@ enum BillingCycleItemCategory: string
     case NightOut = 'night_out';
     case NightOutAllowance = 'night_out_allowance';
     case DamageRecharge = 'damage_recharge';
+    case Parking = 'parking';
+    case TrafficFine = 'traffic_fine';
+    case CleaningFee = 'cleaning_fee';
     case GoodwillDiscount = 'goodwill_discount';
     case DowntimeRebate = 'downtime_rebate';
     case Deduction = 'deduction';

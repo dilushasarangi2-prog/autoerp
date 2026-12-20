@@ -32,6 +32,7 @@ return new class extends Migration
             $table->foreignId('supplier_id')->nullable();
             $table->foreignId('employee_id')->nullable();
             $table->string('expense_type', 30);
+            $table->string('paid_by', 24)->default('company');
             $table->date('expense_date');
             $table->foreignId('currency_id')->constrained('currencies', indexName: 'vr_exp_currency_fk')->restrictOnDelete();
             $table->string('currency_code_snapshot', 10);
@@ -60,6 +61,7 @@ return new class extends Migration
             $table->unique(['id', 'tenant_id'], 'vr_exp_id_tenant_uk');
             $table->index(['vehicle_id', 'expense_date', 'status'], 'vr_exp_veh_date_status_ix');
             $table->index(['customer_agreement_id', 'expense_type', 'status'], 'vr_exp_agree_type_status_ix');
+            $table->index(['running_chart_id', 'tenant_id'], 'vr_exp_chart_ix');
 
             $table->foreign(['organization_unit_id', 'tenant_id'], 'vr_exp_org_fk')
                 ->references(['id', 'tenant_id'])

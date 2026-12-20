@@ -95,6 +95,7 @@ Phone: +94713525253
                 <tr>
                     <td>
                         <span class="rental-line-index">{{ $line['line_number'] }}.</span>{{ $line['description'] }}
+                        @if (!empty($line['metadata']['rental_non_taxable']))<div class="rental-note">Pass-through reimbursement · Excluded from supplier tax and WHT</div>@endif
                         @if ($line['formula'])<div class="rental-note">{{ $line['formula'] }}</div>@endif
                         @if ($line['original_amount'])
                             <div class="rental-note">Calculated amount before override {{ $line['original_amount']['display'] }}</div>

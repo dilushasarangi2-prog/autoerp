@@ -24,6 +24,7 @@ use Modules\Supplier\Models\Supplier;
 use Modules\Tax\Models\TaxGroup;
 use Modules\Tenant\Models\TenantModel;
 use Modules\Vehicle\Models\Vehicle;
+use Modules\VehicleRental\Enums\RentalExpensePaidBy;
 use Modules\VehicleRental\Enums\RentalExpenseStatus;
 use Modules\VehicleRental\Enums\RentalExpenseType;
 
@@ -46,6 +47,7 @@ final class RentalExpense extends TenantOwnedModel
             'supplier_id' => 'integer',
             'employee_id' => 'integer',
             'expense_type' => RentalExpenseType::class,
+            'paid_by' => RentalExpensePaidBy::class,
             'expense_date' => 'date',
             'currency_id' => 'integer',
             'net_amount' => 'decimal:6',

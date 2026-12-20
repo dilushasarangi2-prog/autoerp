@@ -97,7 +97,7 @@ final class AgreementFinancialSummaryService
         $usageSourceType = UsageChargeSource::forKind($kind)->value;
         $usageDocMap = $this->invoiceSources->documents($context->tenantId, $context->organizationUnitId, $usageSourceType, $usageCharges->pluck('id')->all());
 
-        // 3. Expense Allocations (Customer Recoveries or Owner Deductions)
+        // 3. Expense Allocations (Customer Recoveries or Owner Deductions / Reimbursements)
         $allocationsQuery = RentalExpenseAllocation::query()
             ->where('tenant_id', $context->tenantId)
             ->where('organization_unit_id', $context->organizationUnitId)
@@ -109,12 +109,20 @@ final class AgreementFinancialSummaryService
                 ->where('allocation_type', RentalExpenseAllocationType::CustomerRecovery->value);
         } else {
             $allocationsQuery->where('target_owner_agreement_id', $agreement->id)
-                ->where('allocation_type', RentalExpenseAllocationType::OwnerDeduction->value);
+                ->whereIn('allocation_type', [
+                    RentalExpenseAllocationType::OwnerDeduction->value,
+                    RentalExpenseAllocationType::OwnerReimbursement->value,
+                ]);
         }
         $allocations = $allocationsQuery->orderByDesc('id')->get();
-        $totalAllocations = $this->math->sum($allocations
+        $confirmedAllocations = $allocations
             ->where('status', RentalExpenseAllocationStatus::Confirmed)
-            ->where('expense.currency_id', $agreement->currency_id)
+            ->where('expense.currency_id', $agreement->currency_id);
+        $totalAllocations = $this->math->sum($confirmedAllocations
+            ->where('allocation_type', '!=', RentalExpenseAllocationType::OwnerReimbursement)
+            ->pluck('total_amount')->all());
+        $totalReimbursements = $this->math->sum($confirmedAllocations
+            ->where('allocation_type', RentalExpenseAllocationType::OwnerReimbursement)
             ->pluck('total_amount')->all());
 
         // 4. Linked Financial Invoices, Credit Notes, and Debit Notes
@@ -292,6 +300,7 @@ final class AgreementFinancialSummaryService
                 'total_base_charges' => $totalBaseCharges,
                 'total_usage_charges' => $totalUsageCharges,
                 'total_allocations' => $totalAllocations,
+                'total_reimbursements' => $totalReimbursements,
                 'total_invoiced' => $totalInvoiced,
                 'total_credit_notes' => $totalCreditNotes,
                 'total_debit_notes' => $totalDebitNotes,

@@ -23,9 +23,9 @@ import { openSameOriginPreview } from '@/shared/utils/safeNavigation';
 import { useOptionalAuth } from '@/modules/auth/AuthProvider';
 import { approveInvoice, getInvoice, getInvoiceSignedPrintLink } from '@/modules/invoice/invoiceApi';
 import { hasInvoicePermission, invoicePermissions } from '@/modules/invoice/invoicePermissions';
-import { AgreementKind, type Agreement } from './agreements';
+import { ADJUSTMENT_CATEGORIES, AgreementKind, type Agreement } from './agreements';
 import * as agreementApi from './agreementApi';
-import type { AgreementAdjustmentItem } from './agreementApi';
+import { type AgreementAdjustmentItem } from './agreementApi';
 import { RentalBillingDocumentDetailModal } from './RentalBillingDocumentDetailModal';
 
 export type WizardStepNumber = 1 | 2 | 3 | 4;
@@ -346,6 +346,8 @@ interface QueuedAdjustmentsPanelProps {
     currencyCode: string;
     adjustments: AgreementAdjustmentItem[];
     disabled?: boolean;
+    attachedCharts?: Array<{ id: number; reference: string; entry_type?: string | null; customer_agreement_id?: number | null; owner_agreement_id?: number | null }>;
+    pairedAgreementId?: number | null;
     onAdjustmentsChanged: () => void;
 }
 
@@ -355,35 +357,88 @@ export function WizardQueuedAdjustmentsSection({
     currencyCode,
     adjustments,
     disabled = false,
+    attachedCharts = [],
+    pairedAgreementId = null,
     onAdjustmentsChanged,
 }: QueuedAdjustmentsPanelProps) {
     const isCustomer = kind === AgreementKind.Customer;
     const [showForm, setShowForm] = useState(false);
+    const [partyScope, setPartyScope] = useState<'single' | 'both'>('single');
+    const [selectedChartId, setSelectedChartId] = useState('');
+    const [businessDate, setBusinessDate] = useState('');
     const [adjType, setAdjType] = useState<'credit_note' | 'debit_note'>('credit_note');
     const [adjCategory, setAdjCategory] = useState('downtime_compensation');
     const [adjAmount, setAdjAmount] = useState('');
     const [adjReason, setAdjReason] = useState('');
+    const [pairedType, setPairedType] = useState<'credit_note' | 'debit_note'>('credit_note');
+    const [pairedCategory, setPairedCategory] = useState('downtime_compensation');
+    const [pairedAmount, setPairedAmount] = useState('');
+    const [pairedReason, setPairedReason] = useState('');
     const [submitting, setSubmitting] = useState(false);
     const [voiding, setVoiding] = useState<AgreementAdjustmentItem | null>(null);
     const [voidReason, setVoidReason] = useState('');
     const [error, setError] = useState<ApiError | null>(null);
 
+    const selectedChart = attachedCharts.find(c => String(c.id) === selectedChartId);
+    const chartPairedId = (chart?: { customer_agreement_id?: number | null; owner_agreement_id?: number | null }) =>
+        chart ? (isCustomer ? chart.owner_agreement_id : chart.customer_agreement_id) ?? null : null;
+    const effectivePairedAgreementId = selectedChart
+        ? chartPairedId(selectedChart)
+        : (pairedAgreementId ?? chartPairedId(attachedCharts.find(c => (!c.entry_type || c.entry_type === 'combined') && chartPairedId(c))));
+    const selectedChartSupportsBoth = selectedChart
+        ? (!selectedChart.entry_type || selectedChart.entry_type === 'combined') && Boolean(chartPairedId(selectedChart))
+        : attachedCharts.some(c => (!c.entry_type || c.entry_type === 'combined') && Boolean(chartPairedId(c) ?? pairedAgreementId));
+    const hasCombinedOption = Boolean(effectivePairedAgreementId) && (attachedCharts.length === 0 || selectedChartSupportsBoth);
+    const effectivePartyScope = partyScope === 'both' && hasCombinedOption ? 'both' : 'single';
+
     async function handleQueue(e: React.FormEvent) {
         e.preventDefault();
         if (!isPositiveDecimal(adjAmount) || !adjReason.trim() || submitting) return;
+        if (effectivePartyScope === 'both' && (!isPositiveDecimal(pairedAmount) || !effectivePairedAgreementId)) return;
         setSubmitting(true);
         setError(null);
         try {
-            await agreementApi.createAgreementAdjustment({
-                ...(isCustomer ? { customer_agreement_id: agreementId } : { owner_agreement_id: agreementId }),
-                adjustment_type: adjType,
-                category: adjCategory,
-                amount: adjAmount,
-                reason: adjReason.trim(),
-            });
+            if (effectivePartyScope === 'both' && effectivePairedAgreementId) {
+                const customerPayload = {
+                    adjustment_type: isCustomer ? adjType : pairedType,
+                    category: isCustomer ? adjCategory : pairedCategory,
+                    amount: isCustomer ? adjAmount : pairedAmount,
+                    reason: (isCustomer ? adjReason : (pairedReason.trim() || adjReason)).trim(),
+                };
+                const ownerPayload = {
+                    adjustment_type: isCustomer ? pairedType : adjType,
+                    category: isCustomer ? pairedCategory : adjCategory,
+                    amount: isCustomer ? pairedAmount : adjAmount,
+                    reason: (isCustomer ? (pairedReason.trim() || adjReason) : adjReason).trim(),
+                };
+                await agreementApi.createAgreementAdjustment({
+                    party_scope: 'both',
+                    customer_agreement_id: isCustomer ? agreementId : effectivePairedAgreementId,
+                    owner_agreement_id: isCustomer ? effectivePairedAgreementId : agreementId,
+                    ...(selectedChartId ? { running_chart_id: Number(selectedChartId) } : {}),
+                    ...(businessDate ? { business_date: businessDate } : {}),
+                    customer: customerPayload,
+                    owner: ownerPayload,
+                });
+            } else {
+                await agreementApi.createAgreementAdjustment({
+                    ...(isCustomer ? { customer_agreement_id: agreementId } : { owner_agreement_id: agreementId }),
+                    ...(selectedChartId ? { running_chart_id: Number(selectedChartId) } : {}),
+                    ...(businessDate ? { business_date: businessDate } : {}),
+                    adjustment_type: adjType,
+                    category: adjCategory,
+                    amount: adjAmount,
+                    reason: adjReason.trim(),
+                });
+            }
             setShowForm(false);
+            setPartyScope('single');
+            setSelectedChartId('');
+            setBusinessDate('');
             setAdjAmount('');
             setAdjReason('');
+            setPairedAmount('');
+            setPairedReason('');
             onAdjustmentsChanged();
         } catch (err) {
             setError(toApiError(err));
@@ -431,6 +486,38 @@ export function WizardQueuedAdjustmentsSection({
 
             {showForm && (
                 <form onSubmit={handleQueue} className="rounded-lg border border-emerald-200 bg-white p-3 space-y-3">
+                    {(hasCombinedOption || attachedCharts.length > 0) && (
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                            {hasCombinedOption && (
+                                <Select
+                                    label="Applies To"
+                                    value={effectivePartyScope}
+                                    onChange={e => setPartyScope(e.target.value as 'single' | 'both')}
+                                    options={[
+                                        { value: 'single', label: isCustomer ? 'Customer Only' : 'Owner Only' },
+                                        { value: 'both', label: 'Both Customer & Owner' },
+                                    ]}
+                                />
+                            )}
+                            {attachedCharts.length > 0 && (
+                                <Select
+                                    label="Linked Running Chart (Optional)"
+                                    value={selectedChartId}
+                                    onChange={e => setSelectedChartId(e.target.value)}
+                                    options={[
+                                        { value: '', label: 'Agreement-level (period scoped)' },
+                                        ...attachedCharts.map(c => ({ value: String(c.id), label: c.reference })),
+                                    ]}
+                                />
+                            )}
+                            <Input
+                                label="Business Date (Optional)"
+                                type="date"
+                                value={businessDate}
+                                onChange={e => setBusinessDate(e.target.value)}
+                            />
+                        </div>
+                    )}
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                         <Select
                             label="Adjustment Effect"
@@ -446,13 +533,7 @@ export function WizardQueuedAdjustmentsSection({
                             label="Category"
                             value={adjCategory}
                             onChange={e => setAdjCategory(e.target.value)}
-                            options={[
-                                { value: 'commercial_rebate', label: 'Commercial Rebate' },
-                                { value: 'downtime_compensation', label: 'Downtime Compensation' },
-                                { value: 'damage_chargeback', label: 'Damage Chargeback' },
-                                { value: 'traffic_fine', label: 'Traffic Fine' },
-                                { value: 'other', label: 'Other Adjustment' },
-                            ]}
+                            options={ADJUSTMENT_CATEGORIES}
                             required
                         />
                         <Input
@@ -473,11 +554,50 @@ export function WizardQueuedAdjustmentsSection({
                         placeholder="Reason to appear on the consolidated document..."
                         required
                     />
+                    {effectivePartyScope === 'both' && (
+                        <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
+                            <div className="text-xs font-semibold text-indigo-900">
+                                Correlated {isCustomer ? 'Owner' : 'Customer'} Side Adjustment
+                            </div>
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                                <Select
+                                    label="Paired Effect"
+                                    value={pairedType}
+                                    onChange={e => setPairedType(e.target.value as 'credit_note' | 'debit_note')}
+                                    options={[
+                                        { value: 'credit_note', label: 'Deduction / Credit Note' },
+                                        { value: 'debit_note', label: 'Addition / Debit Note' },
+                                    ]}
+                                />
+                                <Select
+                                    label="Paired Category"
+                                    value={pairedCategory}
+                                    onChange={e => setPairedCategory(e.target.value)}
+                                    options={ADJUSTMENT_CATEGORIES}
+                                />
+                                <Input
+                                    label={`Paired Amount (${currencyCode})`}
+                                    type="number"
+                                    step="0.000001"
+                                    min="0.000001"
+                                    value={pairedAmount}
+                                    onChange={e => setPairedAmount(e.target.value)}
+                                    required
+                                />
+                            </div>
+                            <Textarea
+                                label="Paired Reason (Optional, defaults to above)"
+                                rows={2}
+                                value={pairedReason}
+                                onChange={e => setPairedReason(e.target.value)}
+                            />
+                        </div>
+                    )}
                     <div className="flex justify-end gap-2">
                         <Button type="button" variant="secondary" size="sm" onClick={() => setShowForm(false)} disabled={submitting}>
                             Cancel
                         </Button>
-                        <Button type="submit" variant="primary" size="sm" loading={submitting} disabled={!isPositiveDecimal(adjAmount) || !adjReason.trim()}>
+                        <Button type="submit" variant="primary" size="sm" loading={submitting} disabled={!isPositiveDecimal(adjAmount) || !adjReason.trim() || (effectivePartyScope === 'both' && !isPositiveDecimal(pairedAmount))}>
                             Save Queued Adjustment
                         </Button>
                     </div>
@@ -488,13 +608,42 @@ export function WizardQueuedAdjustmentsSection({
                 <ul className="divide-y divide-emerald-100 rounded-lg border border-emerald-200 bg-white text-xs">
                     {adjustments.map(adj => (
                         <li key={adj.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                            <div>
-                                <span className="font-mono font-bold text-slate-900">{adj.reference}</span>{' '}
-                                <span className={adj.adjustment_type === 'debit_note' ? 'font-semibold text-emerald-700' : 'font-semibold text-rose-700'}>
-                                    {adj.adjustment_type === 'debit_note' ? '+' : '-'}
-                                    <MoneyDisplay value={adj.amount} currency={currencyCode} preservePrecision />
-                                </span>{' '}
-                                <span className="text-slate-600">· {adj.category_label || adj.category} · {adj.reason}</span>
+                            <div className="space-y-0.5">
+                                <div>
+                                    <span className="font-mono font-bold text-slate-900">{adj.reference}</span>{' '}
+                                    <span className={adj.adjustment_type === 'debit_note' ? 'font-semibold text-emerald-700' : 'font-semibold text-rose-700'}>
+                                        {adj.adjustment_type === 'debit_note' ? '+' : '-'}
+                                        <MoneyDisplay value={adj.amount} currency={currencyCode} preservePrecision />
+                                    </span>{' '}
+                                    <span className="text-slate-600">· {adj.category_label || adj.category} · {adj.reason}</span>
+                                </div>
+                                <div className="flex flex-wrap gap-1.5 text-[10px]">
+                                    {adj.party_scope && (
+                                        <span className={`rounded px-1.5 py-0.5 font-medium ${adj.party_scope === 'both' ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-100 text-slate-700'}`}>
+                                            {adj.party_scope_label ?? adj.party_scope}
+                                        </span>
+                                    )}
+                                    {adj.running_chart && (
+                                        <span className="rounded bg-blue-50 px-1.5 py-0.5 font-medium text-blue-800">
+                                            Chart: {adj.running_chart.reference}
+                                        </span>
+                                    )}
+                                    {adj.vehicle && (
+                                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700">
+                                            {adj.vehicle.label ?? adj.vehicle.registration_number}
+                                        </span>
+                                    )}
+                                    {adj.driver_employee && (
+                                        <span className="rounded bg-purple-50 px-1.5 py-0.5 text-purple-800">
+                                            Driver: {adj.driver_employee.name}
+                                        </span>
+                                    )}
+                                    {adj.business_date && (
+                                        <span className="rounded bg-slate-50 px-1.5 py-0.5 text-slate-500">
+                                            Date: {formatBusinessDate(adj.business_date)}
+                                        </span>
+                                    )}
+                                </div>
                             </div>
                             {!disabled && Object.hasOwn(agreementApi, 'voidAgreementAdjustment') && typeof agreementApi.voidAgreementAdjustment === 'function' && (adj.status === 'authorized' || adj.status === 'draft') && (
                                 <Button

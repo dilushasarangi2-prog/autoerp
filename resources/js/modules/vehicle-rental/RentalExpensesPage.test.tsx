@@ -215,6 +215,8 @@ describe('RentalExpensesPage', () => {
         const reviewBtn = await screen.findByRole('button', { name: 'Review' });
         fireEvent.click(reviewBtn);
 
+        const advancedSummary = await screen.findByText('Advanced: Bill Separately');
+        fireEvent.click(advancedSummary);
         const billBtn = await screen.findByRole('button', { name: 'Bill Customer' });
         fireEvent.click(billBtn);
 

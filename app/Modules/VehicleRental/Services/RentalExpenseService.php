@@ -44,8 +44,11 @@ use Modules\VehicleRental\Data\AgreementContext;
 use Modules\VehicleRental\Enums\AgreementStatus;
 use Modules\VehicleRental\Enums\RentalExpenseAllocationStatus;
 use Modules\VehicleRental\Enums\RentalExpenseAllocationType;
+use Modules\VehicleRental\Enums\RentalExpensePaidBy;
 use Modules\VehicleRental\Enums\RentalExpenseStatus;
 use Modules\VehicleRental\Enums\RentalExpenseType;
+use Modules\VehicleRental\Enums\RunningChartEntryType;
+use Modules\VehicleRental\Enums\RunningChartStatus;
 use Modules\VehicleRental\Models\CustomerAgreement;
 use Modules\VehicleRental\Models\OwnerAgreement;
 use Modules\VehicleRental\Models\RentalExpense;
@@ -100,7 +103,7 @@ final class RentalExpenseService
 
             $input = $data + $expense->only([
                 'customer_agreement_id', 'vehicle_use_id', 'running_chart_id', 'supplier_id', 'employee_id',
-                'expense_type', 'currency_id', 'tax_group_id', 'tax_amount', 'reference_number', 'description',
+                'expense_type', 'paid_by', 'currency_id', 'tax_group_id', 'tax_amount', 'reference_number', 'description',
                 'expense_number', 'vehicle_id', 'net_amount',
             ]) + ['expense_date' => $expense->expense_date->toDateString()];
             $expense->fill($this->draftAttributes($input, $expense->tenant_id, $expense->organization_unit_id, $expense));
@@ -130,6 +133,9 @@ final class RentalExpenseService
         $type = $data['expense_type'] instanceof RentalExpenseType
             ? $data['expense_type']
             : RentalExpenseType::from((string) $data['expense_type']);
+        $paidBy = isset($data['paid_by'])
+            ? ($data['paid_by'] instanceof RentalExpensePaidBy ? $data['paid_by'] : RentalExpensePaidBy::from((string) $data['paid_by']))
+            : RentalExpensePaidBy::Company;
         $currency = CurrencyModel::query()->findOrFail((int) $data['currency_id']);
         $reference = trim((string) ($data['reference_number'] ?? ''));
         $description = trim((string) ($data['description'] ?? ''));
@@ -161,6 +167,7 @@ final class RentalExpenseService
             'supplier_id' => $data['supplier_id'] ?? null,
             'employee_id' => $data['employee_id'] ?? null,
             'expense_type' => $type,
+            'paid_by' => $paidBy,
             'expense_date' => $data['expense_date'],
             'currency_id' => $currency->id,
             'currency_code_snapshot' => $currency->id === $existing?->currency_id ? $existing->currency_code_snapshot : $currency->code,
@@ -245,7 +252,7 @@ final class RentalExpenseService
                     ->where('vehicle_number', 'like', "%{$search}%")->orWhere('registration_number', 'like', "%{$search}%"))));
         }
 
-        foreach (['expense_type', 'status', 'vehicle_id', 'customer_agreement_id'] as $key) {
+        foreach (['expense_type', 'paid_by', 'status', 'vehicle_id', 'customer_agreement_id', 'vehicle_use_id', 'running_chart_id'] as $key) {
             if (isset($filters[$key]) && $filters[$key] !== '') {
                 $query->where($key, $filters[$key]);
             }
@@ -267,7 +274,8 @@ final class RentalExpenseService
             'vehicle.make',
             'vehicle.model',
             'customerAgreement',
-            'vehicleUse',
+            'vehicleUse.customerAgreement',
+            'vehicleUse.ownerAgreement',
             'runningChart',
             'supplier',
             'employee',
@@ -275,6 +283,7 @@ final class RentalExpenseService
             'taxGroup',
             'allocations.customer',
             'allocations.supplier',
+            'allocations.employee',
             'allocations.targetCustomerAgreement',
             'allocations.targetOwnerAgreement',
             'allocations.invoice',
@@ -339,14 +348,16 @@ final class RentalExpenseService
             if ((int) $expense->currency_id !== (int) $agreement->currency_id) {
                 throw ValidationException::withMessages(['allocation' => ['The expense and customer agreement must use the same currency to bill this recovery.']]);
             }
-            if (! $this->math->isZero($lockedAlloc->markup_amount) || ! $this->math->isZero($lockedAlloc->withholding_amount)) {
-                throw ValidationException::withMessages(['allocation' => ['This billing flow requires an allocation without markup or withholding. Review the allocation before creating a draft.']]);
+            if (! $this->math->isZero($lockedAlloc->withholding_amount)) {
+                throw ValidationException::withMessages(['allocation' => ['This billing flow requires an allocation without withholding. Review the allocation before creating a draft.']]);
             }
 
             $isDebitNote = ! empty($input['is_debit_note']);
             $invoiceType = $isDebitNote ? InvoiceType::Debit : InvoiceType::Sales;
             $sourceType = RentalInvoiceQuery::CUSTOMER_RECOVERY;
             $description = 'Customer recovery · '.$expense->expense_type->label().' · '.$expense->expense_number.' ('.$agreement->reference.')';
+            $recoverableNet = $this->math->add((string) $lockedAlloc->net_amount, (string) ($lockedAlloc->markup_amount ?? '0'));
+            $recoverableTotal = $this->math->add($recoverableNet, (string) ($lockedAlloc->tax_amount ?? '0'));
 
             $invoiceDate = (string) ($input['invoice_date'] ?? now()->toDateString());
             $dueDate = ! empty($input['due_date']) ? (string) $input['due_date'] : null;
@@ -371,7 +382,7 @@ final class RentalExpenseService
                         lineNumber: 1,
                         description: $description,
                         quantity: '1.000000',
-                        unitPrice: (string) $lockedAlloc->net_amount,
+                        unitPrice: $recoverableNet,
                         lineType: InvoiceLineType::Charge,
                         sourceLineType: $sourceType,
                         sourceLineId: $lockedAlloc->id,
@@ -385,8 +396,8 @@ final class RentalExpenseService
                         sourceId: $lockedAlloc->id,
                         sourceDocumentNumber: $agreement->reference,
                         sourceDocumentDate: $expense->expense_date->toDateString(),
-                        sourceSubtotal: (string) $lockedAlloc->net_amount,
-                        sourceGrandTotal: (string) $lockedAlloc->total_amount,
+                        sourceSubtotal: $recoverableNet,
+                        sourceGrandTotal: $recoverableTotal,
                     ),
                 ],
                 sourceLines: [
@@ -399,9 +410,9 @@ final class RentalExpenseService
                         sourceLineId: $lockedAlloc->id,
                         sourceQuantity: '1.000000',
                         invoicedQuantity: '1.000000',
-                        sourceUnitPrice: (string) $lockedAlloc->net_amount,
-                        sourceLineTotal: (string) $lockedAlloc->total_amount,
-                        invoicedLineTotal: (string) $lockedAlloc->total_amount,
+                        sourceUnitPrice: $recoverableNet,
+                        sourceLineTotal: $recoverableTotal,
+                        invoicedLineTotal: $recoverableTotal,
                     ),
                 ],
             );
@@ -462,8 +473,23 @@ final class RentalExpenseService
             throw ValidationException::withMessages(['allocations' => ['Allocating an expense requires at least one allocation split.']]);
         }
 
-        $allocatedTotal = '0.000000';
+        $expense->loadMissing('runningChart');
+        if ($expense->runningChart !== null) {
+            if (in_array($expense->runningChart->status, [RunningChartStatus::Reversed, RunningChartStatus::Discarded], true)) {
+                throw ValidationException::withMessages([
+                    'allocations' => ["Cannot allocate an expense linked to a {$expense->runningChart->status->value} running chart."],
+                ]);
+            }
+        }
+
+        $costBasisTotal = '0.000000';
+        $costBasisCount = 0;
+        $reimbursementTotal = '0.000000';
+        $reimbursementCount = 0;
+        $hasOwnerDeduction = false;
+        $hasOwnerReimbursement = false;
         $sequence = 1;
+        $paidBy = $expense->paid_by ?? RentalExpensePaidBy::Company;
 
         foreach ($allocations as $row) {
             $type = $row['allocation_type'] instanceof RentalExpenseAllocationType
@@ -500,21 +526,46 @@ final class RentalExpenseService
                 HrEmployee::query()->forTenant((int) $expense->tenant_id, $expense->organization_unit_id)->findOrFail((int) $row['employee_id']);
             }
 
+            if ($type === RentalExpenseAllocationType::OwnerReimbursement && $paidBy !== RentalExpensePaidBy::Owner) {
+                throw ValidationException::withMessages(['allocations' => ['Owner reimbursement allocations require Paid By to be Vehicle Owner.']]);
+            }
+            if ($expense->runningChart !== null) {
+                if ($expense->runningChart->entry_type === RunningChartEntryType::Owner
+                    && $type === RentalExpenseAllocationType::CustomerRecovery) {
+                    throw ValidationException::withMessages(['allocations' => ['Cannot allocate a customer recovery for an Owner-only running chart.']]);
+                }
+                if ($expense->runningChart->entry_type === RunningChartEntryType::Customer
+                    && in_array($type, [RentalExpenseAllocationType::OwnerDeduction, RentalExpenseAllocationType::OwnerReimbursement], true)) {
+                    throw ValidationException::withMessages(['allocations' => ['Cannot allocate an owner deduction or reimbursement for a Customer-only running chart.']]);
+                }
+            }
+
             $hasValidTarget = match ($type) {
                 RentalExpenseAllocationType::CompanyCost => $customerId === null && $supplierId === null && empty($row['employee_id']),
                 RentalExpenseAllocationType::CustomerRecovery => $customerId !== null && $supplierId === null && empty($row['employee_id']),
                 RentalExpenseAllocationType::OwnerDeduction => $supplierId !== null && $customerId === null && empty($row['employee_id']),
+                RentalExpenseAllocationType::OwnerReimbursement => ! empty($row['target_owner_agreement_id']) && $supplierId !== null && $customerId === null && empty($row['employee_id']),
                 RentalExpenseAllocationType::EmployeeReimbursement => ! empty($row['employee_id']) && $customerId === null && $supplierId === null,
             };
             if (! $hasValidTarget) {
                 throw ValidationException::withMessages(['allocations' => ['Select the applicable party for each allocation type.']]);
             }
 
+            if ($type === RentalExpenseAllocationType::OwnerDeduction) {
+                $hasOwnerDeduction = true;
+            } elseif ($type === RentalExpenseAllocationType::OwnerReimbursement) {
+                $hasOwnerReimbursement = true;
+            }
+
             $net = (string) $row['net_amount'];
             $tax = (isset($row['tax_amount']) && trim((string) $row['tax_amount']) !== '') ? (string) $row['tax_amount'] : '0.000000';
             $markup = (isset($row['markup_amount']) && trim((string) $row['markup_amount']) !== '') ? (string) $row['markup_amount'] : '0.000000';
             $withholding = (isset($row['withholding_amount']) && trim((string) $row['withholding_amount']) !== '') ? (string) $row['withholding_amount'] : '0.000000';
-            $total = $this->math->sub($this->math->sum([$net, $tax, $markup]), $withholding);
+            if ($this->math->isNegative($tax) || $this->math->isNegative($markup) || $this->math->isNegative($withholding)) {
+                throw ValidationException::withMessages(['allocations' => ['Tax, markup, and withholding amounts cannot be negative.']]);
+            }
+            $baseAmount = $this->math->add($net, $tax);
+            $total = $this->math->sub($this->math->add($baseAmount, $markup), $withholding);
             if (! $this->math->isPositive($total) || ! preg_match(AgreementFields::DECIMAL_PATTERN, $total)) {
                 throw ValidationException::withMessages(['allocations' => ['Each allocation must have a positive total within the supported amount.']]);
             }
@@ -545,10 +596,32 @@ final class RentalExpenseService
                 'updated_by' => $userId,
             ]);
 
-            $allocatedTotal = $this->math->add($allocatedTotal, $total);
+            if (in_array($type, [RentalExpenseAllocationType::OwnerReimbursement, RentalExpenseAllocationType::EmployeeReimbursement], true)) {
+                $reimbursementCount++;
+                $reimbursementTotal = $this->math->add($reimbursementTotal, $baseAmount);
+            } else {
+                $costBasisCount++;
+                $costBasisTotal = $this->math->add($costBasisTotal, $baseAmount);
+            }
         }
 
-        if ($this->math->compare($allocatedTotal, (string) $expense->gross_amount) !== 0) {
+        if ($hasOwnerDeduction && $hasOwnerReimbursement) {
+            throw ValidationException::withMessages(['allocations' => ['An expense cannot both deduct from and reimburse the vehicle owner.']]);
+        }
+
+        $gross = (string) $expense->gross_amount;
+        if ($costBasisCount > 0 && $reimbursementCount > 0) {
+            $isPassThrough = $paidBy !== RentalExpensePaidBy::Company
+                && $this->math->compare($costBasisTotal, $gross) === 0
+                && $this->math->compare($reimbursementTotal, $gross) === 0;
+            $isAdditiveSplit = $paidBy === RentalExpensePaidBy::Company
+                && $this->math->compare($this->math->add($costBasisTotal, $reimbursementTotal), $gross) === 0;
+            if (! $isPassThrough && ! $isAdditiveSplit) {
+                throw new InvalidArgumentException('Total allocated amount must match the expense gross amount.');
+            }
+        } elseif ($costBasisCount > 0 && $this->math->compare($costBasisTotal, $gross) !== 0) {
+            throw new InvalidArgumentException('Total allocated amount must match the expense gross amount.');
+        } elseif ($reimbursementCount > 0 && $this->math->compare($reimbursementTotal, $gross) !== 0) {
             throw new InvalidArgumentException('Total allocated amount must match the expense gross amount.');
         }
     }
@@ -566,11 +639,21 @@ final class RentalExpenseService
                 ->findOrFail((int) $data['vehicle_use_id']);
         }
         if (! empty($data['running_chart_id'])) {
-            RunningChart::query()->where('tenant_id', $tenantId)->where('organization_unit_id', $organizationUnitId)
+            $chart = RunningChart::query()->where('tenant_id', $tenantId)->where('organization_unit_id', $organizationUnitId)
                 ->when(! empty($data['vehicle_use_id']), fn (Builder $chart) => $chart->where('vehicle_use_id', $data['vehicle_use_id']))
                 ->whereHas('vehicleUse', fn (Builder $use) => $use->where('vehicle_id', $data['vehicle_id'])
                     ->when(! empty($data['customer_agreement_id']), fn (Builder $query) => $query->where('customer_agreement_id', $data['customer_agreement_id'])))
                 ->findOrFail((int) $data['running_chart_id']);
+            if (in_array($chart->status, [RunningChartStatus::Reversed, RunningChartStatus::Discarded], true)) {
+                throw ValidationException::withMessages([
+                    'running_chart_id' => ["Cannot link an expense to a {$chart->status->value} running chart."],
+                ]);
+            }
+            if (! empty($data['customer_agreement_id']) && $chart->entry_type === RunningChartEntryType::Owner) {
+                throw ValidationException::withMessages([
+                    'running_chart_id' => ['Cannot link a customer agreement expense to an Owner-only running chart.'],
+                ]);
+            }
         }
         if (! empty($data['supplier_id']) && (int) $data['supplier_id'] !== $existing?->supplier_id) {
             Supplier::query()->forTenant($tenantId, $organizationUnitId)->findOrFail((int) $data['supplier_id']);

@@ -33,6 +33,7 @@ use Modules\Payment\Enums\PaymentSourceType;
 use Modules\Payment\Models\PaymentAllocation;
 use Modules\Payment\Models\PaymentLine;
 use Modules\VehicleRental\Data\AgreementContext;
+use Modules\VehicleRental\Enums\AgreementAdjustmentCategory;
 use Modules\VehicleRental\Enums\BaseChargeSource;
 use Modules\VehicleRental\Enums\BillingCycleItemCategory;
 
@@ -275,12 +276,17 @@ final class RentalReportDocuments
     private function row(Invoice $invoice, array $rental): array
     {
         $components = array_fill_keys(self::COMPONENTS, '0.000000');
+        $reimbursementAmount = '0.000000';
         $credit = $invoice->invoice_type === InvoiceType::Credit;
         $signed = fn (string $amount): string => $credit ? $this->math->sub('0', $amount) : $amount;
         foreach ($invoice->lines as $line) {
             $component = $this->component($line);
             $amount = $this->math->sub($line->line_total, $this->financialPresentation->ordinaryTaxForLine($line));
-            $components[$component] = $this->math->add($components[$component], $signed($amount));
+            $signedAmount = $signed($amount);
+            $components[$component] = $this->math->add($components[$component], $signedAmount);
+            if ($line->source_line_type === OwnerSettlementBillingService::EXPENSE_REIMBURSEMENT_SOURCE) {
+                $reimbursementAmount = $this->math->add($reimbursementAmount, $signedAmount);
+            }
         }
 
         $gross = $signed($invoice->grand_total);
@@ -320,6 +326,7 @@ final class RentalReportDocuments
             'precision' => $invoice->currency?->decimal_places ?? 2,
             'components' => $components,
             'commercial_amount' => $commercial,
+            'reimbursement_amount' => $reimbursementAmount,
             'net_of_tax' => $netOfTax,
             'net_before_withholding' => $this->math->add($netOfTax, $withholding),
             'tax_amount' => $tax,
@@ -393,7 +400,7 @@ final class RentalReportDocuments
             || preg_match('/^(driver )?night[ -]out/i', $description)) {
             return 'night_out';
         }
-        if (in_array($category, ['pooled_toll', BillingCycleItemCategory::Toll->value, BillingCycleItemCategory::TollCharge->value], true)
+        if (in_array($category, ['pooled_toll', BillingCycleItemCategory::Toll->value, BillingCycleItemCategory::TollCharge->value, AgreementAdjustmentCategory::TollPass->value], true)
             || preg_match('/^(expressway |highway )?(toll|pass charge)/i', $description)) {
             return 'toll_pass';
         }

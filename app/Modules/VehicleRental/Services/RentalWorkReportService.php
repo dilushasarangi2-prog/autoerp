@@ -299,7 +299,11 @@ final class RentalWorkReportService
         $expenseDate = RentalExpense::query()->forContext($context->tenantId, $context->organizationUnitId)
             ->whereColumn('id', 'vehicle_rental_expense_allocations.expense_id')->select('expense_date');
         $query = RentalExpenseAllocation::query()->forTenant($context->tenantId)->where('organization_unit_id', $context->organizationUnitId)
-            ->whereIn('allocation_type', [RentalExpenseAllocationType::CustomerRecovery, RentalExpenseAllocationType::OwnerDeduction])
+            ->whereIn('allocation_type', [
+                RentalExpenseAllocationType::CustomerRecovery,
+                RentalExpenseAllocationType::OwnerDeduction,
+                RentalExpenseAllocationType::OwnerReimbursement,
+            ])
             ->whereIn('status', [RentalExpenseAllocationStatus::Confirmed, RentalExpenseAllocationStatus::Invoiced])
             ->withWhereHas('expense', $dates)
             ->with([

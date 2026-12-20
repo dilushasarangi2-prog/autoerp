@@ -683,6 +683,12 @@ Phone: +94713525253
                         <td class="text-right">{{ $money($financials['additions_amount']) }}</td>
                     </tr>
                     @endif
+                    @if ($decimalMath->isPositive((string) ($financials['reimbursement_amount'] ?? '0')))
+                    <tr>
+                        <td>Owner Expense Reimbursements (Pass-Through · Excl. Tax/WHT):</td>
+                        <td class="text-right">{{ $money($financials['reimbursement_amount']) }}</td>
+                    </tr>
+                    @endif
                     @if ($decimalMath->isPositive((string) ($financials['deductions_amount'] ?? '0')))
                     <tr>
                         <td>Less: Contract Deductions & Rebates:</td>

@@ -26,15 +26,24 @@ export enum ExpenseStatus {
 export enum ExpenseType {
     Fuel = 'fuel',
     Toll = 'toll',
+    Parking = 'parking',
     Maintenance = 'maintenance',
+    Cleaning = 'cleaning',
     Fine = 'fine',
     Other = 'other',
+}
+
+export enum ExpensePaidBy {
+    Company = 'company',
+    Owner = 'owner',
+    DriverEmployee = 'driver_employee',
 }
 
 export enum AllocationType {
     CompanyCost = 'company_cost',
     CustomerRecovery = 'customer_recovery',
     OwnerDeduction = 'owner_deduction',
+    OwnerReimbursement = 'owner_reimbursement',
     EmployeeReimbursement = 'employee_reimbursement',
 }
 
@@ -46,6 +55,8 @@ export interface ExpenseAllocation {
     allocation_type_label: string;
     net_amount: string;
     tax_amount: string;
+    markup_amount?: string;
+    withholding_amount?: string;
     total_amount: string;
     status?: string;
     invoice_id?: number | null;
@@ -56,6 +67,7 @@ export interface ExpenseAllocation {
     } | null;
     customer?: { id: number; name: string } | null;
     supplier?: { id: number; name: string } | null;
+    employee?: { id: number; name: string } | null;
     target_customer_agreement?: { id: number; reference: string } | null;
     target_owner_agreement?: { id: number; reference: string } | null;
 }
@@ -65,7 +77,12 @@ export interface RentalExpense {
     row_version: number;
     expense_number: string;
     customer_agreement?: { id: number; reference: string } | null;
-    vehicle_use?: { id: number; label: string } | null;
+    vehicle_use?: {
+        id: number;
+        label: string;
+        customer_agreement?: { id: number; reference: string } | null;
+        owner_agreement?: { id: number; reference: string } | null;
+    } | null;
     running_chart?: { id: number; reference: string } | null;
     vehicle: {
         id: number;
@@ -77,6 +94,8 @@ export interface RentalExpense {
     employee?: { id: number; name: string } | null;
     expense_type: ExpenseType;
     expense_type_label: string;
+    paid_by?: ExpensePaidBy;
+    paid_by_label?: string;
     expense_date: string;
     currency: { id: number; code: string };
     net_amount: string;
@@ -100,6 +119,7 @@ export interface StoreRentalExpensePayload {
     supplier_id?: number | null;
     employee_id?: number | null;
     expense_type: string;
+    paid_by?: ExpensePaidBy | string;
     expense_date: string;
     currency_id: number;
     net_amount: string;
@@ -164,6 +184,7 @@ export async function transitionRentalExpense(
         target_vehicle_use_id?: number | null;
         customer_id?: number | null;
         supplier_id?: number | null;
+        employee_id?: number | null;
     }>,
 ): Promise<RentalExpense> {
     const response = await apiClient.patch<{ data: RentalExpense }>(`/api/v1/vehicle-rental/expenses/${id}/transition`, {

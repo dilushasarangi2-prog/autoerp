@@ -17,10 +17,13 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use LogicException;
 use Modules\Core\Models\TenantOwnedModel;
+use Modules\Hr\Models\HrEmployee;
 use Modules\Invoice\Models\Invoice;
 use Modules\User\Models\UserModel;
+use Modules\Vehicle\Models\Vehicle;
 use Modules\VehicleRental\Constants\AgreementFields;
 use Modules\VehicleRental\Enums\AgreementAdjustmentCategory;
+use Modules\VehicleRental\Enums\AgreementAdjustmentPartyScope;
 use Modules\VehicleRental\Enums\AgreementAdjustmentStatus;
 use Modules\VehicleRental\Enums\AgreementAdjustmentType;
 
@@ -32,6 +35,13 @@ final class AgreementAdjustment extends TenantOwnedModel
     {
         return array_merge(parent::casts(), [
             'row_version' => 'integer',
+            'running_chart_id' => 'integer',
+            'vehicle_use_id' => 'integer',
+            'vehicle_id' => 'integer',
+            'driver_employee_id' => 'integer',
+            'incident_id' => 'integer',
+            'party_scope' => AgreementAdjustmentPartyScope::class,
+            'business_date' => 'immutable_date',
             'adjustment_type' => AgreementAdjustmentType::class,
             'category' => AgreementAdjustmentCategory::class,
             'status' => AgreementAdjustmentStatus::class,
@@ -72,6 +82,31 @@ final class AgreementAdjustment extends TenantOwnedModel
         return $this->belongsTo(OwnerAgreement::class, 'owner_agreement_id');
     }
 
+    public function runningChart(): BelongsTo
+    {
+        return $this->belongsTo(RunningChart::class, 'running_chart_id');
+    }
+
+    public function vehicleUse(): BelongsTo
+    {
+        return $this->belongsTo(VehicleUse::class, 'vehicle_use_id');
+    }
+
+    public function vehicle(): BelongsTo
+    {
+        return $this->belongsTo(Vehicle::class, 'vehicle_id');
+    }
+
+    public function driverEmployee(): BelongsTo
+    {
+        return $this->belongsTo(HrEmployee::class, 'driver_employee_id');
+    }
+
+    public function incident(): BelongsTo
+    {
+        return $this->belongsTo(RentalIncident::class, 'incident_id');
+    }
+
     public function invoice(): BelongsTo
     {
         return $this->belongsTo(Invoice::class, 'invoice_id');
@@ -101,7 +136,12 @@ final class AgreementAdjustment extends TenantOwnedModel
                 throw new LogicException('Voided agreement adjustments cannot be modified.');
             }
             if (in_array($originalStatus, [AgreementAdjustmentStatus::Authorized->value, AgreementAdjustmentStatus::Applied->value], true)) {
-                $forbiddenDirty = ['adjustment_type', 'category', 'amount', 'original_amount', 'tax_amount', 'reason', 'customer_agreement_id', 'owner_agreement_id', 'tenant_id', 'organization_unit_id', 'actor_id'];
+                $forbiddenDirty = [
+                    'adjustment_type', 'category', 'amount', 'original_amount', 'tax_amount', 'reason',
+                    'customer_agreement_id', 'owner_agreement_id', 'running_chart_id', 'vehicle_use_id',
+                    'vehicle_id', 'driver_employee_id', 'incident_id', 'business_date', 'party_scope',
+                    'correlation_group_id', 'tenant_id', 'organization_unit_id', 'actor_id',
+                ];
                 if (array_intersect(array_keys($record->getDirty()), $forbiddenDirty) !== []) {
                     throw new LogicException('Authorized agreement adjustment facts are immutable. Void the adjustment instead.');
                 }

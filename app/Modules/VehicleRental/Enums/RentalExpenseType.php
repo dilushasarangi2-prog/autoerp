@@ -16,7 +16,9 @@ enum RentalExpenseType: string
 {
     case Fuel = 'fuel';
     case Toll = 'toll';
+    case Parking = 'parking';
     case Maintenance = 'maintenance';
+    case Cleaning = 'cleaning';
     case Fine = 'fine';
     case Other = 'other';
 
@@ -25,7 +27,9 @@ enum RentalExpenseType: string
         return match ($this) {
             self::Fuel => 'Fuel',
             self::Toll => 'Toll Fee',
+            self::Parking => 'Parking Fee',
             self::Maintenance => 'Maintenance / Repair',
+            self::Cleaning => 'Cleaning / Detailing',
             self::Fine => 'Traffic Fine',
             self::Other => 'Other Expense',
         };

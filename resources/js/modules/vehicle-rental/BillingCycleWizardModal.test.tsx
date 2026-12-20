@@ -402,4 +402,80 @@ describe('BillingCycleWizardModal', () => {
         expect(screen.getByRole('button', { name: 'Consolidated Billing Cycle' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Advance Base Rent' })).toBeInTheDocument();
     });
+
+    it('enables Both Customer & Owner adjustment creation in Step 3 for attached combined charts', async () => {
+        const cycleWithCombinedChart: agreementApi.BillingCycle = {
+            ...mockExistingCycle,
+            status: 'stage2_attached',
+            billing_mode: 'with_running_chart',
+            charts: [
+                {
+                    id: 101,
+                    billing_cycle_id: 25,
+                    running_chart_id: 501,
+                    vehicle_id: 7,
+                    starts_at: '2026-09-05T08:00:00Z',
+                    ends_at: '2026-09-05T18:00:00Z',
+                    commercial_km: '50.000000',
+                    normal_ot_minutes: 0,
+                    double_ot_minutes: 0,
+                    night_outs: 0,
+                    tolls_amount: '0.000000',
+                    is_replacement: false,
+                    running_chart: {
+                        id: 501,
+                        reference: 'RC-COMB-501',
+                        status: 'finalized',
+                        entry_type: 'combined',
+                        vehicle_use: { customer_agreement_id: 10, owner_agreement_id: 88 },
+                    },
+                },
+            ],
+        };
+        vi.mocked(agreementApi.createAgreementAdjustment).mockResolvedValue({
+            id: 901,
+            row_version: 1,
+            reference: 'ADJ-901',
+            adjustment_type: 'debit_note',
+            adjustment_type_label: 'Debit Note',
+            category: 'toll_pass',
+            category_label: 'Toll / Highway Pass',
+            status: 'authorized',
+            amount: '1500.000000',
+            original_amount: '1500.000000',
+            tax_amount: '0.000000',
+            reason: 'Toll charge',
+            party_scope: 'both',
+        });
+
+        render(
+            <BillingCycleWizardModal
+                open={true}
+                onClose={vi.fn()}
+                kind={AgreementKind.Customer}
+                agreement={mockAgreement}
+                cycle={cycleWithCombinedChart}
+            />,
+        );
+
+        fireEvent.click(screen.getByRole('tab', { name: /Additions & Deductions/i }));
+        fireEvent.click(await screen.findByRole('button', { name: /\+ Queue Addition \/ Deduction/i }));
+
+        const appliesTo = screen.getByLabelText('Applies To');
+        expect(appliesTo).toBeInTheDocument();
+        fireEvent.change(appliesTo, { target: { value: 'both' } });
+
+        fireEvent.change(screen.getByLabelText(/^Amount \(USD\)/i), { target: { value: '1500' } });
+        fireEvent.change(screen.getByLabelText(/Justification \/ Description/i), { target: { value: 'Toll fee' } });
+        fireEvent.change(screen.getByLabelText(/^Paired Amount \(USD\)/i), { target: { value: '1200' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Save Queued Adjustment' }));
+
+        await waitFor(() => {
+            expect(agreementApi.createAgreementAdjustment).toHaveBeenCalledWith(expect.objectContaining({
+                party_scope: 'both',
+                customer_agreement_id: 10,
+                owner_agreement_id: 88,
+            }));
+        });
+    });
 });

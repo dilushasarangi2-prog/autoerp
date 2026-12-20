@@ -11,9 +11,9 @@ import { requestLookup, mapLookupResult } from '@/shared/api/lookupRequest';
 import type { ApiCollection, ApiResource } from '@/shared/types/api';
 import type { NamedResource } from '@/shared/types/common';
 import type { LookupLoadParams, LookupResult } from '@/shared/types/lookup';
-import { AGREEMENT_API, PAGE_SIZE, AgreementKind, AgreementAction, AgreementStatus, type Agreement, type AgreementHistory, type AgreementPayload, type AgreementSuccessorPayload } from './agreements';
+import { ADJUSTMENT_CATEGORIES, AGREEMENT_API, PAGE_SIZE, AgreementKind, AgreementAction, AgreementStatus, type AdjustmentPartyScope, type Agreement, type AgreementHistory, type AgreementPayload, type AgreementSuccessorPayload } from './agreements';
 import type { RentalDocumentBalanceStatus } from './rentalDocumentStatuses';
-export { AgreementKind, AgreementAction, AgreementStatus, type Agreement, type AgreementHistory, type AgreementPayload, type AgreementSuccessorPayload };
+export { ADJUSTMENT_CATEGORIES, AgreementKind, AgreementAction, AgreementStatus, type AdjustmentPartyScope, type Agreement, type AgreementHistory, type AgreementPayload, type AgreementSuccessorPayload };
 
 const url = (kind: AgreementKind) => `${AGREEMENT_API}/${kind}/agreements`;
 export const listAgreements = (kind: AgreementKind, page: number, signal?: AbortSignal, search?: string, status?: AgreementStatus | '') =>
@@ -73,6 +73,7 @@ export interface AgreementFinancialSummary {
         total_base_charges: string;
         total_usage_charges: string;
         total_allocations: string;
+        total_reimbursements?: string;
         total_invoiced: string;
         total_credit_notes: string;
         total_debit_notes: string;
@@ -383,7 +384,17 @@ export interface BillingCycleChart {
     night_outs: number;
     tolls_amount: string;
     is_replacement: boolean;
-    running_chart?: { id: number; reference: string; status: string; driver_name_snapshot?: string | null };
+    running_chart?: {
+        id: number;
+        reference: string;
+        status: string;
+        entry_type?: string | null;
+        driver_name_snapshot?: string | null;
+        vehicle_use?: {
+            customer_agreement_id?: number | null;
+            owner_agreement_id?: number | null;
+        } | null;
+    };
     vehicle?: { id: number; vehicle_number: string; registration_number: string };
 }
 
@@ -494,6 +505,8 @@ export interface EligibleRunningChart {
     is_replacement: boolean;
     is_attached: boolean;
     is_already_finalized: boolean;
+    pending_adjustments_count?: number;
+    pending_expenses_count?: number;
     billing_blocker: string | null;
 }
 
@@ -572,6 +585,13 @@ export interface BillingCyclePreview {
         quantity: string;
         unit_rate: string;
         amount: string;
+        vehicle_id?: number | null;
+        vehicle_number?: string | null;
+        driver_employee_id?: number | null;
+        driver_name?: string | null;
+        running_chart_id?: number | null;
+        party_scope?: string | null;
+        source_kind?: string | null;
     }>;
     reassignments?: Array<{
         id: number;
@@ -756,6 +776,15 @@ export interface AgreementAdjustmentItem {
     reference: string;
     customer_agreement_id?: number | null;
     owner_agreement_id?: number | null;
+    running_chart_id?: number | null;
+    vehicle_use_id?: number | null;
+    vehicle_id?: number | null;
+    driver_employee_id?: number | null;
+    incident_id?: number | null;
+    party_scope?: AdjustmentPartyScope;
+    party_scope_label?: string;
+    correlation_group_id?: string | null;
+    business_date?: string | null;
     invoice_id?: number | null;
     adjustment_type: 'credit_note' | 'debit_note';
     adjustment_type_label: string;
@@ -768,6 +797,11 @@ export interface AgreementAdjustmentItem {
     reason: string;
     customer_agreement?: { id: number; reference: string; party_name?: string } | null;
     owner_agreement?: { id: number; reference: string; party_name?: string } | null;
+    running_chart?: { id: number; reference: string; entry_type?: string | null; status: string; starts_at?: string | null } | null;
+    vehicle_use?: { id: number; vehicle_label?: string | null } | null;
+    vehicle?: { id: number; registration_number?: string | null; vehicle_number?: string | null; label?: string | null } | null;
+    driver_employee?: { id: number; name: string } | null;
+    incident?: { id: number; incident_type: string; occurred_on?: string | null; status: string } | null;
     invoice?: { id: number; invoice_number: string; status: string } | null;
     authorized_by?: { id: number; name: string } | null;
     authorized_at?: string | null;
@@ -783,22 +817,70 @@ export interface AgreementAdjustmentItem {
     }>;
 }
 
-export const listAgreementAdjustments = (params?: { agreement_id?: number; kind?: 'customer' | 'owner'; status?: string; search?: string; page?: number; per_page?: number }) =>
+export interface CreateAgreementAdjustmentPayload {
+    party_scope?: AdjustmentPartyScope;
+    customer_agreement_id?: number | null;
+    owner_agreement_id?: number | null;
+    running_chart_id?: number | null;
+    vehicle_use_id?: number | null;
+    vehicle_id?: number | null;
+    driver_employee_id?: number | null;
+    incident_id?: number | null;
+    business_date?: string | null;
+    invoice_id?: number | null;
+    adjustment_type?: 'credit_note' | 'debit_note';
+    category?: string;
+    amount?: string;
+    reason?: string;
+    customer?: {
+        adjustment_type: 'credit_note' | 'debit_note';
+        category: string;
+        amount: string;
+        reason: string;
+    };
+    owner?: {
+        adjustment_type: 'credit_note' | 'debit_note';
+        category: string;
+        amount: string;
+        reason: string;
+    };
+}
+
+export interface AgreementAdjustmentListParams {
+    agreement_id?: number;
+    kind?: 'customer' | 'owner' | 'both';
+    party_scope?: AdjustmentPartyScope;
+    running_chart_id?: number;
+    vehicle_use_id?: number;
+    vehicle_id?: number;
+    driver_employee_id?: number;
+    incident_id?: number;
+    correlation_group_id?: string;
+    status?: string;
+    search?: string;
+    page?: number;
+    per_page?: number;
+}
+
+export const listAgreementAdjustments = (params?: AgreementAdjustmentListParams) =>
     apiClient.get<ApiCollection<AgreementAdjustmentItem>>(`${AGREEMENT_API}/adjustments`, { params }).then(r => r.data);
 
 export const getAgreementAdjustment = (adjustmentId: number) =>
     apiClient.get<ApiResource<AgreementAdjustmentItem>>(`${AGREEMENT_API}/adjustments/${adjustmentId}`).then(r => r.data.data);
 
-export const createAgreementAdjustment = (payload: {
-    customer_agreement_id?: number | null;
-    owner_agreement_id?: number | null;
-    invoice_id?: number | null;
-    adjustment_type: 'credit_note' | 'debit_note';
-    category: string;
-    amount: string;
-    reason: string;
-}) =>
+export const createAgreementAdjustment = (payload: CreateAgreementAdjustmentPayload) =>
     apiClient.post<ApiResource<AgreementAdjustmentItem>>(`${AGREEMENT_API}/adjustments`, payload).then(r => r.data.data);
+
+export interface CreateAgreementAdjustmentPairResponse {
+    data: AgreementAdjustmentItem;
+    correlation_group_id?: string;
+    customer_adjustment?: AgreementAdjustmentItem;
+    owner_adjustment?: AgreementAdjustmentItem;
+    paired_adjustments?: AgreementAdjustmentItem[];
+}
+
+export const createAgreementAdjustmentPair = (payload: CreateAgreementAdjustmentPayload) =>
+    apiClient.post<CreateAgreementAdjustmentPairResponse>(`${AGREEMENT_API}/adjustments`, payload).then(r => r.data);
 
 export const voidAgreementAdjustment = (adjustmentId: number, expectedVersion: number, reason: string) =>
     apiClient.post<ApiResource<AgreementAdjustmentItem>>(`${AGREEMENT_API}/adjustments/${adjustmentId}/void`, {

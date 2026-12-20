@@ -649,7 +649,23 @@ export function OwnerSettlementModal({
                                                 {review?.charts && review.charts.length > 0 ? (
                                                     review.charts.map(chart => (
                                                         <tr key={chart.id}>
-                                                            <td className="px-3 py-2 font-semibold text-slate-900">{chart.reference}</td>
+                                                            <td className="px-3 py-2 font-semibold text-slate-900">
+                                                                <div>{chart.reference}</div>
+                                                                {((chart.pending_adjustments_count ?? 0) > 0 || (chart.pending_expenses_count ?? 0) > 0) && (
+                                                                    <div className="mt-0.5 flex flex-wrap gap-1">
+                                                                        {(chart.pending_adjustments_count ?? 0) > 0 && (
+                                                                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                                                                {chart.pending_adjustments_count} adj
+                                                                            </span>
+                                                                        )}
+                                                                        {(chart.pending_expenses_count ?? 0) > 0 && (
+                                                                            <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800">
+                                                                                {chart.pending_expenses_count} exp
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                )}
+                                                            </td>
                                                             <td className="px-3 py-2 text-slate-600">{chart.starts_at ?? '—'}</td>
                                                             <td className="px-3 py-2 text-slate-800">{chart.vehicle_number}</td>
                                                             <td className="px-3 py-2 text-slate-700">{chart.driver_name}</td>
@@ -693,6 +709,18 @@ export function OwnerSettlementModal({
                                     agreementId={activeAgreementId}
                                     currencyCode={currencyCode}
                                     adjustments={queuedAdjustments}
+                                    attachedCharts={(review?.charts ?? []).map(c => ({
+                                        id: c.id,
+                                        reference: c.reference,
+                                        entry_type: c.entry_type ?? null,
+                                        customer_agreement_id: c.customer_agreement_id ?? null,
+                                        owner_agreement_id: activeAgreementId,
+                                    }))}
+                                    pairedAgreementId={
+                                        (review?.charts ?? [])
+                                            .map(c => c.customer_agreement_id)
+                                            .find((id): id is number => Boolean(id)) ?? null
+                                    }
                                     disabled={submitting}
                                     onAdjustmentsChanged={() => {
                                         setAdjustmentsTick(t => t + 1);
@@ -705,15 +733,15 @@ export function OwnerSettlementModal({
                             <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-4 space-y-3">
                                 <div>
                                     <h4 className="text-xs font-bold uppercase tracking-wider text-amber-950">
-                                        Confirmed Fleet Maintenance &amp; Expense Deductions ({review?.expense_allocations?.length ?? 0})
+                                        Confirmed Owner Expense Deductions &amp; Reimbursements ({review?.expense_allocations?.length ?? 0})
                                     </h4>
                                     <p className="text-xs text-amber-800">
-                                        Confirmed owner deductions up to the bill date are included below and can be deferred in Step 4 if needed.
+                                        Confirmed owner deductions reduce net payout and owner-paid pass-through reimbursements increase net payout (excluded from supplier tax and WHT).
                                     </p>
                                 </div>
 
                                 {previewLoading ? (
-                                    <LoadingState label="Loading expense deductions..." />
+                                    <LoadingState label="Loading expense allocations..." />
                                 ) : review?.expense_allocations && review.expense_allocations.length > 0 ? (
                                     <div className="overflow-x-auto rounded-lg border border-amber-200 bg-white">
                                         <table className="w-full text-left text-xs">
@@ -721,26 +749,37 @@ export function OwnerSettlementModal({
                                                 <tr>
                                                     <th className="px-3 py-2">Expense #</th>
                                                     <th className="px-3 py-2">Category</th>
+                                                    <th className="px-3 py-2">Treatment</th>
                                                     <th className="px-3 py-2">Expense Date</th>
-                                                    <th className="px-3 py-2 text-right">Deduction Amount</th>
+                                                    <th className="px-3 py-2 text-right">Amount</th>
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-amber-50">
-                                                {review.expense_allocations.map(alloc => (
-                                                    <tr key={alloc.id}>
-                                                        <td className="px-3 py-2 font-semibold text-slate-900">{alloc.expense_number}</td>
-                                                        <td className="px-3 py-2 text-slate-700">{alloc.expense_type}</td>
-                                                        <td className="px-3 py-2 text-slate-600">{alloc.expense_date ? formatBusinessDate(alloc.expense_date) : '—'}</td>
-                                                        <td className="px-3 py-2 text-right font-semibold text-rose-700">
-                                                            -<MoneyDisplay value={alloc.total_amount} currency={currencyCode} preservePrecision />
-                                                        </td>
-                                                    </tr>
-                                                ))}
+                                                {review.expense_allocations.map(alloc => {
+                                                    const isReimb = alloc.allocation_type === 'owner_reimbursement';
+                                                    return (
+                                                        <tr key={alloc.id}>
+                                                            <td className="px-3 py-2 font-semibold text-slate-900">{alloc.expense_number}</td>
+                                                            <td className="px-3 py-2 text-slate-700">{alloc.expense_type}</td>
+                                                            <td className="px-3 py-2">
+                                                                <span className={`inline-flex rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                                                    isReimb ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                                                                }`}>
+                                                                    {alloc.allocation_type_label ?? (isReimb ? 'Owner Reimbursement' : 'Owner Deduction')}
+                                                                </span>
+                                                            </td>
+                                                            <td className="px-3 py-2 text-slate-600">{alloc.expense_date ? formatBusinessDate(alloc.expense_date) : '—'}</td>
+                                                            <td className={`px-3 py-2 text-right font-semibold ${isReimb ? 'text-emerald-700' : 'text-rose-700'}`}>
+                                                                {isReimb ? '+' : '-'}<MoneyDisplay value={alloc.total_amount} currency={currencyCode} preservePrecision />
+                                                            </td>
+                                                        </tr>
+                                                    );
+                                                })}
                                             </tbody>
                                         </table>
                                     </div>
                                 ) : (
-                                    <p className="text-xs text-slate-500">No pending confirmed owner expense deductions for this period.</p>
+                                    <p className="text-xs text-slate-500">No pending confirmed owner expense allocations for this period.</p>
                                 )}
                             </div>
 
@@ -814,6 +853,12 @@ export function OwnerSettlementModal({
                                         <span>{reviewIsCurrent ? 'Net payable' : 'Net payable from last review'}</span>
                                         <MoneyDisplay value={review.financial_breakdown.net_payable} currency={review.currency_code} />
                                     </div>
+                                    {isPositiveDecimal(review.financial_breakdown.reimbursement_amount ?? '0') && (
+                                        <div className="flex justify-between gap-3 text-xs text-emerald-700">
+                                            <span>Includes pass-through owner reimbursements (non-taxable, excluded from WHT):</span>
+                                            <MoneyDisplay value={review.financial_breakdown.reimbursement_amount ?? '0'} currency={review.currency_code} />
+                                        </div>
+                                    )}
                                     {isPositiveDecimal(review.financial_breakdown.tax_amount ?? '0') && (
                                         <p className="text-xs text-slate-600">
                                             Includes <MoneyDisplay value={review.financial_breakdown.tax_amount ?? '0'} currency={review.currency_code} /> in supplier tax.

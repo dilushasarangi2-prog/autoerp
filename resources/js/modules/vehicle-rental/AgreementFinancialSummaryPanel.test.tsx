@@ -245,6 +245,7 @@ it('offers only open same-currency documents for targeted credits and clears the
     });
     render(<MemoryRouter><AgreementFinancialSummaryPanel kind={AgreementKind.Customer} agreement={mockAgreement} canManageAdjustments /></MemoryRouter>);
 
+    fireEvent.click(await screen.findByText('Advanced / Post-Invoice Correction'));
     fireEvent.click(await screen.findByRole('button', { name: '+ Issue Credit / Debit Note' }));
     const creditRow = within(screen.getByRole('button', { name: 'CREDIT' }).closest('tr')!);
     expect(creditRow.getByText('Credit partially applied')).toBeInTheDocument();
@@ -314,6 +315,7 @@ it('reuses the adjustment request key after an interrupted submission and reload
         expect(screen.getByText('+ Issue Credit / Debit Note')).toBeInTheDocument();
     });
 
+    fireEvent.click(screen.getByText('Advanced / Post-Invoice Correction'));
     fireEvent.click(screen.getByText('+ Issue Credit / Debit Note'));
 
     expect(screen.getByText('Issue Financial Adjustment for AG-CUST-100')).toBeInTheDocument();

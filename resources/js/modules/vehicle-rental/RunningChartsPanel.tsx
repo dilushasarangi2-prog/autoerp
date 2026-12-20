@@ -26,6 +26,7 @@ import { UsageChargePanel } from './UsageChargePanel';
 import { RunningChartEditor } from './RunningChartEditor';
 import { RunningChartHistoryPanel } from './RunningChartHistoryPanel';
 import { ReassignDriverModal } from './ReassignDriverModal';
+import { TripAdjustmentsAndExpensesPanel } from './TripAdjustmentsAndExpensesPanel';
 export function RunningChartsPanel({ use }: { use: VehicleUse }) {
     const auth = useAuth(); const canManage = hasPermission(auth, CHART_PERMISSION.manage);
     const [rows, setRows] = useState<RunningChart[]>([]); const [page, setPage] = useState(1); const [meta, setMeta] = useState<PaginationMeta>(); const [revision, setRevision] = useState(0);
@@ -306,6 +307,21 @@ export function RunningChartsPanel({ use }: { use: VehicleUse }) {
                         </div>
                     )}
                     {history === chart.id && <RunningChartHistoryPanel key={chart.id} id={chart.id} />}
+                    <TripAdjustmentsAndExpensesPanel
+                        chartId={chart.id}
+                        chartReference={chart.reference}
+                        chartStatus={chart.status}
+                        entryType={(chart.entry_type as RunningChartEntryType) ?? RunningChartEntryType.Combined}
+                        vehicleUseId={use.id}
+                        vehicleId={use.vehicle.id}
+                        driverEmployeeId={chart.driver?.employee_id ?? chart.driver_employee_id ?? null}
+                        customerAgreementId={use.customer_agreement?.id ?? null}
+                        customerAgreementReference={use.customer_agreement?.reference ?? null}
+                        ownerAgreementId={use.owner_agreement?.id ?? null}
+                        ownerAgreementReference={use.owner_agreement?.reference ?? null}
+                        startsAt={chart.starts_at}
+                        canRecord={canManage}
+                    />
                     <UsageChargePanel chart={chart} hasOwner={use.owner_agreement !== null} />
                 </article>
             );

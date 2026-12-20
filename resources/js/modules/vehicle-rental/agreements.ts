@@ -67,3 +67,20 @@ export interface AgreementSuccessorPayload {
     reference?: string; agreed_on: string; executing_on: string | null; starts_on: string; ends_on: string | null; reason: string;
 }
 export const agreementPath = (kind: AgreementKind) => `/vehicle-rental/${kind}/agreements`;
+
+export type AdjustmentPartyScope = 'customer' | 'owner' | 'both';
+
+export const ADJUSTMENT_CATEGORIES: Array<{ value: string; label: string }> = [
+    { value: 'commercial_rebate', label: 'Commercial Rebate' },
+    { value: 'downtime_compensation', label: 'Downtime Compensation' },
+    { value: 'damage_chargeback', label: 'Damage Chargeback' },
+    { value: 'traffic_fine', label: 'Traffic Fine' },
+    { value: 'toll_pass', label: 'Toll / Highway Pass' },
+    { value: 'parking', label: 'Parking Fee' },
+    { value: 'fuel_surcharge', label: 'Fuel Surcharge' },
+    { value: 'overtime_adjustment', label: 'Overtime Adjustment' },
+    { value: 'mileage_adjustment', label: 'Mileage Adjustment' },
+    { value: 'driver_allowance', label: 'Driver Allowance' },
+    { value: 'cleaning_fee', label: 'Cleaning Fee' },
+    { value: 'other', label: 'Other Adjustment' },
+];

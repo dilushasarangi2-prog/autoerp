@@ -68,6 +68,7 @@ use Modules\VehicleRental\Enums\RunningChartStatus;
 use Modules\VehicleRental\Enums\UsageChargeSource;
 use Modules\VehicleRental\Models\AgreementAdjustment;
 use Modules\VehicleRental\Models\BillingCycle;
+use Modules\VehicleRental\Models\BillingCycleChart;
 use Modules\VehicleRental\Models\CustomerAgreement;
 use Modules\VehicleRental\Models\CustomerBaseCharge;
 use Modules\VehicleRental\Models\CustomerUsageCharge;
@@ -918,7 +919,7 @@ final class RentalBillingDocumentService
     {
         $components = array_fill_keys([
             'base_rent_amount', 'driver_amount', 'excess_km_amount', 'overtime_amount',
-            'night_out_amount', 'tolls_amount', 'additions_amount',
+            'night_out_amount', 'tolls_amount', 'additions_amount', 'reimbursement_amount',
         ], '0.000000');
         foreach ($invoice->lines as $line) {
             $key = $this->documentLineComponent($line);
@@ -965,7 +966,8 @@ final class RentalBillingDocumentService
             'mileage', BillingCycleItemCategory::ExcessKm->value => 'excess_km_amount',
             'normal', 'double', 'triple', BillingCycleItemCategory::Overtime->value => 'overtime_amount',
             'night', BillingCycleItemCategory::NightOut->value, BillingCycleItemCategory::NightOutAllowance->value => 'night_out_amount',
-            'pooled_toll', BillingCycleItemCategory::Toll->value, BillingCycleItemCategory::TollCharge->value => 'tolls_amount',
+            'pooled_toll' => 'tolls_amount',
+            'reimbursement' => 'reimbursement_amount',
             null, 'usage' => null,
             default => 'additions_amount',
         };
@@ -1283,6 +1285,7 @@ final class RentalBillingDocumentService
         $agreementReferences = [];
         $adjustmentIds = [];
         $recoveryIds = [];
+        $ownerAllocationIds = [];
         $sourcesByInvoice = $invoices->mapWithKeys(fn (Invoice $invoice) => [
             $invoice->id => $invoice->sources->where('organization_unit_id', $context->organizationUnitId),
         ]);
@@ -1307,6 +1310,11 @@ final class RentalBillingDocumentService
                     $adjustmentIds[] = $sid;
                 } elseif ($st === RentalInvoiceQuery::CUSTOMER_RECOVERY) {
                     $recoveryIds[] = $sid;
+                } elseif (in_array($st, [
+                    OwnerSettlementBillingService::EXPENSE_DEDUCTION_SOURCE,
+                    OwnerSettlementBillingService::EXPENSE_REIMBURSEMENT_SOURCE,
+                ], true)) {
+                    $ownerAllocationIds[] = $sid;
                 }
 
                 if ($source->source_document_number && RentalInvoiceQuery::isLegacyAgreementSource($st)) {
@@ -1353,7 +1361,7 @@ final class RentalBillingDocumentService
             ->whereKey($adjustmentIds)->get()->keyBy('id');
         $recoveries = RentalExpenseAllocation::query()
             ->where('tenant_id', $context->tenantId)->where('organization_unit_id', $context->organizationUnitId)
-            ->whereKey($recoveryIds)->with('expense.vehicle')->get()->keyBy('id');
+            ->whereKey(array_unique(array_merge($recoveryIds, $ownerAllocationIds)))->with('expense.vehicle')->get()->keyBy('id');
         $customerUsageVehicles = CustomerUsageCharge::query()->forContext($context->tenantId, $context->organizationUnitId)
             ->whereKey($customerUsageChargeIds)->pluck('running_chart_id', 'id');
         $usageCharts = RunningChart::query()->forContext($context->tenantId, $context->organizationUnitId)
@@ -1363,7 +1371,9 @@ final class RentalBillingDocumentService
             ->concat($adjustments->pluck('customer_agreement_id'))->concat($recoveries->pluck('target_customer_agreement_id'))->filter()->unique()->all();
         $allOwnerAgrIds = $chargeAgreements[BaseChargeSource::Owner->value]
             ->concat($chargeAgreements[UsageChargeSource::Owner->value])->concat($ownerAgreementIds)
-            ->concat($adjustments->pluck('owner_agreement_id'))->filter()->unique()->all();
+            ->concat($adjustments->pluck('owner_agreement_id'))
+            ->concat($recoveries->whereIn('id', $ownerAllocationIds)->pluck('target_owner_agreement_id'))
+            ->filter()->unique()->all();
         $allAgreementRefs = array_unique(array_filter($agreementReferences));
 
         $customerAgreements = (! empty($allCustomerAgrIds) || ! empty($allAgreementRefs))
@@ -1438,6 +1448,8 @@ final class RentalBillingDocumentService
                             ? $custAgrById->get($adjustments->get($sid)?->customer_agreement_id)
                             : $ownAgrById->get($adjustments->get($sid)?->owner_agreement_id),
                         RentalInvoiceQuery::CUSTOMER_RECOVERY => $custAgrById->get($recoveries->get($sid)?->target_customer_agreement_id),
+                        OwnerSettlementBillingService::EXPENSE_DEDUCTION_SOURCE,
+                        OwnerSettlementBillingService::EXPENSE_REIMBURSEMENT_SOURCE => $ownAgrById->get($recoveries->get($sid)?->target_owner_agreement_id),
                         default => null,
                     };
                     if ($legacy && $source->source_document_number) {
@@ -1651,6 +1663,27 @@ final class RentalBillingDocumentService
         $periodStart = $fromDate->startOfDay()->utc()->format(OperationalFields::DATABASE_TIMESTAMP_FORMAT);
         $periodEnd = $untilDate->addDay()->startOfDay()->utc()->format(OperationalFields::DATABASE_TIMESTAMP_FORMAT);
 
+        $finalizedCycleChartIds = BillingCycleChart::query()
+            ->where('tenant_id', $context->tenantId)
+            ->where('organization_unit_id', $context->organizationUnitId)
+            ->whereHas('billingCycle', fn (Builder $q) => $q
+                ->where('customer_agreement_id', $agreement->id)
+                ->where('status', BillingCycleStatus::Finalized))
+            ->select('running_chart_id');
+
+        $usageCharges = CustomerUsageCharge::query()
+            ->forContext($context->tenantId, $context->organizationUnitId)
+            ->where('agreement_id', $agreement->id)
+            ->whereNull('voided_at')
+            ->whereNotNull('running_chart_id')
+            ->get(['id', 'running_chart_id']);
+        $billedUsageChargeIds = $usageCharges->isEmpty() ? [] : $this->chargeDocuments->liveChargeIds(
+            $context,
+            UsageChargeSource::Customer->value,
+            $usageCharges->modelKeys(),
+        );
+        $billedUsageChartIds = $usageCharges->whereIn('id', $billedUsageChargeIds)->pluck('running_chart_id')->all();
+
         $charts = RunningChart::query()
             ->forContext($context->tenantId, $context->organizationUnitId)
             ->whereHas('vehicleUse', fn ($q) => $q->where('customer_agreement_id', $agreement->id))
@@ -1658,10 +1691,14 @@ final class RentalBillingDocumentService
             ->where('status', RunningChartStatus::Finalized)
             ->where('starts_at', '>=', $periodStart)
             ->where('ends_at', '<=', $periodEnd)
+            ->whereNotIn('id', $finalizedCycleChartIds)
+            ->when($billedUsageChartIds !== [], fn (Builder $q) => $q->whereNotIn('id', $billedUsageChartIds))
             ->with(['vehicleUse.vehicle.make', 'vehicleUse.vehicle.model'])
             ->orderBy('starts_at')
             ->orderBy('id')
             ->get();
+
+        $chartIds = $charts->pluck('id')->all();
 
         $commercialKm = '0.000000';
         $normalOt = 0;
@@ -1810,6 +1847,7 @@ final class RentalBillingDocumentService
         }
 
         $cutoff = min($untilStr, $today->toDateString());
+        $nextCutoff = CarbonImmutable::parse($cutoff)->addDay()->toDateString();
         $recoveries = RentalExpenseAllocation::query()
             ->where('tenant_id', $context->tenantId)
             ->where('organization_unit_id', $context->organizationUnitId)
@@ -1823,7 +1861,11 @@ final class RentalBillingDocumentService
                 ->where('organization_unit_id', $context->organizationUnitId)
                 ->where('status', RentalExpenseStatus::Allocated)
                 ->where('currency_id', $agreement->currency_id)
-                ->where('expense_date', '<=', $cutoff))
+                ->where(function (Builder $scope) use ($chartIds, $nextCutoff): void {
+                    $scope->when($chartIds !== [], fn (Builder $q) => $q->whereIn('running_chart_id', $chartIds))
+                        ->orWhere(fn (Builder $q) => $q->whereNull('running_chart_id')
+                            ->where('expense_date', '<', $nextCutoff));
+                }))
             ->with('expense')
             ->orderBy('id')
             ->get();
@@ -1851,6 +1893,11 @@ final class RentalBillingDocumentService
             ->where('organization_unit_id', $context->organizationUnitId)
             ->where('customer_agreement_id', $agreement->id)
             ->pendingCycleBilling()
+            ->where(function (Builder $scope) use ($chartIds, $nextCutoff): void {
+                $scope->when($chartIds !== [], fn (Builder $q) => $q->whereIn('running_chart_id', $chartIds))
+                    ->orWhere(fn (Builder $q) => $q->whereNull('running_chart_id')
+                        ->where(fn (Builder $dates) => $dates->whereNull('business_date')->orWhere('business_date', '<', $nextCutoff)));
+            })
             ->orderBy('id')
             ->get();
 

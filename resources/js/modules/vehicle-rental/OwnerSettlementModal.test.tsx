@@ -475,4 +475,51 @@ describe('OwnerSettlementModal', () => {
         fireEvent.click(screen.getByRole('button', { name: 'View Document' }));
         expect(screen.getByRole('dialog', { name: 'Detail modal 99' })).toBeInTheDocument();
     });
+
+    it('shows pending adjustment/expense badges on Step 2 charts and enables Both creation in Step 3', async () => {
+        vi.mocked(previewRentalOwnerBill).mockResolvedValue({
+            ...billReview(),
+            charts: [
+                {
+                    id: 71,
+                    reference: 'RC-OWN-071',
+                    entry_type: 'combined',
+                    customer_agreement_id: 55,
+                    starts_at: '2026-09-12 08:00',
+                    ends_at: '2026-09-12 18:00',
+                    commercial_km: '80.000000',
+                    normal_ot_minutes: 0,
+                    double_ot_minutes: 0,
+                    triple_ot_minutes: 0,
+                    night_outs: 0,
+                    driver_name: 'Driver X',
+                    vehicle_number: 'CAB-71',
+                    pending_adjustments_count: 2,
+                    pending_expenses_count: 1,
+                },
+            ],
+        });
+
+        render(
+            <OwnerSettlementModal
+                open={true}
+                onClose={vi.fn()}
+                ownerAgreementId={4}
+                ownerAgreementReference="AG-OWN-004"
+                defaultStartDate="2026-09-01"
+                defaultEndDate="2026-09-30"
+            />,
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: /Continue to Running Charts/i }));
+        expect(await screen.findByText('RC-OWN-071')).toBeInTheDocument();
+        expect(screen.getByText('2 adj')).toBeInTheDocument();
+        expect(screen.getByText('1 exp')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: /Continue to Additions & Deductions/i }));
+        fireEvent.click(await screen.findByRole('button', { name: /\+ Queue Addition \/ Deduction/i }));
+
+        expect(screen.getByLabelText('Applies To')).toBeInTheDocument();
+        expect(screen.getByRole('option', { name: 'Both Customer & Owner' })).toBeInTheDocument();
+    });
 });

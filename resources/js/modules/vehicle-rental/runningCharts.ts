@@ -61,6 +61,8 @@ export interface ChartRegisterRow extends RunningChart {
         id?: number;
         reference: string;
         party_name: string;
+        currency_id?: number;
+        currency_code?: string;
         driver_mode?: string;
         working_hours?: string | null;
         terms?: Record<string, string | null>;
@@ -69,6 +71,8 @@ export interface ChartRegisterRow extends RunningChart {
         id?: number;
         reference: string;
         party_name: string;
+        currency_id?: number;
+        currency_code?: string;
         driver_mode?: string;
         working_hours?: string | null;
         terms?: Record<string, string | null>;

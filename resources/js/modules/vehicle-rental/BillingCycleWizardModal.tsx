@@ -18,7 +18,7 @@ import { LoadingState } from '@/shared/components/LoadingState';
 import { MoneyDisplay } from '@/shared/components/MoneyDisplay';
 import { StatusBadge } from '@/shared/components/StatusBadge';
 import { exportDocument } from '@/shared/utils/reportExport';
-import { isPositiveDecimal } from '@/shared/utils/decimal';
+import { compareDecimalStrings, isPositiveDecimal, subtractDecimal } from '@/shared/utils/decimal';
 import { businessDateInputValue, formatBusinessDate } from '@/shared/utils/businessDate';
 import { AgreementKind, type Agreement } from './agreements';
 import * as agreementApi from './agreementApi';
@@ -606,6 +606,44 @@ export function BillingCycleWizardModal({
         } finally {
             setPreviewLoading(false);
         }
+    }
+
+    async function handleDeferExcessDeductions() {
+        if (!currentCycle || !preview?.review_lines) return;
+        const nextChoices: Record<string, RentalLineChoice> = { ...lineChoices };
+        const deductionLines = [...preview.review_lines]
+            .filter(line => line.deduction && line.can_exclude && nextChoices[line.key]?.amount !== null);
+        if (deductionLines.length === 0) return;
+
+        let excess = compareDecimalStrings(preview.net_subtotal, '0') < 0
+            ? subtractDecimal('0', preview.net_subtotal)
+            : '0';
+        const candidates = [...deductionLines].reverse();
+        if (!isPositiveDecimal(excess) && candidates.length > 0) {
+            const last = candidates[0];
+            nextChoices[last.key] = {
+                key: last.key,
+                amount: null,
+                reason: 'Deferred to future billing cycle',
+            };
+        } else {
+            for (const line of candidates) {
+                if (!isPositiveDecimal(excess)) break;
+                const lineAmt = nextChoices[line.key]?.amount ?? line.amount ?? line.generated_amount ?? '0';
+                if (!isPositiveDecimal(lineAmt)) continue;
+                nextChoices[line.key] = {
+                    key: line.key,
+                    amount: null,
+                    reason: 'Deferred to future billing cycle due to insufficient billable charges',
+                };
+                excess = compareDecimalStrings(excess, lineAmt) > 0
+                    ? subtractDecimal(excess, lineAmt)
+                    : '0.000000';
+            }
+        }
+        setLineChoices(nextChoices);
+        setReviewIsCurrent(false);
+        await loadFinalPreview(rentalLineChanges(preview.review_lines ?? [], nextChoices));
     }
 
     async function handleStepChange(targetStep: WizardStepNumber) {
@@ -1361,7 +1399,23 @@ export function BillingCycleWizardModal({
                                                                         className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                                                                     />
                                                                 </td>
-                                                                <td className="px-3 py-2 font-bold text-slate-900">{c.reference}</td>
+                                                                <td className="px-3 py-2 font-bold text-slate-900">
+                                                                    <div>{c.reference}</div>
+                                                                    {((c.pending_adjustments_count ?? 0) > 0 || (c.pending_expenses_count ?? 0) > 0) && (
+                                                                        <div className="mt-0.5 flex flex-wrap gap-1">
+                                                                            {(c.pending_adjustments_count ?? 0) > 0 && (
+                                                                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                                                                    {c.pending_adjustments_count} adj
+                                                                                </span>
+                                                                            )}
+                                                                            {(c.pending_expenses_count ?? 0) > 0 && (
+                                                                                <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800">
+                                                                                    {c.pending_expenses_count} exp
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
+                                                                    )}
+                                                                </td>
                                                                 <td className="px-3 py-2 text-slate-600">{formatBusinessDate(c.starts_at)}</td>
                                                                 <td className="px-3 py-2">
                                                                     <span className="font-medium text-slate-800">{c.vehicle_label}</span>
@@ -1481,6 +1535,22 @@ export function BillingCycleWizardModal({
                                         agreementId={agreement.id}
                                         currencyCode={cur}
                                         adjustments={queuedAdjustments}
+                                        attachedCharts={(currentCycle.charts ?? [])
+                                            .filter(c => Boolean(c.running_chart))
+                                            .map(c => ({
+                                                id: c.running_chart_id,
+                                                reference: c.running_chart!.reference,
+                                                entry_type: c.running_chart!.entry_type ?? null,
+                                                customer_agreement_id: c.running_chart!.vehicle_use?.customer_agreement_id ?? null,
+                                                owner_agreement_id: c.running_chart!.vehicle_use?.owner_agreement_id ?? null,
+                                            }))}
+                                        pairedAgreementId={
+                                            (currentCycle.charts ?? [])
+                                                .map(c => isCustomer
+                                                    ? c.running_chart?.vehicle_use?.owner_agreement_id
+                                                    : c.running_chart?.vehicle_use?.customer_agreement_id)
+                                                .find((id): id is number => Boolean(id)) ?? null
+                                        }
                                         disabled={isFinalized}
                                         onAdjustmentsChanged={() => {
                                             setAdjustmentsTick(t => t + 1);
@@ -1550,6 +1620,9 @@ export function BillingCycleWizardModal({
                                                             { value: 'excess_km', label: 'Excess Kilometres' },
                                                             { value: 'fuel_charge', label: 'Fuel Expense / Surcharge' },
                                                             { value: 'toll_charge', label: 'Highway Toll Reimbursement' },
+                                                            { value: 'parking', label: 'Parking Fee' },
+                                                            { value: 'traffic_fine', label: 'Traffic Fine' },
+                                                            { value: 'cleaning_fee', label: 'Cleaning Fee' },
                                                             { value: 'night_out', label: 'Night-Out Allowance' },
                                                             { value: 'downtime_rebate', label: 'Vehicle Breakdown Rebate / Downtime' },
                                                             { value: 'damage_recharge', label: 'Damage Recharge' },
@@ -1631,8 +1704,20 @@ export function BillingCycleWizardModal({
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-slate-100">
-                                            {currentCycle.items && currentCycle.items.length > 0 ? (
-                                                currentCycle.items.map(item => (
+                                            {(() => {
+                                                const step3Items = (currentCycle.items ?? []).filter(item =>
+                                                    isFinalized || (!item.description.startsWith('Adjustment [ADJ-') && !item.description.startsWith('Expense recovery [')),
+                                                );
+                                                if (step3Items.length === 0) {
+                                                    return (
+                                                        <tr>
+                                                            <td colSpan={isFinalized ? 7 : 8} className="px-3 py-4 text-center text-slate-400">
+                                                                No manual cycle line items added. Queued adjustments and confirmed expense recoveries automatically consolidate into the final review in Step 4.
+                                                            </td>
+                                                        </tr>
+                                                    );
+                                                }
+                                                return step3Items.map(item => (
                                                     <tr key={item.id}>
                                                         <td className="px-3 py-2">
                                                             <span className={`inline-flex rounded px-2 py-0.5 text-[11px] font-semibold ${
@@ -1667,24 +1752,14 @@ export function BillingCycleWizardModal({
                                                         </td>
                                                         {!isFinalized && (
                                                             <td className="px-3 py-2 text-right">
-                                                                {item.description.startsWith('Adjustment [ADJ-') ? (
-                                                                    <span className="text-slate-500">Managed in review</span>
-                                                                ) : (
-                                                                    <Button type="button" variant="ghost" size="sm" onClick={() => void handleRemoveItem(item)} disabled={submitting}>
-                                                                        Delete
-                                                                    </Button>
-                                                                )}
+                                                                <Button type="button" variant="ghost" size="sm" onClick={() => void handleRemoveItem(item)} disabled={submitting}>
+                                                                    Delete
+                                                                </Button>
                                                             </td>
                                                         )}
                                                     </tr>
-                                                ))
-                                            ) : (
-                                                <tr>
-                                                    <td colSpan={isFinalized ? 7 : 8} className="px-3 py-4 text-center text-slate-400">
-                                                        No addition or deduction line items added to this cycle. Confirmed expense recoveries in the period are reviewed in Step 4.
-                                                    </td>
-                                                </tr>
-                                            )}
+                                                ));
+                                            })()}
                                         </tbody>
                                     </table>
                                 </div>
@@ -1821,9 +1896,21 @@ export function BillingCycleWizardModal({
                                                     : 'Issue one invoice for all reviewed charges and allowances. A draft provisional invoice is voided. A posted provisional invoice is credited and its applied payments are transferred.'}
                                             </p>
                                             {reviewIsCurrent && documentErrors.length > 0 && (
-                                                <ul className="list-disc space-y-1 pl-5 text-sm text-amber-800" role="status">
-                                                    {documentErrors.map(message => <li key={message}>{message}</li>)}
-                                                </ul>
+                                                <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="status">
+                                                    <ul className="list-disc space-y-1 pl-5">
+                                                        {documentErrors.map(message => <li key={message}>{message}</li>)}
+                                                    </ul>
+                                                    {(documentErrors.some(m => m.toLowerCase().includes('exceed')) || compareDecimalStrings(preview?.net_subtotal ?? '0', '0') < 0) && (
+                                                        <Button
+                                                            type="button"
+                                                            variant="secondary"
+                                                            onClick={() => void handleDeferExcessDeductions()}
+                                                            disabled={submitting || previewLoading}
+                                                        >
+                                                            Defer Excess Deductions to Future Bill
+                                                        </Button>
+                                                    )}
+                                                </div>
                                             )}
                                             {reviewIsCurrent && preview?.document_preview && agreement && (
                                                 <RentalCycleDocumentPreview document={preview.document_preview} agreement={agreement} kind={kind} />

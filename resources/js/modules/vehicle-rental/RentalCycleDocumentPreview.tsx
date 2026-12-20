@@ -69,6 +69,9 @@ export function RentalCycleDocumentPreview({ document, agreement, kind }: Props)
                                 <td className="p-3">
                                     <div className="font-medium text-slate-900">{line.description}</div>
                                     {line.formula && <div className="text-xs text-slate-600">{line.formula}</div>}
+                                    {line.description.toLowerCase().includes('reimbursement') && (
+                                        <div className="text-xs text-emerald-700">Pass-through reimbursement · Excluded from supplier tax and WHT</div>
+                                    )}
                                     {line.original_amount && (
                                         <div className="text-xs text-slate-600">
                                             Calculated amount {money(line.original_amount)}{line.override_reason && ` · ${line.override_reason}`}

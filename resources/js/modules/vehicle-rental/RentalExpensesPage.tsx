@@ -21,13 +21,17 @@ import { MoneyDisplay } from '@/shared/components/MoneyDisplay';
 import { Select } from '@/shared/components/Select';
 import { LookupSelect } from '@/shared/components/LookupSelect';
 import { formatBusinessDate, businessDateInputValue } from '@/shared/utils/businessDate';
+import { addDecimal, compareDecimalStrings, isDecimalString, isPositiveDecimal, subtractDecimal } from '@/shared/utils/decimal';
+import { requestLookup } from '@/shared/api/lookupRequest';
 import type { NamedResource } from '@/shared/types/common';
+import type { LookupLoadParams } from '@/shared/types/lookup';
 import type { PaginationMeta } from '@/shared/types/pagination';
 import {
     listRentalExpenses,
     transitionRentalExpense,
     billRentalExpenseAllocation,
     unlinkRentalExpenseAllocationInvoice,
+    AllocationType,
     ExpenseStatus,
     EXPENSE_PERMISSION,
     type RentalExpense,
@@ -36,7 +40,23 @@ import {
 import { searchCustomerAgreements, searchOwnerAgreements, getAgreement } from './agreementApi';
 import { AgreementKind } from './agreements';
 import { BILLING_PERMISSION } from './baseRentBillingApi';
+import { DRIVER_EMPLOYEE_API } from './runningCharts';
 import { RentalExpenseEditor } from './RentalExpenseEditor';
+
+interface AllocationDraftRow {
+    key: string;
+    allocation_type: AllocationType;
+    customerAgreement: NamedResource | null;
+    ownerAgreement: NamedResource | null;
+    employee: NamedResource | null;
+    net_amount: string;
+    tax_amount: string;
+    markup_amount: string;
+    withholding_amount: string;
+}
+
+const employees = (params: LookupLoadParams) => requestLookup<Record<string, unknown>>(DRIVER_EMPLOYEE_API, params)
+    .then(result => ({ ...result, data: result.data.map(row => ({ id: Number(row.id), name: String(row.display_name ?? row.name ?? row.employee_number ?? ''), code: String(row.employee_number ?? row.code ?? '') })) }));
 
 export default function RentalExpensesPage() {
     const auth = useAuth();
@@ -56,9 +76,7 @@ export default function RentalExpensesPage() {
     const [actionLoading, setActionLoading] = useState(false);
 
     const [allocating, setAllocating] = useState(false);
-    const [allocType, setAllocType] = useState<'company_cost' | 'customer_recovery' | 'owner_deduction'>('customer_recovery');
-    const [allocCustomerAgreement, setAllocCustomerAgreement] = useState<NamedResource | null>(null);
-    const [allocOwnerAgreement, setAllocOwnerAgreement] = useState<NamedResource | null>(null);
+    const [allocRows, setAllocRows] = useState<AllocationDraftRow[]>([]);
     const [search, setSearch] = useState('');
     const [query, setQuery] = useState('');
 
@@ -99,8 +117,7 @@ export default function RentalExpensesPage() {
         setBillingAllocation(null);
         setSelected(null);
         setAllocating(false);
-        setAllocCustomerAgreement(null);
-        setAllocOwnerAgreement(null);
+        setAllocRows([]);
         setLoading(true);
         setRevision(v => v + 1);
     }
@@ -109,8 +126,11 @@ export default function RentalExpensesPage() {
         allocation_type: string;
         net_amount: string;
         tax_amount?: string;
+        markup_amount?: string;
+        withholding_amount?: string;
         target_customer_agreement_id?: number | null;
         target_owner_agreement_id?: number | null;
+        employee_id?: number | null;
     }>) {
         setActionLoading(true);
         setError(null);
@@ -234,7 +254,7 @@ export default function RentalExpensesPage() {
                         <caption className="sr-only">Rental fleet expenses list</caption>
                         <thead>
                             <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                                {['Expense #', 'Vehicle', 'Type', 'Date', 'Gross Amount', 'Receipt / Ref', 'Status', 'Actions'].map(label => (
+                            {['Expense #', 'Vehicle', 'Type / Paid By', 'Date', 'Gross Amount', 'Trip / Ref', 'Status', 'Actions'].map(label => (
                                     <th className="px-4 py-3" key={label}>{label}</th>
                                 ))}
                             </tr>
@@ -244,12 +264,22 @@ export default function RentalExpensesPage() {
                                 <tr key={row.id} className="transition-colors hover:bg-blue-50/40">
                                     <td className="px-4 py-3 font-medium text-slate-900">{row.expense_number}</td>
                                     <td className="px-4 py-3 text-slate-700">{row.vehicle.label}</td>
-                                    <td className="px-4 py-3 text-slate-600">{row.expense_type_label}</td>
+                                    <td className="px-4 py-3 text-slate-600">
+                                        <div>{row.expense_type_label}</div>
+                                        {row.paid_by && row.paid_by !== 'company' && (
+                                            <span className="inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
+                                                Paid by: {row.paid_by_label ?? row.paid_by}
+                                            </span>
+                                        )}
+                                    </td>
                                     <td className="px-4 py-3 text-slate-600">{formatBusinessDate(row.expense_date)}</td>
                                     <td className="px-4 py-3 text-slate-900 font-medium">
                                         <MoneyDisplay value={row.gross_amount} currency={row.currency.code} />
                                     </td>
-                                    <td className="px-4 py-3 text-slate-600">{row.reference_number ?? '—'}</td>
+                                    <td className="px-4 py-3 text-slate-600">
+                                        {row.running_chart && <div className="text-xs font-medium text-indigo-700">{row.running_chart.reference}</div>}
+                                        <div>{row.reference_number ?? '—'}</div>
+                                    </td>
                                     <td className="px-4 py-3">
                                         <StatusBadge status={row.status} />
                                     </td>
@@ -277,7 +307,11 @@ export default function RentalExpensesPage() {
                     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
                         <div>
                             <h2 className="text-xl font-semibold text-slate-900">{selected.expense_number} · {selected.expense_type_label} for {selected.vehicle.label}</h2>
-                            <p className="text-xs text-slate-500">Date: {formatBusinessDate(selected.expense_date)} · Net: <MoneyDisplay value={selected.net_amount} currency={selected.currency.code} /> · Tax: <MoneyDisplay value={selected.tax_amount} currency={selected.currency.code} /></p>
+                            <p className="text-xs text-slate-500">
+                                Date: {formatBusinessDate(selected.expense_date)} · Paid By: {selected.paid_by_label ?? 'Company'}
+                                {selected.running_chart ? ` · Chart: ${selected.running_chart.reference}` : ''}
+                                {' · '}Net: <MoneyDisplay value={selected.net_amount} currency={selected.currency.code} /> · Tax: <MoneyDisplay value={selected.tax_amount} currency={selected.currency.code} />
+                            </p>
                         </div>
                         <div className="flex items-center gap-2">
                             <StatusBadge status={selected.status} />
@@ -293,7 +327,7 @@ export default function RentalExpensesPage() {
                         <div className="space-y-2">
                             <h3 className="text-sm font-semibold text-slate-900">Expense Allocations</h3>
                             <p className="text-xs text-slate-600">
-                                Confirmed customer recoveries and owner deductions automatically consolidate into the agreement&apos;s next Billing Cycle Invoice or Owner Settlement Bill. Use &quot;Bill Customer&quot; only if a standalone document is required outside a cycle.
+                                Confirmed customer recoveries, owner deductions, and owner reimbursements automatically consolidate into the agreement&apos;s next Billing Cycle Invoice or Owner Settlement Bill.
                             </p>
                             <div className="overflow-x-auto rounded-lg border border-slate-200">
                                 <table className="w-full text-left text-xs">
@@ -312,9 +346,16 @@ export default function RentalExpensesPage() {
                                                         ? `${a.customer?.name ?? 'Customer'} (${a.target_customer_agreement.reference})`
                                                         : a.target_owner_agreement
                                                             ? `${a.supplier?.name ?? 'Owner'} (${a.target_owner_agreement.reference})`
-                                                            : (a.customer?.name ?? a.supplier?.name ?? 'Company Overhead')}
+                                                            : a.employee
+                                                                ? a.employee.name
+                                                                : (a.customer?.name ?? a.supplier?.name ?? 'Company Overhead')}
                                                 </td>
-                                                <td className="px-3 py-2 font-semibold text-slate-900"><MoneyDisplay value={a.total_amount} currency={selected.currency.code} /></td>
+                                                <td className="px-3 py-2 font-semibold text-slate-900">
+                                                    <MoneyDisplay value={a.total_amount} currency={selected.currency.code} />
+                                                    {a.markup_amount && isPositiveDecimal(a.markup_amount) && (
+                                                        <div className="text-[10px] font-normal text-slate-500">+{a.markup_amount} markup</div>
+                                                    )}
+                                                </td>
                                                 <td className="px-3 py-2">
                                                     {a.invoice ? (
                                                         <div className="flex items-center gap-1.5">
@@ -322,23 +363,34 @@ export default function RentalExpensesPage() {
                                                             <StatusBadge status={a.invoice.status} />
                                                         </div>
                                                     ) : a.allocation_type === 'customer_recovery' ? (
-                                                        <span className="text-amber-700 font-medium">Unbilled recovery</span>
+                                                        <span className="text-amber-700 font-medium">Queued for cycle invoice</span>
+                                                    ) : a.allocation_type === 'owner_reimbursement' ? (
+                                                        <span className="text-emerald-700 font-medium">Queued for owner reimbursement</span>
                                                     ) : a.allocation_type === 'owner_deduction' ? (
-                                                        <span className="text-slate-600">Settlement deduction</span>
+                                                        <span className="text-slate-600">Queued for settlement deduction</span>
+                                                    ) : a.allocation_type === 'employee_reimbursement' ? (
+                                                        <span className="text-slate-600">Employee reimbursement</span>
                                                     ) : (
                                                         <span className="text-slate-400">Overhead</span>
                                                     )}
                                                 </td>
                                                 <td className="px-3 py-2">
                                                     {canBillCustomer && a.allocation_type === 'customer_recovery' && a.status === 'confirmed' && a.target_customer_agreement && !a.invoice && (
-                                                        <Button
-                                                            className="min-h-8 px-2.5 py-1 text-xs"
-                                                            variant="primary"
-                                                            onClick={() => setBillingAllocation(a)}
-                                                            disabled={actionLoading || billingLoading}
-                                                        >
-                                                            Bill Customer
-                                                        </Button>
+                                                        <details className="text-xs">
+                                                            <summary className="cursor-pointer font-medium text-slate-600 hover:text-slate-900">
+                                                                Advanced: Bill Separately
+                                                            </summary>
+                                                            <div className="mt-1.5">
+                                                                <Button
+                                                                    className="min-h-8 px-2.5 py-1 text-xs"
+                                                                    variant="secondary"
+                                                                    onClick={() => setBillingAllocation(a)}
+                                                                    disabled={actionLoading || billingLoading}
+                                                                >
+                                                                    Bill Customer
+                                                                </Button>
+                                                            </div>
+                                                        </details>
                                                     )}
                                                     {canBillCustomer && a.invoice && ['cancelled', 'void', 'reversed'].includes(a.invoice.status.toLowerCase()) && (
                                                         <Button
@@ -437,7 +489,22 @@ export default function RentalExpensesPage() {
                                 <>
                                     <Button
                                         variant="primary"
-                                        onClick={() => setAllocating(true)}
+                                        onClick={() => {
+                                            setAllocRows([{
+                                                key: 'row-1',
+                                                allocation_type: AllocationType.CustomerRecovery,
+                                                customerAgreement: selected.customer_agreement
+                                                    ? { id: selected.customer_agreement.id, name: selected.customer_agreement.reference }
+                                                    : null,
+                                                ownerAgreement: null,
+                                                employee: selected.employee ?? null,
+                                                net_amount: selected.net_amount,
+                                                tax_amount: selected.tax_amount,
+                                                markup_amount: '',
+                                                withholding_amount: '',
+                                            }]);
+                                            setAllocating(true);
+                                        }}
                                         disabled={actionLoading}
                                     >
                                         Allocate to Agreement
@@ -463,69 +530,265 @@ export default function RentalExpensesPage() {
                         </div>
                     )}
 
-                    {allocating && selected.status === ExpenseStatus.Approved && (
-                        <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50/50 p-4 space-y-3">
-                            <h3 className="text-sm font-semibold text-slate-900">Allocate Expense: <MoneyDisplay value={selected.gross_amount} currency={selected.currency.code} /></h3>
-                            <p className="text-xs text-slate-600">The split carries the original net amount and tax separately. Customer recovery billing applies the tax rules for the selected agreement.</p>
-                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                                <Select
-                                    label="Allocation Treatment"
-                                    value={allocType}
-                                    onChange={e => setAllocType(e.target.value as 'company_cost' | 'customer_recovery' | 'owner_deduction')}
-                                    options={[
-                                        { value: 'customer_recovery', label: 'Charge / Recover from Customer Agreement' },
-                                        { value: 'owner_deduction', label: 'Deduct from Owner Agreement Payout' },
-                                        { value: 'company_cost', label: 'Absorb as Company Cost' },
-                                    ]}
-                                />
-                                {allocType === 'customer_recovery' && (
-                                    <LookupSelect
-                                        label="Target Customer Agreement"
-                                        value={allocCustomerAgreement}
-                                        onChange={setAllocCustomerAgreement}
-                                        search={searchCustomerAgreements}
-                                        required
-                                        loadOnOpen
-                                        minSearchLength={0}
-                                    />
-                                )}
-                                {allocType === 'owner_deduction' && (
-                                    <LookupSelect
-                                        label="Target Owner Agreement"
-                                        value={allocOwnerAgreement}
-                                        onChange={setAllocOwnerAgreement}
-                                        search={searchOwnerAgreements}
-                                        required
-                                        loadOnOpen
-                                        minSearchLength={0}
-                                    />
-                                )}
+                    {allocating && selected.status === ExpenseStatus.Approved && (() => {
+                        const isOwnerPaid = selected.paid_by === 'owner';
+                        let costBasisSum = '0';
+                        let reimbSum = '0';
+                        let hasCostRow = false;
+                        let hasReimbRow = false;
+                        for (const r of allocRows) {
+                            const net = isDecimalString(r.net_amount) ? r.net_amount.trim() : '0';
+                            const tax = r.tax_amount.trim() && isDecimalString(r.tax_amount) ? r.tax_amount.trim() : '0';
+                            const base = addDecimal(net, tax);
+                            if (r.allocation_type === AllocationType.OwnerReimbursement || r.allocation_type === AllocationType.EmployeeReimbursement) {
+                                hasReimbRow = true;
+                                reimbSum = addDecimal(reimbSum, base);
+                            } else {
+                                hasCostRow = true;
+                                costBasisSum = addDecimal(costBasisSum, base);
+                            }
+                        }
+                        const grossMatches = (!hasCostRow || !hasReimbRow || isOwnerPaid || selected.paid_by === 'driver_employee')
+                            && (!hasCostRow || compareDecimalStrings(costBasisSum, selected.gross_amount) === 0)
+                            && (!hasReimbRow || compareDecimalStrings(reimbSum, selected.gross_amount) === 0);
+                        const additiveCompanyMatches = !isOwnerPaid && hasCostRow && hasReimbRow
+                            && compareDecimalStrings(addDecimal(costBasisSum, reimbSum), selected.gross_amount) === 0;
+                        const allTargetsValid = allocRows.length > 0 && allocRows.every(r => {
+                            if (!isPositiveDecimal(r.net_amount)) return false;
+                            if (r.allocation_type === AllocationType.CustomerRecovery) return Boolean(r.customerAgreement);
+                            if (r.allocation_type === AllocationType.OwnerDeduction || r.allocation_type === AllocationType.OwnerReimbursement) return Boolean(r.ownerAgreement);
+                            if (r.allocation_type === AllocationType.EmployeeReimbursement) return Boolean(r.employee);
+                            return true;
+                        });
+                        const canConfirm = allTargetsValid && (grossMatches || additiveCompanyMatches);
+
+                        return (
+                            <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50/50 p-4 space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                        <h3 className="text-sm font-semibold text-slate-900">
+                                            Allocate Expense Split: <MoneyDisplay value={selected.gross_amount} currency={selected.currency.code} />
+                                        </h3>
+                                        <p className="text-xs text-slate-600">
+                                            Split across Customer Recovery (+ optional markup), Owner Deduction, Owner Reimbursement, Company Cost, or Employee Reimbursement.
+                                        </p>
+                                    </div>
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {isOwnerPaid && (
+                                            <Button
+                                                type="button"
+                                                variant="secondary"
+                                                onClick={() => {
+                                                    const linkedOwner = selected.vehicle_use?.owner_agreement
+                                                        ? { id: selected.vehicle_use.owner_agreement.id, name: selected.vehicle_use.owner_agreement.reference }
+                                                        : null;
+                                                    const linkedCustomer = selected.customer_agreement
+                                                        ? { id: selected.customer_agreement.id, name: selected.customer_agreement.reference }
+                                                        : (selected.vehicle_use?.customer_agreement
+                                                            ? { id: selected.vehicle_use.customer_agreement.id, name: selected.vehicle_use.customer_agreement.reference }
+                                                            : null);
+                                                    setAllocRows([
+                                                        {
+                                                            key: `row-${Date.now()}-1`,
+                                                            allocation_type: AllocationType.OwnerReimbursement,
+                                                            customerAgreement: null,
+                                                            ownerAgreement: linkedOwner,
+                                                            employee: null,
+                                                            net_amount: selected.net_amount,
+                                                            tax_amount: selected.tax_amount,
+                                                            markup_amount: '',
+                                                            withholding_amount: '',
+                                                        },
+                                                        {
+                                                            key: `row-${Date.now()}-2`,
+                                                            allocation_type: AllocationType.CustomerRecovery,
+                                                            customerAgreement: linkedCustomer,
+                                                            ownerAgreement: null,
+                                                            employee: null,
+                                                            net_amount: selected.net_amount,
+                                                            tax_amount: selected.tax_amount,
+                                                            markup_amount: '',
+                                                            withholding_amount: '',
+                                                        },
+                                                    ]);
+                                                }}
+                                            >
+                                                Pass-Through Preset (Owner + Customer)
+                                            </Button>
+                                        )}
+                                        <Button
+                                            type="button"
+                                            variant="secondary"
+                                            onClick={() => {
+                                                const remainingNet = subtractDecimal(selected.net_amount, costBasisSum);
+                                                setAllocRows(prev => [
+                                                    ...prev,
+                                                    {
+                                                        key: `row-${Date.now()}-${prev.length + 1}`,
+                                                        allocation_type: AllocationType.CompanyCost,
+                                                        customerAgreement: null,
+                                                        ownerAgreement: null,
+                                                        employee: null,
+                                                        net_amount: isPositiveDecimal(remainingNet) ? remainingNet : '0.00',
+                                                        tax_amount: '0.00',
+                                                        markup_amount: '',
+                                                        withholding_amount: '',
+                                                    },
+                                                ]);
+                                            }}
+                                        >
+                                            + Add Split Row
+                                        </Button>
+                                    </div>
+                                </div>
+
+                                <div className="space-y-3">
+                                    {allocRows.map((row, idx) => (
+                                        <div key={row.key} className="rounded-lg border border-slate-200 bg-white p-3 space-y-3">
+                                            <div className="flex items-center justify-between">
+                                                <span className="text-xs font-semibold text-slate-700">Split Row #{idx + 1}</span>
+                                                {allocRows.length > 1 && (
+                                                    <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        onClick={() => setAllocRows(prev => prev.filter((_, i) => i !== idx))}
+                                                    >
+                                                        Remove
+                                                    </Button>
+                                                )}
+                                            </div>
+                                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                                                <Select
+                                                    label="Allocation Treatment"
+                                                    value={row.allocation_type}
+                                                    onChange={e => {
+                                                        const nextType = e.target.value as AllocationType;
+                                                        setAllocRows(prev => prev.map((item, i) => i === idx ? { ...item, allocation_type: nextType } : item));
+                                                    }}
+                                                    options={[
+                                                        { value: AllocationType.CustomerRecovery, label: 'Customer Recovery (Billable)' },
+                                                        { value: AllocationType.OwnerDeduction, label: 'Owner Payable Deduction' },
+                                                        ...(isOwnerPaid ? [{ value: AllocationType.OwnerReimbursement, label: 'Owner Reimbursement (Pass-Through)' }] : []),
+                                                        { value: AllocationType.CompanyCost, label: 'Company Cost' },
+                                                        { value: AllocationType.EmployeeReimbursement, label: 'Employee Reimbursement' },
+                                                    ]}
+                                                />
+
+                                                {row.allocation_type === AllocationType.CustomerRecovery && (
+                                                    <LookupSelect
+                                                        label="Target Customer Agreement"
+                                                        value={row.customerAgreement}
+                                                        onChange={val => setAllocRows(prev => prev.map((item, i) => i === idx ? { ...item, customerAgreement: val } : item))}
+                                                        search={searchCustomerAgreements}
+                                                        required
+                                                        loadOnOpen
+                                                        minSearchLength={0}
+                                                    />
+                                                )}
+
+                                                {(row.allocation_type === AllocationType.OwnerDeduction || row.allocation_type === AllocationType.OwnerReimbursement) && (
+                                                    <LookupSelect
+                                                        label="Target Owner Agreement"
+                                                        value={row.ownerAgreement}
+                                                        onChange={val => setAllocRows(prev => prev.map((item, i) => i === idx ? { ...item, ownerAgreement: val } : item))}
+                                                        search={searchOwnerAgreements}
+                                                        required
+                                                        loadOnOpen
+                                                        minSearchLength={0}
+                                                    />
+                                                )}
+
+                                                {row.allocation_type === AllocationType.EmployeeReimbursement && (
+                                                    <LookupSelect
+                                                        label="Target Employee"
+                                                        value={row.employee}
+                                                        onChange={val => setAllocRows(prev => prev.map((item, i) => i === idx ? { ...item, employee: val } : item))}
+                                                        search={employees}
+                                                        required
+                                                        loadOnOpen
+                                                        minSearchLength={0}
+                                                    />
+                                                )}
+
+                                                <Input
+                                                    label="Net Amount"
+                                                    value={row.net_amount}
+                                                    onChange={e => setAllocRows(prev => prev.map((item, i) => i === idx ? { ...item, net_amount: e.target.value } : item))}
+                                                    inputMode="decimal"
+                                                    required
+                                                />
+                                                <Input
+                                                    label="Tax Amount"
+                                                    value={row.tax_amount}
+                                                    onChange={e => setAllocRows(prev => prev.map((item, i) => i === idx ? { ...item, tax_amount: e.target.value } : item))}
+                                                    inputMode="decimal"
+                                                />
+                                                {row.allocation_type === AllocationType.CustomerRecovery && (
+                                                    <Input
+                                                        label="Markup Amount (Optional)"
+                                                        value={row.markup_amount}
+                                                        onChange={e => setAllocRows(prev => prev.map((item, i) => i === idx ? { ...item, markup_amount: e.target.value } : item))}
+                                                        placeholder="0.00"
+                                                        inputMode="decimal"
+                                                    />
+                                                )}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+
+                                <div className="text-xs text-slate-700 flex flex-wrap gap-4">
+                                    <span>Target Gross: <strong>{selected.currency.code} {selected.gross_amount}</strong></span>
+                                    {hasCostRow && <span>Cost / Recovery Pool (Net + Tax): <strong>{costBasisSum}</strong></span>}
+                                    {hasReimbRow && <span>Reimbursement Pool (Net + Tax): <strong>{reimbSum}</strong></span>}
+                                </div>
+
+                                <div className="flex gap-2 pt-2">
+                                    <Button
+                                        variant="primary"
+                                        loading={actionLoading}
+                                        disabled={!canConfirm}
+                                        onClick={() => {
+                                            const payload = allocRows.map(r => {
+                                                const item: {
+                                                    allocation_type: string;
+                                                    net_amount: string;
+                                                    tax_amount?: string;
+                                                    markup_amount?: string;
+                                                    withholding_amount?: string;
+                                                    target_customer_agreement_id?: number | null;
+                                                    target_owner_agreement_id?: number | null;
+                                                    employee_id?: number | null;
+                                                } = {
+                                                    allocation_type: r.allocation_type,
+                                                    net_amount: r.net_amount.trim(),
+                                                    tax_amount: r.tax_amount.trim() || '0.00',
+                                                };
+                                                if (r.markup_amount.trim()) item.markup_amount = r.markup_amount.trim();
+                                                if (r.withholding_amount.trim()) item.withholding_amount = r.withholding_amount.trim();
+                                                if (r.allocation_type === AllocationType.CustomerRecovery && r.customerAgreement) {
+                                                    item.target_customer_agreement_id = r.customerAgreement.id;
+                                                }
+                                                if ((r.allocation_type === AllocationType.OwnerDeduction || r.allocation_type === AllocationType.OwnerReimbursement) && r.ownerAgreement) {
+                                                    item.target_owner_agreement_id = r.ownerAgreement.id;
+                                                }
+                                                if (r.allocation_type === AllocationType.EmployeeReimbursement && r.employee) {
+                                                    item.employee_id = r.employee.id;
+                                                }
+                                                return item;
+                                            });
+                                            void handleTransition(selected, ExpenseStatus.Allocated, payload);
+                                        }}
+                                    >
+                                        Confirm Allocation
+                                    </Button>
+                                    <Button variant="secondary" disabled={actionLoading} onClick={() => setAllocating(false)}>
+                                        Cancel
+                                    </Button>
+                                </div>
                             </div>
-                            <div className="flex gap-2 pt-2">
-                                <Button
-                                    variant="primary"
-                                    loading={actionLoading}
-                                    disabled={
-                                        (allocType === 'customer_recovery' && !allocCustomerAgreement) ||
-                                        (allocType === 'owner_deduction' && !allocOwnerAgreement)
-                                    }
-                                    onClick={() => {
-                                        const allocs = allocType === 'customer_recovery'
-                                            ? [{ allocation_type: 'customer_recovery', net_amount: selected.net_amount, tax_amount: selected.tax_amount, target_customer_agreement_id: allocCustomerAgreement!.id }]
-                                            : allocType === 'owner_deduction'
-                                                ? [{ allocation_type: 'owner_deduction', net_amount: selected.net_amount, tax_amount: selected.tax_amount, target_owner_agreement_id: allocOwnerAgreement!.id }]
-                                                : [{ allocation_type: 'company_cost', net_amount: selected.net_amount, tax_amount: selected.tax_amount }];
-                                        handleTransition(selected, ExpenseStatus.Allocated, allocs);
-                                    }}
-                                >
-                                    Confirm Allocation
-                                </Button>
-                                <Button variant="secondary" disabled={actionLoading} onClick={() => setAllocating(false)}>
-                                    Cancel
-                                </Button>
-                            </div>
-                        </div>
-                    )}
+                        );
+                    })()}
                 </section>
             )}
         </div>

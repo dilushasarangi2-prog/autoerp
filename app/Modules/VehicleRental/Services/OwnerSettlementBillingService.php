@@ -81,6 +81,8 @@ final class OwnerSettlementBillingService
 
     public const EXPENSE_DEDUCTION_SOURCE = 'vehicle_rental_owner_expense_deduction';
 
+    public const EXPENSE_REIMBURSEMENT_SOURCE = 'vehicle_rental_owner_expense_reimbursement';
+
     public function __construct(
         private readonly RentalUsagePricing $usagePricing,
         private readonly DecimalMath $math,
@@ -291,6 +293,7 @@ final class OwnerSettlementBillingService
                         sourceId: $chart->id,
                         sourceDocumentNumber: $chart->reference,
                     ))->all(),
+                    ...($facts['reimbursement_sources'] ?? []),
                 ],
                 sourceLines: $facts['source_lines'],
                 purchaserReferenceFields: $referenceFields,
@@ -627,29 +630,45 @@ final class OwnerSettlementBillingService
             }
         }
 
-        // Agreement adjustments
+        $cutoffDate = min($endDate, $invoiceDate);
+        $nextCutoffDate = CarbonImmutable::parse($cutoffDate)->addDay()->toDateString();
+        $chartIds = $charts->pluck('id')->filter()->map(fn ($id): int => (int) $id)->values()->all();
+
+        // Agreement adjustments: chart-linked follow chart inclusion, unlinked follow civil business_date cutoff
         $agreementAdjustments = AgreementAdjustment::query()
             ->where('tenant_id', $context->tenantId)
             ->where('organization_unit_id', $context->organizationUnitId)
             ->where('owner_agreement_id', $agreement->id)
             ->pendingCycleBilling()
+            ->where(function (Builder $scope) use ($chartIds, $nextCutoffDate): void {
+                $scope->when($chartIds !== [], fn (Builder $q) => $q->whereIn('running_chart_id', $chartIds))
+                    ->orWhere(fn (Builder $q) => $q->whereNull('running_chart_id')
+                        ->where(fn (Builder $dates) => $dates->whereNull('business_date')->orWhere('business_date', '<', $nextCutoffDate)));
+            })
             ->orderBy('id')
             ->when($lockExpenseAllocations, fn (Builder $query) => $query->lockForUpdate())
             ->get();
 
-        // Fetch maintenance expense chargebacks
-        $expenseAllocations = RentalExpenseAllocation::query()
+        // Fetch owner expense deductions and owner expense reimbursements
+        $rawExpenseAllocations = RentalExpenseAllocation::query()
             ->where('tenant_id', $context->tenantId)
             ->where('organization_unit_id', $context->organizationUnitId)
             ->where('target_owner_agreement_id', $agreement->id)
-            ->where('allocation_type', RentalExpenseAllocationType::OwnerDeduction)
+            ->whereIn('allocation_type', [
+                RentalExpenseAllocationType::OwnerDeduction,
+                RentalExpenseAllocationType::OwnerReimbursement,
+            ])
             ->where('status', RentalExpenseAllocationStatus::Confirmed->value)
             ->whereNull('invoice_id')
             ->whereHas('expense', fn (Builder $expense) => $expense
                 ->where('organization_unit_id', $context->organizationUnitId)
                 ->whereIn('status', [RentalExpenseStatus::Approved, RentalExpenseStatus::Allocated])
                 ->where('currency_id', $agreement->currency_id)
-                ->where('expense_date', '<=', min($endDate, $invoiceDate)))
+                ->where(function (Builder $scope) use ($chartIds, $nextCutoffDate): void {
+                    $scope->when($chartIds !== [], fn (Builder $q) => $q->whereIn('running_chart_id', $chartIds))
+                        ->orWhere(fn (Builder $q) => $q->whereNull('running_chart_id')
+                            ->where('expense_date', '<', $nextCutoffDate));
+                }))
             ->with('expense')
             ->orderBy('id')
             ->when($lockExpenseAllocations, fn (Builder $query) => $query->lockForUpdate())
@@ -657,20 +676,25 @@ final class OwnerSettlementBillingService
 
         $deductionLines = [];
         $maintenanceDeductions = '0.000000';
-        $expenseAllocations = $expenseAllocations->filter(function (RentalExpenseAllocation $allocation) use ($review, &$deductionLines, &$maintenanceDeductions): bool {
-            $label = Str::headline($allocation->expense->expense_type->value).' recovery ('.$allocation->expense->expense_number.')';
-            $amount = $review->amount('expense:'.$allocation->id, $label, (string) $allocation->total_amount,
-                'Confirmed Owner deduction. Excluding it leaves the allocation pending.', canOverride: false, deduction: true);
-            if ($amount === null || ! $this->math->isPositive($amount)) {
-                return false;
-            }
+        $deductionAllocations = $rawExpenseAllocations
+            ->where('allocation_type', RentalExpenseAllocationType::OwnerDeduction)
+            ->filter(function (RentalExpenseAllocation $allocation) use ($review, &$deductionLines, &$maintenanceDeductions): bool {
+                $label = Str::headline($allocation->expense->expense_type->value).' recovery ('.$allocation->expense->expense_number.')';
+                $amount = $review->amount('expense:'.$allocation->id, $label, (string) $allocation->total_amount,
+                    'Confirmed Owner deduction. Excluding it leaves the allocation pending.', canOverride: false, deduction: true);
+                if ($amount === null || ! $this->math->isPositive($amount)) {
+                    return false;
+                }
 
-            $maintenanceDeductions = $this->math->add($maintenanceDeductions, $amount);
-            $deductionLines[] = ['label' => $label, 'amount' => $amount,
-                'source_type' => self::EXPENSE_DEDUCTION_SOURCE, 'source_id' => $allocation->id];
+                $maintenanceDeductions = $this->math->add($maintenanceDeductions, $amount);
+                $deductionLines[] = ['label' => $label, 'amount' => $amount,
+                    'source_type' => self::EXPENSE_DEDUCTION_SOURCE, 'source_id' => $allocation->id];
 
-            return true;
-        });
+                return true;
+            });
+        $reimbursementAllocations = $rawExpenseAllocations
+            ->where('allocation_type', RentalExpenseAllocationType::OwnerReimbursement)
+            ->values();
 
         $periodLabel = $startDate.' to '.$endDate;
         $charges = [];
@@ -770,6 +794,22 @@ final class OwnerSettlementBillingService
             return true;
         });
 
+        foreach ($reimbursementAllocations as $reimbursement) {
+            $label = Str::headline($reimbursement->expense->expense_type->value).' reimbursement ('.$reimbursement->expense->expense_number.')';
+            $charges[] = [
+                'key' => 'expense:'.$reimbursement->id,
+                'component' => 'reimbursement',
+                'source_type' => self::EXPENSE_REIMBURSEMENT_SOURCE,
+                'source_id' => $reimbursement->id,
+                'allocation' => $reimbursement,
+                'non_taxable' => true,
+                'label' => $label,
+                'amount' => (string) $reimbursement->total_amount,
+                'formula' => 'Confirmed Owner expense reimbursement pass-through (excluded from WHT and supplier tax).',
+                'can_override' => false,
+            ];
+        }
+
         foreach ($cycleDeductions as $deduction) {
             $amount = $review->amount($deduction['key'], $deduction['label'], $deduction['amount'],
                 'Deduction from the Owner billing cycle.', deduction: true);
@@ -788,6 +828,9 @@ final class OwnerSettlementBillingService
         $previewLines = [];
         $componentAmounts = [];
         $omittedAdjustments = [];
+        $omittedReimbursements = [];
+        $reimbursementSources = [];
+        $taxableLineIndices = [];
         foreach ($charges as $charge) {
             $formula = $charge['formula'] ?? null;
             $amount = $review->amount($charge['key'], $charge['label'], $charge['amount'], $formula,
@@ -795,39 +838,66 @@ final class OwnerSettlementBillingService
             if ($amount === null && ($charge['component'] ?? null) === 'adjustment') {
                 $omittedAdjustments[] = (int) substr($charge['key'], strlen('adjustment:'));
             }
+            if ($amount === null && ($charge['component'] ?? null) === 'reimbursement') {
+                $omittedReimbursements[] = (int) substr($charge['key'], strlen('expense:'));
+            }
             if ($amount === null || ! $this->math->isPositive($amount)) {
                 continue;
             }
             $component = $charge['component'] ?? 'usage';
             $componentAmounts[$component] = $this->math->add($componentAmounts[$component] ?? '0', $amount);
             $lineNumber = count($lines) + 1;
-            $sourceLineId = $periodLineBase + $lineNumber;
+            $lineSourceType = $charge['source_type'] ?? $sourceType;
+            $lineSourceId = $charge['source_id'] ?? $sourceId;
+            $sourceLineType = $lineSourceType;
+            $sourceLineId = ($charge['source_type'] ?? null) !== null ? (int) $charge['source_id'] : ($periodLineBase + $lineNumber);
             $description = Str::limit($charge['label'], 255, '');
             $quantity = $charge['quantity'] ?? '0';
             $rate = $charge['rate'] ?? '0';
             $measured = $this->math->compare($this->math->mul($quantity, $rate), $amount) === 0;
             $quantity = $measured ? $quantity : self::WHOLE_CHARGE;
             $unitPrice = $measured ? $rate : $amount;
+            $isNonTaxable = (bool) ($charge['non_taxable'] ?? false);
+            $lineIndex = count($lines);
+            if (! $isNonTaxable) {
+                $taxableLineIndices[] = $lineIndex;
+            } else {
+                /** @var RentalExpenseAllocation $alloc */
+                $alloc = $charge['allocation'];
+                $reimbursementSources[] = new InvoiceSourceData(
+                    tenantId: $context->tenantId,
+                    organizationUnitId: $context->organizationUnitId,
+                    sourceType: self::EXPENSE_REIMBURSEMENT_SOURCE,
+                    sourceId: $alloc->id,
+                    sourceDocumentNumber: $alloc->expense->expense_number,
+                    sourceDocumentDate: $alloc->expense->expense_date->toDateString(),
+                    sourceSubtotal: $amount,
+                    sourceGrandTotal: $amount,
+                );
+            }
             $lines[] = new InvoiceLineData(
                 lineNumber: $lineNumber,
                 description: $description,
                 quantity: $quantity,
                 unitPrice: $unitPrice,
                 lineType: InvoiceLineType::Charge,
-                sourceLineType: $sourceType,
+                taxAmount: '0.000000',
+                lineTotal: $isNonTaxable ? $amount : null,
+                sourceLineType: $sourceLineType,
                 sourceLineId: $sourceLineId,
                 metadata: [
                     ...$review->metadata($charge['key'], $formula),
                     'rental_category' => $component,
                     'rental_unit' => $measured ? ($charge['unit'] ?? null) : null,
+                    ...($isNonTaxable ? ['rental_non_taxable' => true] : []),
                 ],
             );
             $sourceLines[] = new InvoiceSourceLineData(
                 tenantId: $context->tenantId,
                 organizationUnitId: $context->organizationUnitId,
-                sourceType: $sourceType,
-                sourceId: $sourceId,
-                sourceLineType: $sourceType,
+                sourceType: $lineSourceType,
+                sourceId: $lineSourceId,
+                sourceLineType: $sourceLineType,
                 sourceLineId: $sourceLineId,
                 sourceQuantity: self::WHOLE_CHARGE,
                 invoicedQuantity: self::WHOLE_CHARGE,
@@ -851,23 +921,27 @@ final class OwnerSettlementBillingService
 
         $review->assertCurrent();
         $agreementAdjustments = $agreementAdjustments->reject(fn (AgreementAdjustment $adjustment): bool => in_array($adjustment->id, $omittedAdjustments, true));
+        $reimbursementAllocations = $reimbursementAllocations->reject(fn (RentalExpenseAllocation $alloc): bool => in_array($alloc->id, $omittedReimbursements, true));
+        $expenseAllocations = $deductionAllocations->concat($reimbursementAllocations)->values();
         $manualVariance = $this->applyLineOverrides($lines, $sourceLines, $previewLines, $lineOverrides);
         $grossPayable = $this->math->sum(array_column($previewLines, 'line_total'));
         $basePayable = $componentAmounts['base'] ?? '0.000000';
         $driverSalaryAmount = $componentAmounts['driver'] ?? '0.000000';
         $adjustmentAdditions = $componentAmounts['adjustment'] ?? '0.000000';
+        $reimbursementSubtotal = $componentAmounts['reimbursement'] ?? '0.000000';
         $excessKmAmount = $componentAmounts['mileage'] ?? '0.000000';
         $normalAmt = $componentAmounts['normal'] ?? '0.000000';
         $doubleAmt = $componentAmounts['double'] ?? '0.000000';
         $tripleAmt = $componentAmounts['triple'] ?? '0.000000';
         $nightOutAmount = $componentAmounts['night'] ?? '0.000000';
-        $usagePayable = $this->math->sub($grossPayable, $this->math->sum([$basePayable, $driverSalaryAmount, $adjustmentAdditions, $manualVariance]));
+        $usagePayable = $this->math->sub($grossPayable, $this->math->sum([$basePayable, $driverSalaryAmount, $adjustmentAdditions, $reimbursementSubtotal, $manualVariance]));
 
         $taxAmount = '0.000000';
         $recoverableTax = '0.000000';
         $configuredWithholding = '0.000000';
         $taxCalculation = null;
-        if ($lines !== []) {
+        if ($taxableLineIndices !== []) {
+            $taxableLines = array_values(array_map(fn (int $idx): InvoiceLineData => $lines[$idx], $taxableLineIndices));
             $prepared = $this->invoiceFactory->prepareTax(new CreateInvoiceData(
                 tenantId: $context->tenantId,
                 invoiceType: InvoiceType::Purchase,
@@ -877,23 +951,25 @@ final class OwnerSettlementBillingService
                 partyType: InvoicePartyType::Supplier->value,
                 partyId: $agreement->supplier_id,
                 currencyId: $agreement->currency_id,
-                lines: $lines,
+                lines: $taxableLines,
             ));
             $taxCalculation = $prepared->taxCalculation;
             $configuredWithholding = $taxCalculation->withholdingAmount;
             $taxAmount = $this->math->sub($taxCalculation->taxAmount, $configuredWithholding);
             $recoverableTax = $this->invoiceFactory->recoverableTax($taxCalculation);
-            $lines = $prepared->lines;
-            foreach ($lines as $index => $line) {
-                $previewLines[$index]['tax_amount'] = $this->math->sub(
-                    $line->taxAmount,
-                    (string) $line->metadata[InvoiceTaxMetadata::WITHHOLDING_AMOUNT],
+            foreach ($taxableLineIndices as $taxPos => $lineIdx) {
+                $preparedLine = $prepared->lines[$taxPos];
+                $lines[$lineIdx] = $preparedLine;
+                $previewLines[$lineIdx]['tax_amount'] = $this->math->sub(
+                    $preparedLine->taxAmount,
+                    (string) ($preparedLine->metadata[InvoiceTaxMetadata::WITHHOLDING_AMOUNT] ?? '0.000000'),
                 );
-                $previewLines[$index]['line_total'] = $line->lineTotal;
+                $previewLines[$lineIdx]['line_total'] = $preparedLine->lineTotal;
             }
         }
 
-        $whtBeforeRounding = $this->math->div($this->math->mul($grossPayable, $whtRate, DecimalMath::SCALE * 2), 100, DecimalMath::SCALE + 1);
+        $whtTaxableBase = $this->math->sub($grossPayable, $reimbursementSubtotal);
+        $whtBeforeRounding = $this->math->div($this->math->mul($whtTaxableBase, $whtRate, DecimalMath::SCALE * 2), 100, DecimalMath::SCALE + 1);
         $whtAmount = $this->math->normalize($this->math->roundToCurrency($whtBeforeRounding, $agreement->currency->decimal_places));
         if ($this->math->isPositive($configuredWithholding)) {
             if ($this->math->isPositive($whtRate) && $this->math->compare($configuredWithholding, $whtAmount) !== 0) {
@@ -902,8 +978,8 @@ final class OwnerSettlementBillingService
             $whtAmount = $configuredWithholding;
         }
 
-        $chargeSubtotal = $grossPayable;
-        $grossPayable = $this->math->sum(array_column($lines, 'lineTotal'));
+        $chargeSubtotal = $this->math->sub($grossPayable, $reimbursementSubtotal);
+        $grossPayable = $this->math->sum(array_map(fn (InvoiceLineData $l): string => (string) ($l->lineTotal ?? $this->math->mul($l->quantity, $l->unitPrice)), $lines));
         if (! $this->math->isPositive($configuredWithholding) && $this->math->compare($whtAmount, $grossPayable) > 0) {
             $whtAmount = $grossPayable;
         }
@@ -1014,6 +1090,7 @@ final class OwnerSettlementBillingService
             'night_out_amount' => $nightOutAmount,
             'tolls_amount' => $componentAmounts['pooled_toll'] ?? '0.000000',
             'adjustment_additions' => $adjustmentAdditions,
+            'reimbursement_amount' => $reimbursementSubtotal,
             'wht_rate' => $whtRate,
             'wht_amount' => $whtAmount,
             'uses_configured_withholding' => $this->math->isPositive($configuredWithholding),
@@ -1028,6 +1105,7 @@ final class OwnerSettlementBillingService
             'review_notes' => $review->auditNotes(),
             'review_decisions' => array_values($review->decisions),
             'source_lines' => $sourceLines,
+            'reimbursement_sources' => $reimbursementSources,
             'adjustments' => $adjustments,
             'preview_adjustments' => $previewAdjustments,
             'base_charges' => $baseCharges,
@@ -1134,9 +1212,19 @@ final class OwnerSettlementBillingService
         ];
 
         $facts['charts']->loadMissing('vehicleUse.vehicle');
+        $pendingAdjustmentsByChart = $facts['agreement_adjustments']
+            ->whereNotNull('running_chart_id')
+            ->groupBy('running_chart_id')
+            ->map->count();
+        $pendingExpensesByChart = $facts['expense_allocations']
+            ->filter(fn (RentalExpenseAllocation $alloc): bool => $alloc->expense?->running_chart_id !== null)
+            ->groupBy(fn (RentalExpenseAllocation $alloc): int => (int) $alloc->expense->running_chart_id)
+            ->map->count();
         $previewCharts = $facts['charts']->filter()->map(fn (RunningChart $chart): array => [
             'id' => $chart->id,
             'reference' => $chart->reference,
+            'entry_type' => $chart->entry_type?->value,
+            'customer_agreement_id' => $chart->vehicleUse?->customer_agreement_id,
             'starts_at' => $chart->starts_at?->setTimezone($timezone)->format('Y-m-d H:i'),
             'ends_at' => $chart->ends_at?->setTimezone($timezone)->format('Y-m-d H:i'),
             'commercial_km' => (string) ($chart->commercial_km ?? '0.000000'),
@@ -1148,10 +1236,14 @@ final class OwnerSettlementBillingService
             'vehicle_number' => $chart->vehicleUse?->vehicle?->registration_number
                 ?? $chart->vehicleUse?->vehicle?->vehicle_number
                 ?? $vehicleNo,
+            'pending_adjustments_count' => (int) ($pendingAdjustmentsByChart->get($chart->id) ?? 0),
+            'pending_expenses_count' => (int) ($pendingExpensesByChart->get($chart->id) ?? 0),
         ])->values()->all();
 
         $previewExpenseAllocations = $facts['expense_allocations']->map(fn (RentalExpenseAllocation $alloc): array => [
             'id' => $alloc->id,
+            'allocation_type' => $alloc->allocation_type->value,
+            'allocation_type_label' => $alloc->allocation_type->label(),
             'expense_number' => $alloc->expense?->expense_number ?? ('EXP-'.$alloc->expense_id),
             'expense_type' => $alloc->expense?->expense_type?->label() ?? 'Expense',
             'expense_date' => $alloc->expense?->expense_date?->toDateString(),
@@ -1183,6 +1275,7 @@ final class OwnerSettlementBillingService
             'night_out_amount' => $facts['night_out_amount'],
             'tolls_amount' => $facts['tolls_amount'],
             'adjustment_additions' => $facts['adjustment_additions'],
+            'reimbursement_amount' => $facts['reimbursement_amount'],
             'wht_rate' => $facts['wht_rate'],
             'wht_amount' => $facts['wht_amount'],
             'maintenance_deductions' => $facts['maintenance_deductions'],

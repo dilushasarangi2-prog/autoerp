@@ -152,6 +152,8 @@ final class RentalExpenseController extends Controller
             'allocation_type_label' => $updated->allocation_type->label(),
             'net_amount' => (string) $updated->net_amount,
             'tax_amount' => (string) $updated->tax_amount,
+            'markup_amount' => (string) ($updated->markup_amount ?? '0.000000'),
+            'withholding_amount' => (string) ($updated->withholding_amount ?? '0.000000'),
             'total_amount' => (string) $updated->total_amount,
             'status' => $updated->status->value,
             'invoice_id' => $updated->invoice_id,

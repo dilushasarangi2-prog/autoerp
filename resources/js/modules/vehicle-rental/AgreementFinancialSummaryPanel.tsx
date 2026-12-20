@@ -27,6 +27,7 @@ import { listUsableRefundPaymentMethods } from '@/modules/payment/paymentApi';
 import { lineIsValid, linePayload, paymentMethodKind } from '@/modules/payment/paymentLineInput';
 import { PaymentMethodFields } from '@/modules/payment/components/PaymentMethodFields';
 import {
+    ADJUSTMENT_CATEGORIES,
     AgreementKind,
     AgreementStatus,
     type Agreement,
@@ -541,20 +542,27 @@ export function AgreementFinancialSummaryPanel({ kind, agreement, canManageAdjus
                                 </Button>
                             )}
                             {canManageAdjustments && agreement.status !== AgreementStatus.Draft && (
-                                <>
+                                <div className="flex flex-wrap items-center gap-2">
                                     <Button
                                         variant="secondary"
                                         onClick={() => setShowQueueAdjustmentDialog(v => !v)}
                                     >
                                         + Queue Addition / Deduction
                                     </Button>
-                                    <Button
-                                        variant="secondary"
-                                        onClick={() => setShowAdjustmentDialog(true)}
-                                    >
-                                        + Issue Credit / Debit Note
-                                    </Button>
-                                </>
+                                    <details className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1">
+                                        <summary className="cursor-pointer text-xs font-medium text-slate-600 hover:text-slate-900">
+                                            Advanced / Post-Invoice Correction
+                                        </summary>
+                                        <div className="mt-1.5">
+                                            <Button
+                                                variant="secondary"
+                                                onClick={() => setShowAdjustmentDialog(true)}
+                                            >
+                                                + Issue Credit / Debit Note
+                                            </Button>
+                                        </div>
+                                    </details>
+                                </div>
                             )}
                         </div>
                     </div>
@@ -666,13 +674,7 @@ export function AgreementFinancialSummaryPanel({ kind, agreement, canManageAdjus
                                     label="Adjustment Category"
                                     value={queueCategory}
                                     onChange={e => setQueueCategory(e.target.value)}
-                                    options={[
-                                        { value: 'commercial_rebate', label: 'Commercial Rebate' },
-                                        { value: 'downtime_compensation', label: 'Downtime Compensation' },
-                                        { value: 'damage_chargeback', label: 'Damage Chargeback' },
-                                        { value: 'traffic_fine', label: 'Traffic Fine' },
-                                        { value: 'other', label: 'Other Adjustment' },
-                                    ]}
+                                    options={ADJUSTMENT_CATEGORIES}
                                     required
                                 />
                                 <Input
@@ -1083,7 +1085,17 @@ export function AgreementFinancialSummaryPanel({ kind, agreement, canManageAdjus
                                                 <td className="px-4 py-3 font-medium text-slate-900">{alloc.expense.expense_number}</td>
                                                 <td className="px-4 py-3 text-slate-600">{alloc.expense.expense_type}</td>
                                                 <td className="px-4 py-3 text-slate-600">{formatBusinessDate(alloc.expense.expense_date)}</td>
-                                                <td className="px-4 py-3 font-medium text-slate-700">{alloc.allocation_type_label}</td>
+                                                <td className="px-4 py-3 font-medium text-slate-700">
+                                                    <span className={`inline-flex rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                                        alloc.allocation_type === 'owner_reimbursement'
+                                                            ? 'bg-emerald-100 text-emerald-800'
+                                                            : alloc.allocation_type === 'owner_deduction'
+                                                                ? 'bg-rose-100 text-rose-800'
+                                                                : 'bg-slate-100 text-slate-700'
+                                                    }`}>
+                                                        {alloc.allocation_type_label}
+                                                    </span>
+                                                </td>
                                                 <td className="px-4 py-3 text-right font-semibold text-slate-900">
                                                     <MoneyDisplay value={alloc.total_amount} currency={alloc.expense.currency_code ?? ''} preservePrecision />
                                                 </td>
@@ -1149,7 +1161,26 @@ export function AgreementFinancialSummaryPanel({ kind, agreement, canManageAdjus
                                                         </span>
                                                     </td>
                                                     <td className="px-4 py-3 text-slate-700">{adj.category_label || adj.category}</td>
-                                                    <td className="px-4 py-3 text-slate-700">{adj.reason}</td>
+                                                    <td className="px-4 py-3 text-slate-700">
+                                                        <div>{adj.reason}</div>
+                                                        <div className="mt-0.5 flex flex-wrap gap-1 text-[10px]">
+                                                            {adj.party_scope && (
+                                                                <span className={`rounded px-1.5 py-0.5 font-medium ${adj.party_scope === 'both' ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-100 text-slate-700'}`}>
+                                                                    {adj.party_scope_label ?? adj.party_scope}
+                                                                </span>
+                                                            )}
+                                                            {adj.running_chart && (
+                                                                <span className="rounded bg-blue-50 px-1.5 py-0.5 font-medium text-blue-800">
+                                                                    Chart: {adj.running_chart.reference}
+                                                                </span>
+                                                            )}
+                                                            {adj.business_date && (
+                                                                <span className="rounded bg-slate-50 px-1.5 py-0.5 text-slate-500">
+                                                                    Date: {formatBusinessDate(adj.business_date)}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </td>
                                                     <td className="px-4 py-3"><StatusBadge status={adj.status} /></td>
                                                     <td className="px-4 py-3 text-right font-semibold text-slate-900">
                                                         <MoneyDisplay value={adj.amount} currency={cur} preservePrecision />

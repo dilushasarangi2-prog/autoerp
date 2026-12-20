@@ -57,6 +57,7 @@ import { UsageChargePanel } from './UsageChargePanel';
 import { RunningChartHistoryPanel } from './RunningChartHistoryPanel';
 import { RunningChartEditor, type InitialDriverState } from './RunningChartEditor';
 import { ReassignDriverModal } from './ReassignDriverModal';
+import { TripAdjustmentsAndExpensesPanel } from './TripAdjustmentsAndExpensesPanel';
 
 export default function RunningChartRegisterPage() {
     const auth = useAuth();
@@ -995,6 +996,28 @@ export default function RunningChartRegisterPage() {
                                             </Button>
                                         </div>
                                         {history === row.id && <RunningChartHistoryPanel key={row.id} id={row.id} />}
+                                        <TripAdjustmentsAndExpensesPanel
+                                            chartId={row.id}
+                                            chartReference={row.reference}
+                                            chartStatus={row.status}
+                                            entryType={(row.entry_type as RunningChartEntryType) ?? RunningChartEntryType.Combined}
+                                            vehicleUseId={row.vehicle_use.id}
+                                            vehicleId={row.vehicle_use.vehicle?.id ?? null}
+                                            driverEmployeeId={row.driver?.employee_id ?? row.driver_employee_id ?? null}
+                                            customerAgreementId={row.customer_agreement?.id ?? null}
+                                            customerAgreementReference={row.customer_agreement?.reference ?? null}
+                                            ownerAgreementId={row.owner_agreement?.id ?? null}
+                                            ownerAgreementReference={row.owner_agreement?.reference ?? null}
+                                            defaultCurrency={
+                                                row.customer_agreement?.currency_id
+                                                    ? { id: row.customer_agreement.currency_id, name: row.customer_agreement.currency_code ?? 'Currency', code: row.customer_agreement.currency_code }
+                                                    : row.owner_agreement?.currency_id
+                                                        ? { id: row.owner_agreement.currency_id, name: row.owner_agreement.currency_code ?? 'Currency', code: row.owner_agreement.currency_code }
+                                                        : null
+                                            }
+                                            startsAt={row.starts_at}
+                                            canRecord={canManage}
+                                        />
                                         <UsageChargePanel chart={row} hasOwner={row.owner_agreement !== null} />
                                     </div>
                                 )}

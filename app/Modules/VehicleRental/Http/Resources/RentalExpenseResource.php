@@ -33,6 +33,14 @@ final class RentalExpenseResource extends JsonResource
             'vehicle_use' => $this->vehicleUse ? [
                 'id' => $this->vehicleUse->id,
                 'label' => $this->vehicleUse->vehicle_label_snapshot ?? 'Vehicle Use',
+                'customer_agreement' => $this->vehicleUse->relationLoaded('customerAgreement') && $this->vehicleUse->customerAgreement ? [
+                    'id' => $this->vehicleUse->customerAgreement->id,
+                    'reference' => $this->vehicleUse->customerAgreement->reference,
+                ] : null,
+                'owner_agreement' => $this->vehicleUse->relationLoaded('ownerAgreement') && $this->vehicleUse->ownerAgreement ? [
+                    'id' => $this->vehicleUse->ownerAgreement->id,
+                    'reference' => $this->vehicleUse->ownerAgreement->reference,
+                ] : null,
             ] : null,
             'running_chart' => $this->runningChart ? [
                 'id' => $this->runningChart->id,
@@ -54,6 +62,8 @@ final class RentalExpenseResource extends JsonResource
             ] : null,
             'expense_type' => $this->expense_type->value,
             'expense_type_label' => $this->expense_type->label(),
+            'paid_by' => $this->paid_by?->value ?? 'company',
+            'paid_by_label' => $this->paid_by?->label() ?? 'Company',
             'expense_date' => $this->expense_date->toDateString(),
             'currency' => [
                 'id' => $this->currency_id,
@@ -76,6 +86,8 @@ final class RentalExpenseResource extends JsonResource
                 'allocation_type_label' => $a->allocation_type->label(),
                 'net_amount' => (string) $a->net_amount,
                 'tax_amount' => (string) $a->tax_amount,
+                'markup_amount' => (string) ($a->markup_amount ?? '0.000000'),
+                'withholding_amount' => (string) ($a->withholding_amount ?? '0.000000'),
                 'total_amount' => (string) $a->total_amount,
                 'status' => $a->status->value,
                 'invoice_id' => $a->invoice_id,
@@ -86,6 +98,7 @@ final class RentalExpenseResource extends JsonResource
                 ] : null,
                 'customer' => $a->customer ? ['id' => $a->customer->id, 'name' => $a->customer->name] : null,
                 'supplier' => $a->supplier ? ['id' => $a->supplier->id, 'name' => $a->supplier->name] : null,
+                'employee' => $a->employee ? ['id' => $a->employee->id, 'name' => $a->employee->name ?? 'Employee'] : null,
                 'target_customer_agreement' => $a->targetCustomerAgreement ? [
                     'id' => $a->targetCustomerAgreement->id,
                     'reference' => $a->targetCustomerAgreement->reference,

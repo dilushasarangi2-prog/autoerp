@@ -23,16 +23,20 @@ use Modules\Vehicle\Models\Vehicle;
 use Modules\VehicleRental\Constants\AgreementFields;
 use Modules\VehicleRental\Constants\OperationalFields;
 use Modules\VehicleRental\Data\AgreementContext;
+use Modules\VehicleRental\Enums\AgreementAdjustmentStatus;
 use Modules\VehicleRental\Enums\AgreementStatus;
 use Modules\VehicleRental\Enums\BillingCycleStatus;
 use Modules\VehicleRental\Enums\DriverIdentitySource;
+use Modules\VehicleRental\Enums\RentalExpenseStatus;
 use Modules\VehicleRental\Enums\RunningChartAction;
 use Modules\VehicleRental\Enums\RunningChartEntryType;
 use Modules\VehicleRental\Enums\RunningChartStatus;
 use Modules\VehicleRental\Enums\VehicleUseStatus;
+use Modules\VehicleRental\Models\AgreementAdjustment;
 use Modules\VehicleRental\Models\BillingCycleChart;
 use Modules\VehicleRental\Models\CustomerUsageCharge;
 use Modules\VehicleRental\Models\OwnerUsageCharge;
+use Modules\VehicleRental\Models\RentalExpense;
 use Modules\VehicleRental\Models\RunningChart;
 use Modules\VehicleRental\Models\VehicleUse;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
@@ -238,6 +242,26 @@ final class RunningChartService
                     if ($charges::query()->forTenant($context->tenantId)->where('running_chart_id', $chart->id)->whereNull('voided_at')->lockForUpdate()->exists()) {
                         throw new ConflictHttpException('Release the invoices and void all customer and owner usage charges before reversing this chart.');
                     }
+                }
+
+                $hasActiveAdjustments = AgreementAdjustment::query()
+                    ->forContext($context->tenantId, $context->organizationUnitId)
+                    ->where('running_chart_id', $chart->id)
+                    ->where('status', '!=', AgreementAdjustmentStatus::Voided->value)
+                    ->lockForUpdate()
+                    ->exists();
+                if ($hasActiveAdjustments) {
+                    throw new ConflictHttpException('Void active linked agreement adjustments before reversing this running chart.');
+                }
+
+                $hasActiveExpenses = RentalExpense::query()
+                    ->forContext($context->tenantId, $context->organizationUnitId)
+                    ->where('running_chart_id', $chart->id)
+                    ->whereNotIn('status', [RentalExpenseStatus::Rejected->value, RentalExpenseStatus::Reversed->value])
+                    ->lockForUpdate()
+                    ->exists();
+                if ($hasActiveExpenses) {
+                    throw new ConflictHttpException('Reject or reverse active linked rental expenses before reversing this running chart.');
                 }
                 $chart->status = RunningChartStatus::Reversed;
                 $chart->reversed_at = now();

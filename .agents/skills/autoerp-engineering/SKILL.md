@@ -84,6 +84,11 @@ Migrations represent **immutable database schema specifications**, not dynamic a
 - **Consolidated Agreement Billing:** Agreement-level additions, deductions, and confirmed expense recoveries/deductions should queue as `AgreementAdjustment` / `RentalExpenseAllocation` records and consolidate into a single periodic Customer Invoice (`consolidated_revision`, `with_running_chart`, `issue_initial_invoice = false`) or Owner Settlement Bill rather than generating standalone per-item Credit/Debit Note documents.
 - **Conditional Cross-Field Date Validation:** When a FormRequest validates an optional `due_date` against an optional `invoice_date` that defaults server-side, guard with `Rule::when($this->filled('invoice_date'), ['after_or_equal:invoice_date'])` so payloads omitting `invoice_date` do not fail validation.
 - **Multi-Step Wizard Form & Money Hygiene:** Never wrap an entire multi-step React wizard in a single `<form>` when intermediate steps contain inline subforms (e.g., queued adjustment creation/voiding); scope `<form>` elements to the individual steps. Use `decimal.ts` arbitrary-precision helpers (never JS `Number()`) for client-side line adjustments, and clamp default billing periods safely for open-ended or future-start agreements.
+- **Running Chart Adjustments & Pass-Through Expense Integrity:**
+  - Chart-linked `AgreementAdjustment` and `RentalExpenseAllocation` records (`running_chart_id !== null`) belong strictly to the `BillingCycle` or `OwnerSettlement` covering that `RunningChart`; apply `business_date` / `expense_date` cutoffs only when `running_chart_id === null`.
+  - Pair `both`-party adjustments as two linked `AgreementAdjustment` rows sharing `correlation_group_id` so Customer and Owner billing lifecycles remain independent without double-application; restrict dual-pool pass-through `RentalExpenseAllocation` splits to non-company `paid_by` expenses (`owner` / `driver_employee`).
+  - Exclude `OwnerReimbursement` pass-through lines from WHT calculation base, supplier input tax, and `VehicleProfitabilityReportService` `owner_lease_cost` so owner-paid expenses are never double-counted.
+  - Register any new rental `InvoiceSource` type across `RentalInvoiceQuery`, `RentalInvoicePrintLayoutProvider`, `RentalBillingDocumentService`, `RentalReportDocuments`, and `AgreementFinancialSummaryService`.
 
 ---
 

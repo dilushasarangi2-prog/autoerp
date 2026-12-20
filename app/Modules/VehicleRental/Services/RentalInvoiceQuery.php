@@ -18,6 +18,7 @@ use Modules\Invoice\Enums\InvoicePartyType;
 use Modules\Invoice\Models\Invoice;
 use Modules\VehicleRental\Data\AgreementContext;
 use Modules\VehicleRental\Enums\BaseChargeSource;
+use Modules\VehicleRental\Enums\RentalExpenseAllocationType;
 use Modules\VehicleRental\Enums\UsageChargeSource;
 use Modules\VehicleRental\Models\Agreement;
 use Modules\VehicleRental\Models\AgreementAdjustment;
@@ -59,6 +60,7 @@ final class RentalInvoiceQuery
         OwnerSettlementBillingService::SOURCE_TYPE,
         OwnerSettlementBillingService::CHART_SOURCE_TYPE,
         OwnerSettlementBillingService::EXPENSE_DEDUCTION_SOURCE,
+        OwnerSettlementBillingService::EXPENSE_REIMBURSEMENT_SOURCE,
     ];
 
     /** @return Builder<Invoice> */
@@ -137,6 +139,13 @@ final class RentalInvoiceQuery
         if ($customer) {
             $records[self::CUSTOMER_RECOVERY] = $this->scoped($context, RentalExpenseAllocation::class)
                 ->whereIn('target_customer_agreement_id', $agreementIds);
+        } else {
+            $ownerAllocs = $this->scoped($context, RentalExpenseAllocation::class)
+                ->whereIn('target_owner_agreement_id', $agreementIds);
+            $records[OwnerSettlementBillingService::EXPENSE_DEDUCTION_SOURCE] = (clone $ownerAllocs)
+                ->where('allocation_type', RentalExpenseAllocationType::OwnerDeduction->value);
+            $records[OwnerSettlementBillingService::EXPENSE_REIMBURSEMENT_SOURCE] = (clone $ownerAllocs)
+                ->where('allocation_type', RentalExpenseAllocationType::OwnerReimbursement->value);
         }
 
         $sources->where(function (Builder $matches) use ($customer, $agreementIds, $cycles, $records): void {

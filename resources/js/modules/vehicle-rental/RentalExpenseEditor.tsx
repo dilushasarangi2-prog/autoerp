@@ -21,11 +21,17 @@ import { requestLookup } from '@/shared/api/lookupRequest';
 import { endpoints } from '@/shared/api/endpoints';
 import type { NamedResource } from '@/shared/types/common';
 import type { LookupLoadParams } from '@/shared/types/lookup';
-import { createRentalExpense, updateRentalExpense, ExpenseType, type RentalExpense, type StoreRentalExpensePayload } from './rentalExpenseApi';
+import { createRentalExpense, updateRentalExpense, ExpensePaidBy, ExpenseType, type RentalExpense, type StoreRentalExpensePayload } from './rentalExpenseApi';
+import { searchCustomerAgreements } from './agreementApi';
+import { listVehicleUseRegister } from './vehicleUseApi';
+import { listChartRegister } from './runningChartApi';
+import { DRIVER_EMPLOYEE_API } from './runningCharts';
 
 const currencies = (params: LookupLoadParams) => requestLookup<NamedResource>(endpoints.currencies, params);
 const vehicles = (params: LookupLoadParams) => requestLookup<Record<string, unknown>>(`${endpoints.vehicles}/lookup/active`, params)
     .then(result => ({ ...result, data: result.data.map(row => ({ id: Number(row.id), name: String(row.registration_number ?? row.vehicle_number), code: String(row.vehicle_number) })) }));
+const employees = (params: LookupLoadParams) => requestLookup<Record<string, unknown>>(DRIVER_EMPLOYEE_API, params)
+    .then(result => ({ ...result, data: result.data.map(row => ({ id: Number(row.id), name: String(row.display_name ?? row.name ?? row.employee_number ?? ''), code: String(row.employee_number ?? row.code ?? '') })) }));
 
 const EXPENSE_DECIMAL = /^(?:0|[1-9]\d{0,13})(?:\.\d{1,6})?$/;
 
@@ -41,11 +47,16 @@ export function RentalExpenseEditor({
     const [expenseNumber, setExpenseNumber] = useState(expense?.expense_number ?? '');
     const [vehicle, setVehicle] = useState<NamedResource | null>(expense ? { id: expense.vehicle.id, name: expense.vehicle.label } : null);
     const [expenseType, setExpenseType] = useState<ExpenseType>(expense?.expense_type ?? ExpenseType.Fuel);
+    const [paidBy, setPaidBy] = useState<ExpensePaidBy>(expense?.paid_by ?? ExpensePaidBy.Company);
     const [expenseDate, setExpenseDate] = useState(expense?.expense_date ?? businessDateInputValue());
     const [currency, setCurrency] = useState<NamedResource | null>(expense ? { id: expense.currency.id, name: expense.currency.code } : null);
     const [netAmount, setNetAmount] = useState(expense?.net_amount ?? '');
     const [taxAmount, setTaxAmount] = useState(expense?.tax_amount ?? '0.00');
+    const [customerAgreement, setCustomerAgreement] = useState<NamedResource | null>(expense?.customer_agreement ? { id: expense.customer_agreement.id, name: expense.customer_agreement.reference } : null);
+    const [vehicleUse, setVehicleUse] = useState<NamedResource | null>(expense?.vehicle_use ? { id: expense.vehicle_use.id, name: expense.vehicle_use.label } : null);
+    const [runningChart, setRunningChart] = useState<NamedResource | null>(expense?.running_chart ? { id: expense.running_chart.id, name: expense.running_chart.reference } : null);
     const [supplier, setSupplier] = useState<NamedResource | null>(expense?.supplier ?? null);
+    const [employee, setEmployee] = useState<NamedResource | null>(expense?.employee ?? null);
     const [referenceNumber, setReferenceNumber] = useState(expense?.reference_number ?? '');
     const [description, setDescription] = useState(expense?.description ?? '');
 
@@ -87,13 +98,18 @@ export function RentalExpenseEditor({
 
         const payload: StoreRentalExpensePayload = {
             expense_number: expenseNumber.trim() || undefined,
+            customer_agreement_id: customerAgreement ? customerAgreement.id : null,
+            vehicle_use_id: vehicleUse ? vehicleUse.id : null,
+            running_chart_id: runningChart ? runningChart.id : null,
             vehicle_id: vehicle.id,
             expense_type: expenseType,
+            paid_by: paidBy,
             expense_date: expenseDate,
             currency_id: currency.id,
             net_amount: netAmount.trim() || '0.00',
             tax_amount: taxAmount.trim() || '0.00',
             supplier_id: supplier ? supplier.id : null,
+            employee_id: employee ? employee.id : null,
             reference_number: referenceNumber.trim() || null,
             description: description.trim() || null,
         };
@@ -135,10 +151,23 @@ export function RentalExpenseEditor({
                     options={[
                         { value: ExpenseType.Fuel, label: 'Fuel' },
                         { value: ExpenseType.Toll, label: 'Highway Toll' },
+                        { value: ExpenseType.Parking, label: 'Parking Fee' },
                         { value: ExpenseType.Maintenance, label: 'Maintenance & Repairs' },
+                        { value: ExpenseType.Cleaning, label: 'Cleaning / Detailing' },
                         { value: ExpenseType.Fine, label: 'Traffic Fine' },
                         { value: ExpenseType.Other, label: 'Other Operational Cost' },
                     ]}
+                />
+                <Select
+                    label="Paid By"
+                    value={paidBy}
+                    onChange={e => setPaidBy(e.target.value as ExpensePaidBy)}
+                    options={[
+                        { value: ExpensePaidBy.Company, label: 'Company' },
+                        { value: ExpensePaidBy.Owner, label: 'Vehicle Owner' },
+                        { value: ExpensePaidBy.DriverEmployee, label: 'Driver / Employee' },
+                    ]}
+                    error={error?.fields.paid_by?.[0]}
                 />
                 <Input
                     label="Expense Date"
@@ -182,13 +211,58 @@ export function RentalExpenseEditor({
             {!expense && <p className="text-sm text-slate-600">Expense date starts at today in this workspace. The system assigns an expense number on save if you leave it blank.</p>}
 
             <details
-                open={Boolean(expenseNumber || supplier || referenceNumber || description || error?.fields.expense_number || error?.fields.supplier_id || error?.fields.reference_number || error?.fields.description)}
+                open={Boolean(expenseNumber || supplier || customerAgreement || vehicleUse || runningChart || employee || paidBy === ExpensePaidBy.DriverEmployee || referenceNumber || description || error?.fields.expense_number || error?.fields.supplier_id || error?.fields.customer_agreement_id || error?.fields.vehicle_use_id || error?.fields.running_chart_id || error?.fields.employee_id || error?.fields.reference_number || error?.fields.description)}
                 className="rounded-lg border border-slate-200 bg-slate-50/50 p-4"
             >
                 <summary className="cursor-pointer text-sm font-medium text-slate-700">
-                    Additional details & supplier reference (optional)
+                    Trip links, agreement & supplier reference (optional)
                 </summary>
                 <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <LookupSelect
+                        label="Customer Agreement (Optional)"
+                        value={customerAgreement}
+                        onChange={setCustomerAgreement}
+                        search={searchCustomerAgreements}
+                        error={error?.fields.customer_agreement_id?.[0]}
+                        loadOnOpen
+                        minSearchLength={0}
+                    />
+                    <LookupSelect
+                        label="Vehicle Use (Optional)"
+                        value={vehicleUse}
+                        onChange={next => {
+                            setVehicleUse(next);
+                            if (!next) setRunningChart(null);
+                        }}
+                        search={params => listVehicleUseRegister({ search: params.search }, params.page, params.signal).then(res => ({
+                            ...res,
+                            data: res.data.map(u => ({ id: u.id, name: `${u.vehicle.label} (${u.customer_agreement?.reference ?? u.owner_agreement?.reference ?? 'Use'})` })),
+                        }))}
+                        error={error?.fields.vehicle_use_id?.[0]}
+                        loadOnOpen
+                        minSearchLength={0}
+                    />
+                    <LookupSelect
+                        label="Running Chart (Optional)"
+                        value={runningChart}
+                        onChange={setRunningChart}
+                        search={params => listChartRegister({ search: params.search, vehicle_use_id: vehicleUse?.id }, params.page, params.signal).then(res => ({
+                            ...res,
+                            data: res.data.map(c => ({ id: c.id, name: `${c.reference} (${c.starts_at.slice(0, 10)})` })),
+                        }))}
+                        error={error?.fields.running_chart_id?.[0]}
+                        loadOnOpen
+                        minSearchLength={0}
+                    />
+                    <LookupSelect
+                        label="Driver / Employee (Optional)"
+                        value={employee}
+                        onChange={setEmployee}
+                        search={employees}
+                        error={error?.fields.employee_id?.[0]}
+                        loadOnOpen
+                        minSearchLength={0}
+                    />
                     <Input
                         label="Expense Number (Optional)"
                         value={expenseNumber}

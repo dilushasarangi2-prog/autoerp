@@ -298,6 +298,12 @@ export function RentalOwnerBillPreviewModal({
                             <MoneyDisplay currency={preview.currency_code} value={preview.financial_breakdown.tax_amount ?? '0'} />
                         </div>
                     )}
+                    {isPositiveDecimal(preview.financial_breakdown.reimbursement_amount ?? '0') && (
+                        <div className="flex justify-between py-1 text-emerald-700">
+                            <span>Pass-Through Expense Reimbursements (Excl. Tax/WHT):</span>
+                            <span className="font-mono">+<MoneyDisplay currency={preview.currency_code} value={preview.financial_breakdown.reimbursement_amount ?? '0'} /></span>
+                        </div>
+                    )}
                     {isPositiveDecimal(preview.financial_breakdown.wht_amount) && (
                         <div className="flex justify-between py-1 text-rose-600">
                             <span>

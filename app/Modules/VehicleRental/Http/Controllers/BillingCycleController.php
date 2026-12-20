@@ -135,7 +135,7 @@ final class BillingCycleController
         $record = BillingCycle::query()
             ->forContext($context->tenantId, $context->organizationUnitId)
             ->with([
-                'charts.runningChart',
+                'charts.runningChart.vehicleUse',
                 'charts.vehicle',
                 'items.vehicle',
                 'items.driver',

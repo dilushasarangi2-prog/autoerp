@@ -47,7 +47,13 @@ final class RentalInvoicePrintLayoutProvider implements InvoiceDefaultPrintLayou
 
         $sideSources = $customer
             ? [BaseChargeSource::Customer->value, UsageChargeSource::Customer->value, 'vehicle_rental_customer_recovery']
-            : [BaseChargeSource::Owner->value, UsageChargeSource::Owner->value, OwnerSettlementBillingService::SOURCE_TYPE];
+            : [
+                BaseChargeSource::Owner->value,
+                UsageChargeSource::Owner->value,
+                OwnerSettlementBillingService::SOURCE_TYPE,
+                OwnerSettlementBillingService::EXPENSE_DEDUCTION_SOURCE,
+                OwnerSettlementBillingService::EXPENSE_REIMBURSEMENT_SOURCE,
+            ];
         $primarySources = [...self::SHARED_SOURCES, ...$sideSources];
         $supportingSources = $customer
             ? [RentalInvoiceQuery::CUSTOMER_CYCLE_CHART]

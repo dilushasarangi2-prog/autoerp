@@ -17,6 +17,7 @@ use Illuminate\Validation\ValidationException;
 use Modules\Core\Http\Requests\TenantScopedRequest;
 use Modules\VehicleRental\Constants\AgreementFields;
 use Modules\VehicleRental\Data\AgreementContext;
+use Modules\VehicleRental\Enums\RentalExpensePaidBy;
 use Modules\VehicleRental\Enums\RentalExpenseType;
 
 class StoreRentalExpenseRequest extends TenantScopedRequest
@@ -33,6 +34,7 @@ class StoreRentalExpenseRequest extends TenantScopedRequest
             'running_chart_id',
             'supplier_id',
             'employee_id',
+            'paid_by',
             'tax_group_id',
             'tax_amount',
             'reference_number',
@@ -59,6 +61,7 @@ class StoreRentalExpenseRequest extends TenantScopedRequest
             'supplier_id' => ['nullable', 'integer'],
             'employee_id' => ['nullable', 'integer'],
             'expense_type' => ['required', Rule::enum(RentalExpenseType::class)],
+            'paid_by' => ['nullable', Rule::enum(RentalExpensePaidBy::class)],
             'expense_date' => ['required', 'date_format:'.AgreementFields::DATE_FORMAT],
             'currency_id' => ['required', 'integer'],
             'net_amount' => ['bail', 'required', 'regex:'.AgreementFields::DECIMAL_PATTERN, 'numeric', 'min:0.01'],

@@ -34,6 +34,7 @@ import {
     type RunningChart,
 } from './runningCharts';
 import { localTimestampValue, operationalTimeZoneLabel, OPERATIONAL_TIME_STEP_SECONDS, timestampWithOffset, VehicleUseStatus, type VehicleUse } from './vehicleUse';
+import { TripAdjustmentsAndExpensesPanel } from './TripAdjustmentsAndExpensesPanel';
 
 const employees = (params: LookupLoadParams) => requestLookup<Record<string, unknown>>(DRIVER_EMPLOYEE_API, params)
     .then(result => ({ ...result, data: result.data.map(row => ({ id: Number(row.id), name: String(row.display_name ?? row.name ?? row.employee_number ?? ''), code: String(row.employee_number ?? row.code ?? '') })) }));
@@ -809,6 +810,22 @@ export function RunningChartEditor({
                 </div>
             </details>
         </fieldset>
+        {!correction && chart && (
+            <TripAdjustmentsAndExpensesPanel
+                chartId={chart.id}
+                chartReference={chart.reference}
+                chartStatus={chart.status}
+                entryType={entryType}
+                vehicleUseId={use.id}
+                vehicleId={use.vehicle.id}
+                driverEmployeeId={driverEmployee?.id ?? chart.driver_employee_id ?? null}
+                customerAgreementId={use.customer_agreement?.id ?? null}
+                customerAgreementReference={use.customer_agreement?.reference ?? null}
+                ownerAgreementId={use.owner_agreement?.id ?? null}
+                ownerAgreementReference={use.owner_agreement?.reference ?? null}
+                startsAt={chart.starts_at}
+            />
+        )}
         <div className="flex flex-wrap gap-2">
             <Button
                 type="submit"

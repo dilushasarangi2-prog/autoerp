@@ -430,6 +430,8 @@ export interface RentalOwnerBillAdjustment {
 export interface RentalOwnerPreviewChart {
     id: number;
     reference: string;
+    entry_type?: string | null;
+    customer_agreement_id?: number | null;
     starts_at: string | null;
     ends_at: string | null;
     commercial_km: string;
@@ -439,10 +441,14 @@ export interface RentalOwnerPreviewChart {
     night_outs: number;
     driver_name: string;
     vehicle_number: string;
+    pending_adjustments_count?: number;
+    pending_expenses_count?: number;
 }
 
 export interface RentalOwnerPreviewExpenseAllocation {
     id: number;
+    allocation_type?: string;
+    allocation_type_label?: string;
     expense_number: string;
     expense_type: string;
     expense_date: string | null;
@@ -508,6 +514,7 @@ export interface RentalOwnerBillPreview {
         base_payable: string;
         usage_payable: string;
         adjustment_additions: string;
+        reimbursement_amount?: string;
         wht_amount: string;
         maintenance_deductions: string;
         adjustment_deductions: string;
