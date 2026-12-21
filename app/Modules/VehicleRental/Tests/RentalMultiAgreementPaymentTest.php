@@ -252,6 +252,26 @@ final class RentalMultiAgreementPaymentTest extends TestCase
         $this->get($endpoint.'/export/print'.$period.'&report_type=customer_copy&page=2')
             ->assertOk()->assertSee([$agr1->reference, $agr2->reference, '-10,000.00', '-15,000.00'])
             ->assertDontSee(['30,000.00', 'MULTI-TX-001']);
+
+        $combined = $period.'&group_by=customer';
+        $this->getJson($endpoint.$combined.'&report_type=balance_review&balance_status=Settled')->assertOk()
+            ->assertJsonPath('pagination.total', 1)->assertJsonPath('tables.1.title', 'Balances by customer')
+            ->assertJsonPath('tables.1.rows.0.3', '25000.00')->assertJsonPath('tables.1.rows.0.6', '-25000.00')
+            ->assertJsonPath('tables.1.rows.0.7', '0.00');
+        $copy = $combined.'&report_type=customer_copy';
+        $this->getJson($endpoint.$copy)->assertOk()->assertJsonPath('pagination.total', 1)
+            ->assertJsonPath('tables.0.rows.1.2', $agr1->reference)->assertJsonPath('tables.0.rows.2.2', $agr2->reference)
+            ->assertJsonPath('tables.0.rows.3.5', '25,000.00')
+            ->assertJsonPath('tables.0.rows.4.2', '2 agreements')->assertJsonPath('tables.0.rows.4.4', '-25,000.00')
+            ->assertJsonPath('tables.0.rows.5.5', '-25,000.00')->assertJsonPath('tables.0.rows.6.5', '0.00')
+            ->assertDontSee(['30,000.00', 'MULTI-TX-001']);
+        $this->get($endpoint.'/export/print'.$copy.'&agreement_id='.$agr2->id)->assertOk()
+            ->assertSee([$agr2->reference, $inv2->invoice_number, '-15,000.00'])
+            ->assertDontSee([$agr1->reference, $inv1->invoice_number, '-25,000.00']);
+        $this->getJson($endpoint.'?start_date=2026-09-01&end_date=2026-09-15&group_by=customer&report_type=customer_copy&customer_id='.$customerData['party_id'])
+            ->assertOk()->assertJsonPath('tables.0.rows.5.4', '-25,000.00')
+            ->assertJsonPath('tables.0.rows.6.0', '2026-09-15')->assertJsonPath('tables.0.rows.6.4', '-5,000.00')
+            ->assertJsonPath('tables.0.rows.7.5', '-30,000.00');
     }
 
     public function test_multi_agreement_owner_disbursement(): void

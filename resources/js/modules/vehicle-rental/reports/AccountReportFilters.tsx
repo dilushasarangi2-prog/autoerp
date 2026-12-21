@@ -20,13 +20,13 @@ import { RentalBalanceStatus } from '../rentalReportsApi';
 interface Props {
     kind: AgreementKind;
     copy: boolean;
-    allOwnerAgreements?: boolean;
+    allAgreements?: boolean;
     onScopeChange: (partyId?: number, agreementId?: number) => void;
     status?: RentalBalanceStatus;
     onStatusChange?: (status?: RentalBalanceStatus) => void;
 }
 
-export function AccountReportFilters({ kind, copy, allOwnerAgreements, onScopeChange, status, onStatusChange }: Props) {
+export function AccountReportFilters({ kind, copy, allAgreements, onScopeChange, status, onStatusChange }: Props) {
     const auth = useAuth();
     const modules = auth.enabledModulesLoaded ? parseEnabledTenantModules(auth.enabledModules) : null;
     const customer = kind === AgreementKind.Customer;
@@ -52,15 +52,15 @@ export function AccountReportFilters({ kind, copy, allOwnerAgreements, onScopeCh
         {hasPermission(auth, agreementPermissions[kind].view) && <LookupSelect
             label={customer ? 'Customer agreement' : 'Owner agreement'} value={agreement}
             search={customer ? searchCustomerAgreements : searchOwnerAgreements} required={copy && !canSelectParty}
-            hint={copy && !allOwnerAgreements ? 'Selecting an agreement limits the balance to that agreement.' : undefined}
+            hint={copy && !allAgreements ? 'Selecting an agreement limits the balance to that agreement.' : undefined}
             onChange={item => {
                 const selected = item?.party ?? (canSelectParty ? party : null);
                 setAgreement(item);
                 setParty(selected);
                 onScopeChange(selected?.id, item?.id);
             }} />}
-        {allOwnerAgreements !== undefined && !canSelectParty && agreement?.party && <label className="flex items-center gap-2 text-sm text-slate-700">
-            <input type="checkbox" checked={allOwnerAgreements}
+        {allAgreements !== undefined && !canSelectParty && agreement?.party && <label className="flex items-center gap-2 text-sm text-slate-700">
+            <input type="checkbox" checked={allAgreements}
                 onChange={event => onScopeChange(agreement.party.id, event.target.checked ? undefined : agreement.id)} />
             Include all agreements for {agreement.party.name}
         </label>}

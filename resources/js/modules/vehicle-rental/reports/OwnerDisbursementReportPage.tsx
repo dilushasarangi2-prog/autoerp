@@ -60,7 +60,7 @@ export default function OwnerDisbursementReportPage({ mode = 'summary' }: { mode
                     update(current => ({ ...current, group_by }));
                 }} />}
             <AccountReportFilters kind={AgreementKind.Owner} copy={copy}
-                allOwnerAgreements={ledger ? undefined : !!filters.supplier_id && !filters.owner_agreement_id}
+                allAgreements={ledger ? undefined : !!filters.supplier_id && !filters.owner_agreement_id}
                 onScopeChange={(supplier_id, owner_agreement_id) => update(current => ({ ...current, supplier_id, owner_agreement_id }))}
                 status={filters.balance_status}
                 onStatusChange={mode === 'balance_review' ? balance_status => update(current => ({ ...current, balance_status })) : undefined} />

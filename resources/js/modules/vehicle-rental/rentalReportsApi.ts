@@ -123,7 +123,14 @@ export enum RentalBalanceStatus {
     Review = 'Needs reconciliation',
 }
 
+export enum CustomerAccountGrouping {
+    Agreement = 'agreement',
+    Customer = 'customer',
+}
+
 export interface CustomerAccountReportParams extends RentalPeriodFilters {
+    group_by?: CustomerAccountGrouping;
+    carried_only?: 1;
     customer_id?: number;
     agreement_id?: number;
     report_type: 'balance_review' | 'customer_copy';

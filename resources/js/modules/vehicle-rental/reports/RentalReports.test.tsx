@@ -245,7 +245,7 @@ describe('Rental Reports Suite UI/UX Standards', () => {
         fireEvent.click(generate);
         fireEvent.click(await screen.findByRole('button', { name: 'Next' }));
         const download = await screen.findByRole('button', { name: 'Download PDF' });
-        const params = { report_type: 'customer_copy', customer_id: 12, agreement_id: 72 };
+        const params = { report_type: 'customer_copy', customer_id: 12, agreement_id: 72, group_by: 'agreement' };
         expect(rentalReportsApi.fetchCustomerAccountReport).toHaveBeenLastCalledWith(
             expect.objectContaining({ ...params, page: 2 }), expect.any(AbortSignal),
         );
@@ -255,8 +255,19 @@ describe('Rental Reports Suite UI/UX Standards', () => {
             'customer-accounts', expect.objectContaining(params), 'pdf', null, expect.stringMatching(/^customer-statement-/),
         );
         expect(vi.mocked(rentalReportsApi.exportRentalReport).mock.calls[0][1]).not.toHaveProperty('page');
-        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Clear Customer agreement' })); });
+        expect(screen.queryByLabelText(/Only carried balances/)).not.toBeInTheDocument();
+        fireEvent.change(screen.getByLabelText('Group by'), { target: { value: 'customer' } });
         expect(download).toBeDisabled();
+        fireEvent.click(screen.getByLabelText('Include all agreements for Example Customer'));
+        fireEvent.click(generate);
+        const combined = await screen.findByRole('button', { name: 'Download PDF' });
+        const scope = expect.objectContaining({ group_by: 'customer', customer_id: 12, agreement_id: undefined });
+        expect(rentalReportsApi.fetchCustomerAccountReport).toHaveBeenLastCalledWith(scope, expect.any(AbortSignal));
+        fireEvent.click(combined);
+        await waitFor(() => expect(combined).toBeEnabled());
+        expect(rentalReportsApi.exportRentalReport).toHaveBeenLastCalledWith('customer-accounts', scope, 'pdf', null, expect.any(String));
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Clear Customer agreement' })); });
+        expect(combined).toBeDisabled();
         expect(generate).toBeDisabled();
     });
 
@@ -264,13 +275,15 @@ describe('Rental Reports Suite UI/UX Standards', () => {
         render(<CustomerAccountReportPage mode="balance_review" />, { wrapper: MemoryRouter });
         const download = await screen.findByRole('button', { name: 'Download PDF' });
         expect(screen.queryByRole('option', { name: 'Payable' })).not.toBeInTheDocument();
+        fireEvent.change(screen.getByLabelText('Group by'), { target: { value: 'customer' } });
+        fireEvent.click(screen.getByLabelText(/Only carried balances/));
         fireEvent.change(screen.getByLabelText('Closing status'), { target: { value: 'Receivable' } });
         fireEvent.change(screen.getByLabelText(/Period from/), { target: { value: '2026-01-01' } });
         expect(download).toBeDisabled();
         fireEvent.click(screen.getByRole('button', { name: 'Generate Report' }));
         await screen.findByRole('button', { name: 'Download PDF' });
         expect(rentalReportsApi.fetchCustomerAccountReport).toHaveBeenLastCalledWith(expect.objectContaining({
-            start_date: '2026-01-01', report_type: 'balance_review', balance_status: 'Receivable',
+            start_date: '2026-01-01', report_type: 'balance_review', balance_status: 'Receivable', group_by: 'customer', carried_only: 1,
         }), expect.any(AbortSignal));
     });
 

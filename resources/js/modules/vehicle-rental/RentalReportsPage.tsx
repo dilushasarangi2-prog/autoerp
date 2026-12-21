@@ -94,13 +94,13 @@ export default function RentalReportsPage() {
             reports: [
                 {
                     title: 'Customer Balance Review',
-                    description: 'Check rental receivables, credits, settled agreements and balances that need reconciliation.',
+                    description: 'Review receivables and credits by customer or agreement. Find balances with no activity this period.',
                     to: '/vehicle-rental/reports/customer-balances',
                     badge: 'Staff',
                 },
                 {
-                    title: 'Customer Statement by Agreement',
-                    description: 'Prepare an itemized statement for one customer with invoices, due dates, credits, applied receipts and closing balances.',
+                    title: 'Customer Statement of Accounts',
+                    description: 'Combine agreements or show each separately. Review invoices, due dates, credits, applied receipts and closing balances.',
                     to: '/vehicle-rental/reports/customer-statement',
                     permission: agreementPermissions.customer.view,
                     badge: 'Customer copy',

@@ -39,7 +39,6 @@ Phone: +94713525253
             <div>Period {{ $header['duration'] }}</div>
             <h2>{{ $table['title'] }}</h2>
             @if ($table['rows'])
-                @php($combined = ($header['group_by'] ?? null) === 'owner')
                 @php($widths = $combined ? [12, 16, 13, 28, 15, 16] : [11, 14, 24, 9, 13, 14, 15])
                 <table>
                     <thead>

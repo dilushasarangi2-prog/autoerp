@@ -14,6 +14,7 @@ use Illuminate\Validation\ValidationException;
 use Modules\Core\Http\Requests\TenantScopedRequest;
 use Modules\VehicleRental\Constants\AgreementFields;
 use Modules\VehicleRental\Data\AgreementContext;
+use Modules\VehicleRental\Enums\CustomerAccountGrouping;
 use Modules\VehicleRental\Enums\CustomerReportType;
 use Modules\VehicleRental\Enums\RentalBalanceStatus;
 
@@ -27,6 +28,8 @@ final class CustomerAccountReportRequest extends TenantScopedRequest
             'end_date' => ['required', 'date_format:'.AgreementFields::DATE_FORMAT, 'after_or_equal:start_date'],
             'customer_id' => ['required_if:report_type,'.CustomerReportType::Statement->value, 'nullable', 'integer', 'min:1'],
             'agreement_id' => ['nullable', 'integer', 'min:1'],
+            'group_by' => ['nullable', Rule::enum(CustomerAccountGrouping::class)],
+            'carried_only' => ['nullable', 'prohibited_unless:report_type,'.CustomerReportType::BalanceReview->value, 'boolean'],
             'balance_status' => [
                 'nullable', 'prohibited_unless:report_type,'.CustomerReportType::BalanceReview->value,
                 Rule::enum(RentalBalanceStatus::class)->except(RentalBalanceStatus::Payable),
