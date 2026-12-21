@@ -123,6 +123,19 @@ export default function RentalReportsPage() {
             category: 'Supplier Payables & Financial Performance',
             description: 'External owner supply settlements, vehicle profit & loss, direct operating costs, and risk management.',
             reports: [
+                {
+                    title: 'Owner Balance Review',
+                    description: 'Find vehicles with payments due, credits, settled accounts or balances that need reconciliation.',
+                    to: '/vehicle-rental/reports/owner-balances',
+                    badge: 'Staff',
+                },
+                {
+                    title: 'Owner Statement by Vehicle',
+                    description: 'Prepare a printable statement for one owner with itemized charges, deductions, settlements and closing balances.',
+                    to: '/vehicle-rental/reports/owner-statement',
+                    permission: agreementPermissions.owner.view,
+                    badge: 'Owner copy',
+                },
                 workReportCard('owner-renewals'),
                 workReportCard('owner-billing-cycles'),
                 workReportCard('expense-recoveries'),

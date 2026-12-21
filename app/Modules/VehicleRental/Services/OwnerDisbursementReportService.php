@@ -29,7 +29,7 @@ final class OwnerDisbursementReportService
         private readonly OwnerAccountStatementService $statements,
     ) {}
 
-    public function generate(AgreementContext $context, array $params): array
+    public function generate(AgreementContext $context, array $params, bool $export = false): array
     {
         $this->authorization->assertReport($context);
 
@@ -40,7 +40,7 @@ final class OwnerDisbursementReportService
         $vehicleId = isset($params['vehicle_id']) ? (int) $params['vehicle_id'] : null;
         $type = OwnerReportType::from($params['report_type'] ?? OwnerReportType::Summary->value);
         if ($type->isStatement()) {
-            return $this->statements->generate($context, $params, $type);
+            return $this->statements->generate($context, $params, $type, $export);
         }
         $paymentsInPeriod = $this->documents->settlementActivity($context, $start, $end)->select('invoice_id');
 

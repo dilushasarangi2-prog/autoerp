@@ -18,8 +18,11 @@ enum OwnerReportType: string
     case OwnerStatement = 'owner_statement';
     case VehicleStatement = 'vehicle_statement';
 
+    case BalanceReview = 'balance_review';
+    case OwnerCopy = 'owner_copy';
+
     public function isStatement(): bool
     {
-        return in_array($this, [self::OwnerStatement, self::VehicleStatement], true);
+        return in_array($this, [self::OwnerStatement, self::VehicleStatement, self::BalanceReview, self::OwnerCopy], true);
     }
 }

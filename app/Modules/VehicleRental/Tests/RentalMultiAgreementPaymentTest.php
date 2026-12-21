@@ -326,6 +326,14 @@ final class RentalMultiAgreementPaymentTest extends TestCase
             $this->assertSame('0.000000', (string) $bill1->fresh('balance')->balance->remaining_amount);
             $this->assertSame('0.000000', (string) $bill2->fresh('balance')->balance->remaining_amount);
         });
+
+        $report = $this->rentalRoot.'/reports/owner-disbursements?start_date=2026-09-01&end_date=2026-09-30&supplier_id='.$ownerData['party_id'];
+        $this->getJson($report.'&report_type=balance_review')->assertOk()
+            ->assertJsonPath('tables.1.rows.0.7', '-75000.00')
+            ->assertJsonPath('tables.1.rows.0.9', 'Settled');
+        $this->get($report.'&report_type=owner_copy')->assertOk()
+            ->assertSee(['-40,000.00', '-35,000.00', 'Settled'])
+            ->assertDontSee(['TX-REF-01', 'DISB-MULTI-01']);
     }
 
     public function test_payment_reversal_restores_multi_agreement_balances(): void

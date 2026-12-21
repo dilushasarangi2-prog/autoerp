@@ -1198,6 +1198,8 @@ const appRouter = createBrowserRouter(
                         <Route path="/vehicle-rental/reports/rental-revenue" element={<PermissionRoute permission={RENTAL_REPORTS_PERMISSION}><RentalRevenueReportPage /></PermissionRoute>} />
                         <Route path="/vehicle-rental/reports/lessee-outstanding" element={<PermissionRoute permission={RENTAL_REPORTS_PERMISSION}><LesseeOutstandingReportPage /></PermissionRoute>} />
                         <Route path="/vehicle-rental/reports/owner-disbursements" element={<PermissionRoute permission={RENTAL_REPORTS_PERMISSION}><OwnerDisbursementReportPage /></PermissionRoute>} />
+                        <Route path="/vehicle-rental/reports/owner-balances" element={<PermissionRoute permission={RENTAL_REPORTS_PERMISSION}><OwnerDisbursementReportPage key="review" mode="balance_review" /></PermissionRoute>} />
+                        <Route path="/vehicle-rental/reports/owner-statement" element={<PermissionRoute permission={RENTAL_REPORTS_PERMISSION}><PermissionRoute permission={agreementPermissions.owner.view}><OwnerDisbursementReportPage key="copy" mode="owner_copy" /></PermissionRoute></PermissionRoute>} />
                         <Route path="/vehicle-rental/reports/vehicle-profitability" element={<PermissionRoute permission={RENTAL_REPORTS_PERMISSION}><VehicleProfitabilityReportPage /></PermissionRoute>} />
                         <Route path="/vehicle-rental/reports/incidents-summary" element={<PermissionRoute permission={RENTAL_REPORTS_PERMISSION}><PermissionRoute permission={INCIDENT_PERMISSION.view}><RentalIncidentReportPage /></PermissionRoute></PermissionRoute>} />
                         <Route

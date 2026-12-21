@@ -6,7 +6,7 @@
  * Phone: +94713525253
  */
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -18,7 +18,16 @@ import RentalWorkReportPage from './RentalWorkReportPage';
 import VehicleRevenueLicenseReportPage from './VehicleRevenueLicenseReportPage';
 import * as rentalReportsApi from '../rentalReportsApi';
 
-vi.mock('../rentalReportsApi', () => ({
+vi.mock('../agreementApi', async importOriginal => ({
+    ...await importOriginal<typeof import('../agreementApi')>(),
+    searchOwnerAgreements: async () => ({
+        data: [{ id: 32, name: 'AG-32 - Sample Lessor', party: { id: 4, name: 'Sample Lessor' } }],
+        meta: { current_page: 1, last_page: 1, total: 1 },
+    }),
+}));
+
+vi.mock('../rentalReportsApi', async importOriginal => ({
+    ...await importOriginal<typeof rentalReportsApi>(),
     fetchFleetUtilizationReport: vi.fn(),
     fetchOwnerDisbursementReport: vi.fn(),
     fetchLesseeOutstandingReport: vi.fn(),
@@ -34,7 +43,7 @@ vi.mock('../rentalReportsApi', () => ({
 }));
 
 vi.mock('@/modules/auth/AuthProvider', () => ({
-    useAuth: () => ({ roles: [], permissions: ['vehicle-rental.vehicle-use.view'], permissionsLoaded: true }),
+    useAuth: () => ({ roles: [], permissions: ['vehicle-rental.vehicle-use.view', 'vehicle-rental.owner-agreements.view'], permissionsLoaded: true }),
 }));
 
 const mockFleetData: rentalReportsApi.FleetUtilizationReportData = {
@@ -210,6 +219,44 @@ describe('Rental Reports Suite UI/UX Standards', () => {
         await waitFor(() => expect(rentalReportsApi.exportRentalReport).toHaveBeenCalledWith(
             'work/return-schedule', expect.objectContaining({ include_earlier: 0 }), 'pdf', null, expect.stringMatching(/^return-schedule-.*\.pdf$/),
         ));
+    });
+
+    it('requires a selected owner and exports only the applied agreement', async () => {
+        render(<OwnerDisbursementReportPage mode="owner_copy" />, { wrapper: MemoryRouter });
+        const generate = screen.getByRole('button', { name: 'Generate Report' });
+        expect(generate).toBeDisabled();
+        expect(rentalReportsApi.fetchOwnerDisbursementReport).not.toHaveBeenCalled();
+        const agreement = screen.getByRole('combobox', { name: /Owner agreement/ });
+        fireEvent.focus(agreement);
+        fireEvent.change(agreement, { target: { value: 'AG-32' } });
+        const option = await screen.findByRole('option', { name: /AG-32/ });
+        await act(async () => { fireEvent.click(option); });
+        fireEvent.click(generate);
+        const params = expect.objectContaining({ report_type: 'owner_copy', supplier_id: 4, owner_agreement_id: 32 });
+        const download = await screen.findByRole('button', { name: 'Download PDF' });
+        expect(rentalReportsApi.fetchOwnerDisbursementReport).toHaveBeenCalledWith(params, expect.any(AbortSignal));
+        fireEvent.click(download);
+        await waitFor(() => expect(download).toBeEnabled());
+        expect(rentalReportsApi.exportRentalReport).toHaveBeenCalledWith(
+            'owner-disbursements', params, 'pdf', null, expect.stringMatching(/^owner-copy-/),
+        );
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Clear Owner agreement' })); });
+        expect(download).toBeDisabled();
+        expect(generate).toBeDisabled();
+    });
+
+    it('applies closing status to the staff review and its download', async () => {
+        render(<OwnerDisbursementReportPage mode="balance_review" />, { wrapper: MemoryRouter });
+        const download = await screen.findByRole('button', { name: 'Download PDF' });
+        fireEvent.change(screen.getByLabelText('Closing status'), { target: { value: 'Needs reconciliation' } });
+        expect(download).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Generate Report' }));
+        const pdf = await screen.findByRole('button', { name: 'Download PDF' });
+        fireEvent.click(pdf);
+        await waitFor(() => expect(pdf).toBeEnabled());
+        expect(rentalReportsApi.exportRentalReport).toHaveBeenCalledWith('owner-disbursements',
+            expect.objectContaining({ report_type: 'balance_review', balance_status: 'Needs reconciliation' }),
+            'pdf', null, expect.stringMatching(/^balance-review-/));
     });
 
     it('renders OwnerDisbursementReportPage and navigates accessible Tabs', async () => {

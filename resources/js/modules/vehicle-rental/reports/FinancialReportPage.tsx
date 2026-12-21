@@ -24,15 +24,17 @@ interface Props<Filters extends RentalPeriodFilters, Tab extends string> {
     renderFilters?: (filters: Filters, update: Dispatch<SetStateAction<Filters>>) => ReactNode;
     tabs?: TabItem<Tab>[];
     activeTab?: Tab;
+    canGenerate?: (filters: Filters) => boolean;
 }
 
 export function FinancialReportPage<Filters extends RentalPeriodFilters, Tab extends string>({
-    endpoint, filenamePrefix = endpoint, title, initialFilters, fetchReport, dateLabels = ['Start date', 'End date'], renderFilters, tabs, activeTab,
+    endpoint, filenamePrefix = endpoint, title, initialFilters, fetchReport, dateLabels = ['Start date', 'End date'], renderFilters, tabs, activeTab, canGenerate,
 }: Props<Filters, Tab>) {
     const [filters, setFilters] = useState(initialFilters);
     const [tab, setTab] = useState(activeTab);
     const [exporting, setExporting] = useState<'print' | 'pdf' | null>(null);
-    const { data, appliedFilters, hasPendingFilters, loading, error, run, setError } = useRentalReport(initialFilters, fetchReport);
+    const { data, appliedFilters, hasPendingFilters, loading, error, run, setError } = useRentalReport(initialFilters, fetchReport, canGenerate?.(initialFilters));
+    const ready = canGenerate?.(filters) ?? true;
     const pending = hasPendingFilters({ ...filters, page: appliedFilters.page });
     const pagination = data?.pagination;
 
@@ -77,14 +79,14 @@ export function FinancialReportPage<Filters extends RentalPeriodFilters, Tab ext
             <Panel title="Filters">
                 <form className="grid items-end gap-4 sm:grid-cols-2 lg:grid-cols-4" onSubmit={event => {
                     event.preventDefault();
-                    run({ ...filters, page: undefined });
+                    if (ready) run({ ...filters, page: undefined });
                 }}>
                     <Input label={dateLabels[0]} type="date" required value={filters.start_date} max={filters.end_date} error={error?.fields.start_date?.[0]}
                         onChange={event => setFilters(previous => ({ ...previous, start_date: event.target.value }))} />
                     <Input label={dateLabels[1]} type="date" required value={filters.end_date} min={filters.start_date} error={error?.fields.end_date?.[0]}
                         onChange={event => setFilters(previous => ({ ...previous, end_date: event.target.value }))} />
                     {renderFilters?.(filters, setFilters)}
-                    <div><Button type="submit" loading={loading}>Generate Report</Button></div>
+                    <div><Button type="submit" disabled={!ready} loading={loading}>Generate Report</Button></div>
                 </form>
             </Panel>
             {tabs && tab && <Tabs id={endpoint} tabs={tabs} active={tab} onChange={selectTab} ariaLabel="Report views" />}

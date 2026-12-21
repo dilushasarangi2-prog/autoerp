@@ -44,6 +44,9 @@ describe('RentalReportsPage', () => {
         expect(screen.getByText('Customer Agreements & Base Rent Billing')).toBeInTheDocument();
         expect(screen.getByRole('link', { name: /Security Deposits Held/ })).toBeInTheDocument();
 
+        expect(screen.getByRole('link', { name: /Owner Balance Review/ })).toHaveAttribute('href', '/vehicle-rental/reports/owner-balances');
+        expect(screen.getByRole('link', { name: /Owner Statement by Vehicle/ })).toHaveAttribute('href', '/vehicle-rental/reports/owner-statement');
+
         // 3. Supplier Payables & Financial Performance
         expect(screen.getByText('Supplier Payables & Financial Performance')).toBeInTheDocument();
         expect(screen.getByText('Vehicle Owner Disbursement & Payables Ledger')).toBeInTheDocument();
@@ -61,6 +64,8 @@ describe('RentalReportsPage', () => {
         render(<MemoryRouter><RentalReportsPage /></MemoryRouter>);
 
         expect(screen.getByRole('link', { name: /Rental Revenue/ })).toHaveAttribute('href', '/vehicle-rental/reports/rental-revenue');
+        expect(screen.getByRole('link', { name: /Owner Balance Review/ })).toBeInTheDocument();
+        expect(screen.queryByRole('link', { name: /Owner Statement by Vehicle/ })).not.toBeInTheDocument();
         expect(screen.queryByRole('link', { name: /Open Running Chart Sheet/ })).not.toBeInTheDocument();
         expect(screen.queryByRole('link', { name: /Rental Incident & Damage Risk Report/ })).not.toBeInTheDocument();
         expect(screen.queryByRole('link', { name: /Vehicle Availability Query/ })).not.toBeInTheDocument();

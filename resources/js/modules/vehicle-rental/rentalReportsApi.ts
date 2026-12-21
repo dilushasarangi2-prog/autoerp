@@ -115,11 +115,19 @@ export interface RentalRevenueReportParams extends RentalPeriodFilters {
     report_type: 'summary' | 'invoice_listing';
 }
 
+export enum OwnerBalanceStatus {
+    Payable = 'Payable',
+    Credit = 'Net credit',
+    Settled = 'Settled',
+    Review = 'Needs reconciliation',
+}
+
 export interface OwnerDisbursementReportParams extends RentalPeriodFilters {
     supplier_id?: number;
     owner_agreement_id?: number;
     vehicle_id?: number;
-    report_type: 'summary' | 'wht_ledger' | 'statement_detail_1' | 'statement_detail_2' | 'owner_statement' | 'vehicle_statement';
+    report_type: 'summary' | 'wht_ledger' | 'statement_detail_1' | 'statement_detail_2' | 'owner_statement' | 'vehicle_statement' | 'balance_review' | 'owner_copy';
+    balance_status?: OwnerBalanceStatus;
 }
 
 export interface VehicleProfitabilityReportParams extends RentalPeriodFilters {

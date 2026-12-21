@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace Modules\VehicleRental\Services;
 
+use Illuminate\Validation\ValidationException;
 use Modules\VehicleRental\Enums\OwnerReportType;
 
 final class RentalFinancialReportTables
@@ -58,6 +59,9 @@ final class RentalFinancialReportTables
     public function owner(array $data): array
     {
         $type = $data['header']['report_type'];
+        if ($type === OwnerReportType::OwnerCopy->value) {
+            return $this->ownerCopy($data);
+        }
         if (OwnerReportType::from($type)->isStatement()) {
             return $this->ownerStatement($data);
         }
@@ -98,11 +102,31 @@ final class RentalFinancialReportTables
         $identity = ['owner_label' => 'Owner / Code', 'vehicle_number' => 'Vehicle'];
         $bill = ['invoice_number' => 'Document'] + $identity + ['agreement_reference' => 'Agreement'];
         $payment = ['date' => 'Business date', 'reference' => 'Voucher', 'activity' => 'Activity'];
+        $review = $data['header']['report_type'] === OwnerReportType::BalanceReview->value;
+        if ($review && isset($data['balances'][0]['agreement_filter'])) {
+            $identity['agreement_filter'] = 'Agreement';
+        }
+        $balances = $this->table($review ? 'Balances by owner and vehicle' : 'Owner account balances', $data['balances'], $identity, [
+            'opening' => 'Balance brought forward', 'bills' => $review ? 'Net bills and debits' : 'Bills and debits',
+            'credits' => $review ? 'Credit notes' : 'Credits and deductions',
+            'reversals' => 'Document reversals', 'settlements' => 'Net settlements', 'closing' => 'Closing balance',
+        ], ['status' => 'Balance status']);
+        if ($review) {
+            $status = $data['balance_status'] ?? 'All balances';
+
+            return [
+                'header' => $data['header'],
+                'description' => $status.'. Totals cover all matching pages. Payables and credits are shown separately by currency. Balances with unverified dates are excluded from both amounts.',
+                'tables' => [
+                    $this->table('Totals by currency', $data['totals'], ['accounts' => 'Accounts', 'pending' => 'Needs reconciliation'],
+                        ['payable' => 'Known payables', 'credit' => 'Net credits']),
+                    $balances,
+                ],
+                'pagination' => $data['pagination'],
+            ];
+        }
         $tables = [
-            $this->table('Owner account balances', $data['balances'], $identity, [
-                'opening' => 'Balance brought forward', 'bills' => 'Bills and debits', 'credits' => 'Credits and deductions',
-                'reversals' => 'Document reversals', 'settlements' => 'Net settlements', 'closing' => 'Closing balance',
-            ], ['status' => 'Balance status']),
+            $balances,
             $this->table('Rental bills, credits and deductions', $data['statement_documents'], [
                 'date' => 'Business date', 'invoice_date' => 'Document date',
             ] + $bill + ['activity' => 'Type', 'supply_period' => 'Supply period'], ['amount' => 'Movement']),
@@ -127,6 +151,46 @@ final class RentalFinancialReportTables
         return $data + [
             'description' => 'Opening balances include activity before the period. Bills and credits use posting dates where recorded. Settlements use allocation and reversal dates. Voucher amounts show allocations to the selected rental documents in their document currency. Unverified dates leave affected balances blank.',
             'tables' => $tables,
+        ];
+    }
+
+    private function ownerCopy(array $data): array
+    {
+        $header = $data['header'];
+        $tables = [];
+        $rowCount = 0;
+        foreach ($data['balances'] as $account) {
+            $amount = fn (?string $value): string => $this->money->display($value, $account['precision'], grouped: true) ?? 'Pending';
+            $rows = [[$header['start_date'], '', 'Balance brought forward', '', '', '', $amount($account['opening'])]];
+            foreach (collect($account['entries'] ?? [])->sortBy(['date', 'invoice_number']) as $entry) {
+                $description = implode(' / ', array_filter([$entry['activity'], $entry['agreement_reference'] ?? null, $entry['supply_period'] ?? null]));
+                $rows[] = [$entry['date'], $entry['invoice_number'], $description, '', '', '', $amount($entry['amount'])];
+                foreach ($entry['lines'] ?? [] as $line) {
+                    $quantity = trim($this->money->display($line['quantity'], 0).' '.$line['unit']);
+                    $rows[] = ['', '', $line['description'], $quantity, $amount($line['unit_rate']), $amount($line['line_total']), ''];
+                }
+                foreach ($entry['adjustments'] ?? [] as $adjustment) {
+                    $rows[] = ['', '', $adjustment['name'] ?: $adjustment['type'], '', '', $amount($adjustment['amount']), ''];
+                }
+            }
+            $rows[] = [$header['end_date'], '', 'Closing balance / '.$account['status'], '', '', '', $amount($account['closing'])];
+            $rowCount += count($rows);
+            if ($rowCount > OwnerAccountStatementService::EXPORT_LIMIT) {
+                throw ValidationException::withMessages(['start_date' => 'The statement exceeds 5,000 rows. Select one vehicle or a shorter period.']);
+            }
+            $tables[] = [
+                'title' => implode(' / ', array_filter([$account['owner_label'], $account['vehicle_number'], $account['agreement_filter'] ?? null, $account['currency_code']])),
+                'columns' => ['Date', 'Reference', 'Description', 'Units', 'Rate', 'Detail', 'Amount'],
+                'numeric' => [false, false, false, true, true, true, true],
+                'rows' => $rows,
+            ];
+        }
+
+        return [
+            'header' => $header,
+            'description' => 'Only the Amount column changes the balance. Detail shows the recorded charges and deductions included in each document. Settlements show the amount applied to each bill.',
+            'tables' => $tables ?: [['title' => 'No matching activity or balance', 'columns' => [], 'numeric' => [], 'rows' => []]],
+            'pagination' => $data['pagination'],
         ];
     }
 

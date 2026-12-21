@@ -160,7 +160,7 @@ final class RentalReportsController
     {
         $data = $this->ownerDisbursementService->generate(
             $request->context(),
-            $request->only(['start_date', 'end_date', 'supplier_id', 'owner_agreement_id', 'vehicle_id', 'report_type']),
+            $request->validated(),
         );
 
         return response()->json($this->tables->owner($data));
@@ -170,13 +170,18 @@ final class RentalReportsController
     {
         $data = $this->ownerDisbursementService->generate(
             $request->context(),
-            $request->only(['start_date', 'end_date', 'supplier_id', 'owner_agreement_id', 'vehicle_id', 'report_type']),
+            $request->validated(),
+            export: true,
         );
 
-        $statement = OwnerReportType::from($data['header']['report_type'])->isStatement();
+        $type = OwnerReportType::from($data['header']['report_type']);
+        $statement = $type->isStatement();
         $filename = $statement ? str_replace('_', '-', $data['header']['report_type']) : 'owner-disbursement';
 
-        return $this->respondExport('reports.vehicle-rental.financial-report', $filename, $this->tables->owner($data), $format, $request, $statement ? 'portrait' : 'landscape');
+        $view = $type === OwnerReportType::OwnerCopy ? 'reports.vehicle-rental.owner-copy' : 'reports.vehicle-rental.financial-report';
+        $portrait = $statement && $type !== OwnerReportType::BalanceReview;
+
+        return $this->respondExport($view, $filename, $this->tables->owner($data), $format, $request, $portrait ? 'portrait' : 'landscape');
     }
 
     public function vehicleProfitability(VehicleProfitabilityReportRequest $request): JsonResponse

@@ -35,10 +35,12 @@ export const searchCustomerAgreements = async (params: LookupLoadParams): Promis
         name: `${ag.reference} — ${ag.party.name}`,
     }));
 };
-export const searchOwnerAgreements = async (params: LookupLoadParams): Promise<LookupResult<NamedResource>> => {
+export type OwnerAgreementOption = NamedResource & { party: NamedResource };
+export const searchOwnerAgreements = async (params: LookupLoadParams): Promise<LookupResult<OwnerAgreementOption>> => {
     const result = await requestLookup<Agreement>(url(AgreementKind.Owner), params);
     return mapLookupResult(result, ag => ({
         id: ag.id,
+        party: ag.party,
         name: `${ag.reference} — ${ag.party.name}`,
     }));
 };

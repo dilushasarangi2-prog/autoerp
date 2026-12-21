@@ -119,6 +119,7 @@ final class RentalReportDocuments
                     $row['statement_lines'] = $invoice->lines->sortBy('line_number')->map(fn (InvoiceLine $line): array => [
                         'description' => $line->description,
                         'quantity' => $line->quantity,
+                        'unit' => $line->metadata['rental_unit'] ?? null,
                         'unit_rate' => $line->unit_price,
                         'line_total' => $invoice->invoice_type === InvoiceType::Credit
                             ? $this->math->sub('0', $line->line_total) : $line->line_total,
@@ -368,7 +369,7 @@ final class RentalReportDocuments
         return array_values($currencies);
     }
 
-    public function display(?string $value, int $precision): ?string
+    public function display(?string $value, int $precision, bool $grouped = false): ?string
     {
         if ($value === null) {
             return null;
@@ -376,7 +377,9 @@ final class RentalReportDocuments
 
         $fraction = explode('.', $value, 2)[1] ?? '';
 
-        return $this->math->normalize($value, max($precision, strlen(rtrim($fraction, '0'))));
+        $scale = max($precision, strlen(rtrim($fraction, '0')));
+
+        return $grouped ? $this->math->format($value, $scale) : $this->math->normalize($value, $scale);
     }
 
     private function component(InvoiceLine $line): string
