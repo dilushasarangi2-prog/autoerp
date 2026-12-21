@@ -10,7 +10,7 @@ declare(strict_types=1);
  * Phone: +94713525253
  */
 
-namespace Tests\Feature\UOM;
+namespace Tests\Feature\Uom;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
