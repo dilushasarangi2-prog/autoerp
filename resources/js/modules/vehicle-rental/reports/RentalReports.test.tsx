@@ -285,7 +285,7 @@ describe('Rental Reports Suite UI/UX Standards', () => {
         const option = await screen.findByRole('option', { name: /AG-32/ });
         await act(async () => { fireEvent.click(option); });
         fireEvent.click(generate);
-        const params = expect.objectContaining({ report_type: 'owner_copy', supplier_id: 4, owner_agreement_id: 32 });
+        const params = expect.objectContaining({ report_type: 'owner_copy', supplier_id: 4, owner_agreement_id: 32, group_by: 'vehicle' });
         const download = await screen.findByRole('button', { name: 'Download PDF' });
         expect(rentalReportsApi.fetchOwnerDisbursementReport).toHaveBeenCalledWith(params, expect.any(AbortSignal));
         fireEvent.click(download);
@@ -293,14 +293,25 @@ describe('Rental Reports Suite UI/UX Standards', () => {
         expect(rentalReportsApi.exportRentalReport).toHaveBeenCalledWith(
             'owner-disbursements', params, 'pdf', null, expect.stringMatching(/^owner-copy-/),
         );
-        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Clear Owner agreement' })); });
+        fireEvent.change(screen.getByLabelText('Group by'), { target: { value: 'owner' } });
         expect(download).toBeDisabled();
+        fireEvent.click(screen.getByLabelText('Include all agreements for Sample Lessor'));
+        fireEvent.click(generate);
+        const combined = await screen.findByRole('button', { name: 'Download PDF' });
+        fireEvent.click(combined);
+        await waitFor(() => expect(combined).toBeEnabled());
+        expect(rentalReportsApi.exportRentalReport).toHaveBeenLastCalledWith('owner-disbursements',
+            expect.objectContaining({ report_type: 'owner_copy', supplier_id: 4, owner_agreement_id: undefined, group_by: 'owner' }),
+            'pdf', null, expect.any(String));
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Clear Owner agreement' })); });
+        expect(combined).toBeDisabled();
         expect(generate).toBeDisabled();
     });
 
     it('applies closing status to the staff review and its download', async () => {
         render(<OwnerDisbursementReportPage mode="balance_review" />, { wrapper: MemoryRouter });
         const download = await screen.findByRole('button', { name: 'Download PDF' });
+        fireEvent.change(screen.getByLabelText('Group by'), { target: { value: 'owner' } });
         fireEvent.change(screen.getByLabelText('Closing status'), { target: { value: 'Needs reconciliation' } });
         expect(download).toBeDisabled();
         fireEvent.click(screen.getByRole('button', { name: 'Generate Report' }));
@@ -308,7 +319,7 @@ describe('Rental Reports Suite UI/UX Standards', () => {
         fireEvent.click(pdf);
         await waitFor(() => expect(pdf).toBeEnabled());
         expect(rentalReportsApi.exportRentalReport).toHaveBeenCalledWith('owner-disbursements',
-            expect.objectContaining({ report_type: 'balance_review', balance_status: 'Needs reconciliation' }),
+            expect.objectContaining({ report_type: 'balance_review', balance_status: 'Needs reconciliation', group_by: 'owner' }),
             'pdf', null, expect.stringMatching(/^balance-review-/));
     });
 

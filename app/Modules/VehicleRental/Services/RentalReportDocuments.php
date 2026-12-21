@@ -127,6 +127,7 @@ final class RentalReportDocuments
                     $row['statement_adjustments'] = $invoice->adjustments->sortBy('id')->map(fn (InvoiceAdjustment $adjustment): array => [
                         'name' => $adjustment->name,
                         'type' => str($adjustment->adjustment_type->value)->headline()->toString(),
+                        'is_deduction' => $this->isDeduction($adjustment),
                         'description' => $adjustment->description,
                         'amount' => ($adjustment->effect === AdjustmentEffect::Decrease) !== ($invoice->invoice_type === InvoiceType::Credit)
                             ? $this->math->sub('0', $adjustment->amount) : $adjustment->amount,
@@ -294,8 +295,7 @@ final class RentalReportDocuments
         $tax = $signed($this->financialPresentation->totals($invoice)['ordinary_tax']);
         $netOfTax = $this->math->sub($gross, $tax);
         $withholding = $signed($this->financialPresentation->withholdingDeducted($invoice));
-        $deductions = $signed($this->math->sum($invoice->adjustments
-            ->where('effect', AdjustmentEffect::Decrease)->whereNotIn('adjustment_type', [AdjustmentType::Withholding, AdjustmentType::Tax])->pluck('amount')));
+        $deductions = $signed($this->math->sum($invoice->adjustments->filter($this->isDeduction(...))->pluck('amount')));
         $commercial = $this->math->sum([$netOfTax, $withholding, $deductions]);
         $components['other'] = $this->math->add($components['other'], $this->math->sub($commercial, $this->math->sum($components)));
 
@@ -380,6 +380,12 @@ final class RentalReportDocuments
         $scale = max($precision, strlen(rtrim($fraction, '0')));
 
         return $grouped ? $this->math->format($value, $scale) : $this->math->normalize($value, $scale);
+    }
+
+    private function isDeduction(InvoiceAdjustment $adjustment): bool
+    {
+        return $adjustment->effect === AdjustmentEffect::Decrease
+            && ! in_array($adjustment->adjustment_type, [AdjustmentType::Withholding, AdjustmentType::Tax], true);
     }
 
     private function component(InvoiceLine $line): string

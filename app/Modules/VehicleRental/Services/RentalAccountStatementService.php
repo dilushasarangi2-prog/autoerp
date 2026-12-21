@@ -21,6 +21,7 @@ use Modules\Tenant\Models\TenantModel;
 use Modules\VehicleRental\Data\AgreementContext;
 use Modules\VehicleRental\Enums\AgreementKind;
 use Modules\VehicleRental\Enums\CustomerReportType;
+use Modules\VehicleRental\Enums\OwnerAccountGrouping;
 use Modules\VehicleRental\Enums\OwnerReportType;
 use Modules\VehicleRental\Enums\RentalBalanceStatus;
 
@@ -58,7 +59,8 @@ final class RentalAccountStatementService
                     : 'Select one owner to generate a statement.']);
             }
         }
-        $byVehicle = ! $customer && $type !== OwnerReportType::OwnerStatement;
+        $combined = ! $customer && ($review || $copy) && ($params['group_by'] ?? null) === OwnerAccountGrouping::Owner->value;
+        $byVehicle = ! $customer && ! $combined && $type !== OwnerReportType::OwnerStatement;
         $query = $this->documents->posted($context, includeReversed: true)
             ->where('direction', $customer ? InvoiceDirection::Outbound : InvoiceDirection::Inbound)
             ->where('invoice_date', '<', CarbonImmutable::parse($end)->addDay()->toDateString())
@@ -74,8 +76,11 @@ final class RentalAccountStatementService
             }
 
             $date = $bill['posting_date'] ?? $bill['invoice_date'];
+            // Legacy documents without either account key cannot be netted against one another.
+            $unresolved = $combined && ($bill['party_id'] === null || trim($bill['currency_code']) === '');
             // A customer invoice may cover several vehicles. Keep the whole document on one agreement.
             $accountId = match (true) {
+                $unresolved => $bill['invoice_id'],
                 $customer => $agreement['id'] ?? 'unresolved',
                 $byVehicle => $vehicle['id'] ?? 'unresolved',
                 default => 'all',
@@ -112,6 +117,15 @@ final class RentalAccountStatementService
                 'has_activity' => false,
             ];
             $group = &$groups[$key];
+            if ($combined) {
+                $group += ['charges' => '0', 'deductions' => '0', 'withholding' => '0'];
+            }
+            if ($unresolved && ($date <= $end || $bill['settlements'] !== [])) {
+                $group['owner_label'] = ($bill['party_id'] === null ? 'Owner unresolved' : $label).' / '.$bill['invoice_number'];
+                $group['currency_code'] = trim($bill['currency_code']) ?: 'Currency unresolved';
+                $group['closing_complete'] = false;
+                $group['opening_complete'] = false;
+            }
             if (! $customer && ($copy || $review) && $agreementId !== null) {
                 $group['agreement_filter'] = $agreement['reference'];
             }
@@ -120,7 +134,9 @@ final class RentalAccountStatementService
             if ($date <= $end) {
                 $this->addMovement($group, $field, $amount, $date, $start);
             }
-            if (! $review && $date >= $start && $date <= $end) {
+            if ($combined && $date >= $start && $date <= $end) {
+                $this->recordOwnerDocument($group, $bill, $date, $copy);
+            } elseif (! $review && $date >= $start && $date <= $end) {
                 $entry = $billIdentity + [
                     'date' => $date, 'invoice_date' => $bill['invoice_date'],
                     'activity' => $bill['document_title'], 'amount' => $amount,
@@ -138,6 +154,7 @@ final class RentalAccountStatementService
                         $lines[] = $billIdentity + $line;
                     }
                     foreach ($bill['statement_adjustments'] as $adjustment) {
+                        unset($adjustment['is_deduction']);
                         $adjustments[] = $billIdentity + $adjustment;
                     }
                 }
@@ -155,7 +172,9 @@ final class RentalAccountStatementService
                             'date' => $reversalDate, 'invoice_date' => $bill['invoice_date'],
                             'activity' => 'Document reversal', 'amount' => $reversalAmount,
                         ];
-                        if ($copy) {
+                        if ($combined) {
+                            $group['sections']['reversals'][] = $entry;
+                        } elseif ($copy) {
                             $group['entries'][] = $entry;
                         } else {
                             $documents[] = $entry;
@@ -177,6 +196,22 @@ final class RentalAccountStatementService
                     continue;
                 }
 
+                $paymentKey = implode('|', [$key, $settlement['payment_id'], $settlementDate, $settlement['activity']]);
+                if ($combined) {
+                    // A single voucher may pay several vehicles. Count only allocations in the selected scope.
+                    $group['sections']['settlements'][$paymentKey] ??= [
+                        'date' => $settlementDate,
+                        'invoice_number' => $settlement['reference'],
+                        'activity' => $settlement['activity'] === 'Allocation' ? 'Settlement' : 'Settlement reversal',
+                        'amount' => '0',
+                    ];
+                    $voucher = &$group['sections']['settlements'][$paymentKey];
+                    $voucher['amount'] = $this->math->add($voucher['amount'], $movement);
+                    $voucher['vehicles'][$vehicle['id'] ?? 'unresolved'] = $vehicleNumber;
+                    unset($voucher);
+
+                    continue;
+                }
                 if ($copy) {
                     $receipt = $customer ? 'Receipt applied' : 'Settlement';
                     $reversal = $customer ? 'Receipt allocation reversed' : 'Settlement reversal';
@@ -190,7 +225,6 @@ final class RentalAccountStatementService
                     continue;
                 }
 
-                $paymentKey = implode('|', [$key, $settlement['payment_id'], $settlementDate, $settlement['activity']]);
                 $payments[$paymentKey] ??= $identity + [
                     'date' => $settlementDate,
                     'payment_date' => $settlement['payment_date'],
@@ -211,8 +245,8 @@ final class RentalAccountStatementService
             'report_title' => match ($type) {
                 CustomerReportType::BalanceReview => 'Customer Balance Review',
                 CustomerReportType::Statement => 'Customer Statement by Agreement',
-                OwnerReportType::BalanceReview => 'Owner Balance Review',
-                OwnerReportType::OwnerCopy => 'Statement of Accounts by Vehicle',
+                OwnerReportType::BalanceReview => $combined ? 'Consolidated Owner Balance Review' : 'Owner Balance Review',
+                OwnerReportType::OwnerCopy => $combined ? 'Consolidated Owner Statement of Accounts' : 'Statement of Accounts by Vehicle',
                 OwnerReportType::VehicleStatement => 'Owner Statement of Accounts by Vehicle',
                 default => 'Owner Statement of Accounts',
             },
@@ -222,6 +256,9 @@ final class RentalAccountStatementService
             'end_date' => $end,
             'report_date' => $this->calendar->today($context)->toDateString(),
         ];
+        if ($combined) {
+            $header['group_by'] = OwnerAccountGrouping::Owner->value;
+        }
         $balances = $this->balances($groups, $customer, $review ? ($params['balance_status'] ?? null) : null);
         if ($review || $copy) {
             return $this->accountPage($header, $balances, $params, $copy, $export);
@@ -239,10 +276,58 @@ final class RentalAccountStatementService
         ];
     }
 
+    /** Split net bills for display only. The signed document total remains the balance movement. */
+    private function recordOwnerDocument(array &$group, array $bill, string $date, bool $copy): void
+    {
+        $identity = [
+            'date' => $date,
+            'invoice_number' => $bill['invoice_number'],
+            'vehicle_number' => $bill['vehicle']['registration_number'] ?? 'Vehicle unresolved',
+        ];
+        if ($bill['invoice_type'] === InvoiceType::Credit->value) {
+            if ($copy) {
+                $group['sections']['reductions'][] = $identity + ['activity' => $bill['document_title'], 'amount' => $bill['document_total']];
+            }
+
+            return;
+        }
+
+        $group['deductions'] = $this->math->sub($group['deductions'], $bill['deductions']);
+        $group['withholding'] = $this->math->sub($group['withholding'], $bill['withholding']);
+        $charges = $this->math->sum([$bill['document_total'], $bill['deductions'], $bill['withholding']]);
+        $group['charges'] = $this->math->add($group['charges'], $charges);
+        if (! $copy) {
+            return;
+        }
+
+        $period = implode(' to ', array_filter([$bill['period_start'], $bill['period_end']]));
+        $group['sections']['charges'][] = $identity + [
+            'activity' => $period ?: $bill['document_title'],
+            'amount' => $charges,
+        ];
+        foreach ($bill['statement_adjustments'] as $adjustment) {
+            if ($adjustment['is_deduction']) {
+                $group['sections']['reductions'][] = $identity + [
+                    'activity' => $adjustment['name'] ?: $adjustment['type'],
+                    'amount' => $adjustment['amount'],
+                ];
+            }
+        }
+        if (! $this->math->isZero($bill['withholding'])) {
+            $group['sections']['reductions'][] = $identity + [
+                'activity' => 'Withholding tax',
+                'amount' => $this->math->sub('0', $bill['withholding']),
+            ];
+        }
+    }
+
     private function balances(array $groups, bool $customer, ?string $filter): Collection
     {
         $balances = [];
         foreach ($groups as $group) {
+            if (isset($group['sections']['reductions'])) {
+                $group['reductions'] = $this->math->sum([$group['deductions'], $group['withholding'], $group['credits']]);
+            }
             $closing = $this->math->sum([$group['opening'], $group['bills'], $group['credits'], $group['reversals'], $group['settlements']]);
             if ($group['closing_complete'] && ! $group['has_activity'] && $this->math->isZero($closing)) {
                 continue;

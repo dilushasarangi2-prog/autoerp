@@ -20,12 +20,13 @@ import { RentalBalanceStatus } from '../rentalReportsApi';
 interface Props {
     kind: AgreementKind;
     copy: boolean;
+    allOwnerAgreements?: boolean;
     onScopeChange: (partyId?: number, agreementId?: number) => void;
     status?: RentalBalanceStatus;
     onStatusChange?: (status?: RentalBalanceStatus) => void;
 }
 
-export function AccountReportFilters({ kind, copy, onScopeChange, status, onStatusChange }: Props) {
+export function AccountReportFilters({ kind, copy, allOwnerAgreements, onScopeChange, status, onStatusChange }: Props) {
     const auth = useAuth();
     const modules = auth.enabledModulesLoaded ? parseEnabledTenantModules(auth.enabledModules) : null;
     const customer = kind === AgreementKind.Customer;
@@ -51,13 +52,18 @@ export function AccountReportFilters({ kind, copy, onScopeChange, status, onStat
         {hasPermission(auth, agreementPermissions[kind].view) && <LookupSelect
             label={customer ? 'Customer agreement' : 'Owner agreement'} value={agreement}
             search={customer ? searchCustomerAgreements : searchOwnerAgreements} required={copy && !canSelectParty}
-            hint={copy ? 'Selecting an agreement limits the balance to that agreement.' : undefined}
+            hint={copy && !allOwnerAgreements ? 'Selecting an agreement limits the balance to that agreement.' : undefined}
             onChange={item => {
                 const selected = item?.party ?? (canSelectParty ? party : null);
                 setAgreement(item);
                 setParty(selected);
                 onScopeChange(selected?.id, item?.id);
             }} />}
+        {allOwnerAgreements !== undefined && !canSelectParty && agreement?.party && <label className="flex items-center gap-2 text-sm text-slate-700">
+            <input type="checkbox" checked={allOwnerAgreements}
+                onChange={event => onScopeChange(agreement.party.id, event.target.checked ? undefined : agreement.id)} />
+            Include all agreements for {agreement.party.name}
+        </label>}
         {onStatusChange && <Select label="Closing status" value={status ?? ''} placeholder={null}
             options={[{ value: '', label: 'All balances' }, ...statuses.map(value => ({ value, label: value }))]}
             onChange={event => onStatusChange(statuses.find(value => value === event.target.value))} />}

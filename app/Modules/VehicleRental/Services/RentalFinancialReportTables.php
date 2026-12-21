@@ -11,6 +11,7 @@ namespace Modules\VehicleRental\Services;
 
 use Illuminate\Validation\ValidationException;
 use Modules\VehicleRental\Enums\CustomerReportType;
+use Modules\VehicleRental\Enums\OwnerAccountGrouping;
 use Modules\VehicleRental\Enums\OwnerReportType;
 use Modules\VehicleRental\Enums\RentalBalanceStatus;
 
@@ -150,18 +151,28 @@ final class RentalFinancialReportTables
 
     private function balanceReview(array $data, bool $customer = false): array
     {
+        $combined = ($data['header']['group_by'] ?? null) === OwnerAccountGrouping::Owner->value;
         $identity = $customer
             ? ['customer_label' => 'Customer / Code', 'agreement_reference' => 'Agreement']
             : ['owner_label' => 'Owner / Code', 'vehicle_number' => 'Vehicle'];
+        if ($combined && ! isset($data['balances'][0]['vehicle_number'])) {
+            unset($identity['vehicle_number']);
+        }
         if (! $customer && isset($data['balances'][0]['agreement_filter'])) {
             $identity['agreement_filter'] = 'Agreement';
         }
         $status = $data['balance_status'] ?? 'All balances';
         $due = $customer ? 'Receivables' : 'Payables';
-        $description = "{$status}. Totals cover all matching pages. {$due} and credits are shown separately by currency. Balances with unverified dates are excluded from both amounts.";
+        $description = "{$status}. Totals cover all matching pages. {$due} and credits are shown separately by currency. Balances needing reconciliation are excluded from both amounts.";
         if ($customer) {
             $description .= ' Only receipts applied to rental invoices reduce the balance. Unapplied advances and deposits are excluded.';
+        } elseif ($combined) {
+            $description .= ' Each owner has one balance per currency across the selected vehicles. Charges include ordinary tax before document deductions and withholding.';
         }
+        $title = $customer ? 'Balances by customer and agreement' : ($combined ? 'Balances by owner' : 'Balances by owner and vehicle');
+        $charges = $combined
+            ? ['charges' => 'Charges', 'deductions' => 'Deductions', 'withholding' => 'Withholding']
+            : ['bills' => $customer ? 'Net invoices and debits' : 'Net bills and debits'];
 
         return [
             'header' => $data['header'],
@@ -169,8 +180,7 @@ final class RentalFinancialReportTables
             'tables' => [
                 $this->table('Totals by currency', $data['totals'], ['accounts' => 'Accounts', 'pending' => 'Needs reconciliation'],
                     ['due' => $customer ? 'Known receivables' : 'Known payables', 'credit' => 'Net credits']),
-                $this->table($customer ? 'Balances by customer and agreement' : 'Balances by owner and vehicle', $data['balances'], $identity, [
-                    'opening' => 'Balance brought forward', 'bills' => $customer ? 'Net invoices and debits' : 'Net bills and debits',
+                $this->table($title, $data['balances'], $identity, ['opening' => 'Balance brought forward'] + $charges + [
                     'credits' => 'Credit notes', 'reversals' => 'Document reversals',
                     'settlements' => $customer ? 'Applied receipts, net' : 'Net settlements', 'closing' => 'Closing balance',
                 ], ['status' => 'Balance status']),
@@ -182,29 +192,14 @@ final class RentalFinancialReportTables
     private function statementCopy(array $data, bool $customer = false): array
     {
         $header = $data['header'];
+        $combined = ($header['group_by'] ?? null) === OwnerAccountGrouping::Owner->value;
         $tables = [];
         $rowCount = 0;
         foreach ($data['balances'] as $account) {
             $amount = fn (?string $value): string => $this->money->display($value, $account['precision'], grouped: true) ?? 'Pending';
-            $rows = [[$header['start_date'], '', 'Balance brought forward', '', '', '', $amount($account['opening'])]];
-            foreach (collect($account['entries'] ?? [])->sortBy(['date', 'invoice_number']) as $entry) {
-                $description = implode(' / ', array_filter([
-                    $entry['activity'],
-                    $customer ? ($entry['vehicle_number'] ?? null) : ($entry['agreement_reference'] ?? null),
-                    $entry['supply_period'] ?? null,
-                    $customer && isset($entry['due_date']) ? 'Due '.$entry['due_date'] : null,
-                ]));
-                $rows[] = [$entry['date'], $entry['invoice_number'], $description, '', '', '', $amount($entry['amount'])];
-                foreach ($entry['lines'] ?? [] as $line) {
-                    $quantity = trim($this->money->display($line['quantity'], 0).' '.$line['unit']);
-                    $rows[] = ['', '', $line['description'], $quantity, $amount($line['unit_rate']), $amount($line['line_total']), ''];
-                }
-                foreach ($entry['adjustments'] ?? [] as $adjustment) {
-                    $rows[] = ['', '', $adjustment['name'] ?: $adjustment['type'], '', '', $amount($adjustment['amount']), ''];
-                }
-            }
-            $status = $account['status'] === RentalBalanceStatus::Receivable->value ? 'Amount outstanding' : $account['status'];
-            $rows[] = [$header['end_date'], '', 'Closing balance / '.$status, '', '', '', $amount($account['closing'])];
+            $rows = $combined
+                ? $this->combinedOwnerRows($account, $header, $amount)
+                : $this->itemizedRows($account, $header, $amount, $customer);
             $rowCount += count($rows);
             if ($rowCount > RentalAccountStatementService::EXPORT_LIMIT) {
                 throw ValidationException::withMessages(['start_date' => 'The statement exceeds 5,000 rows. Narrow the filters or select a shorter period.']);
@@ -213,20 +208,82 @@ final class RentalFinancialReportTables
                 'title' => $customer
                     ? implode(' / ', [$account['customer_label'], $account['agreement_reference'], $account['currency_code']])
                     : implode(' / ', array_filter([$account['owner_label'], $account['vehicle_number'], $account['agreement_filter'] ?? null, $account['currency_code']])),
-                'columns' => ['Date', 'Reference', 'Description', 'Units', 'Rate', 'Detail', 'Amount'],
-                'numeric' => [false, false, false, true, true, true, true],
+                'columns' => $combined
+                    ? ['Date', 'Reference', 'Vehicle', 'Description', 'Detail', 'Amount']
+                    : ['Date', 'Reference', 'Description', 'Units', 'Rate', 'Detail', 'Amount'],
+                'numeric' => $combined ? [false, false, false, false, true, true] : [false, false, false, true, true, true, true],
                 'rows' => $rows,
             ];
         }
 
+        $description = $combined
+            ? 'Amount shows section totals. Charges include ordinary tax. Bills and deductions use the posting date when available. Settlements include only amounts applied to selected bills. Credit notes and reversals are shown net.'
+            : 'Only the Amount column changes the balance. Detail shows the recorded charges and deductions included in each document. '
+                .($customer ? 'Receipts show only the amount applied to each invoice. Unapplied advances and deposits are excluded.'
+                    : 'Settlements show the amount applied to each bill.');
+
         return [
             'header' => $header,
-            'description' => 'Only the Amount column changes the balance. Detail shows the recorded charges and deductions included in each document. '
-                .($customer ? 'Receipts show only the amount applied to each invoice. Unapplied advances and deposits are excluded.'
-                    : 'Settlements show the amount applied to each bill.'),
+            'description' => $description,
             'tables' => $tables ?: [['title' => 'No matching activity or balance', 'columns' => [], 'numeric' => [], 'rows' => []]],
             'pagination' => $data['pagination'],
         ];
+    }
+
+    private function combinedOwnerRows(array $account, array $header, callable $amount): array
+    {
+        $rows = [[$header['start_date'], '', '', 'Balance brought forward', '', $amount($account['opening'])]];
+        $sections = [
+            'charges' => 'Rental and other charges',
+            'settlements' => 'Net settlements',
+            'reductions' => 'Deductions, withholding and credits',
+            'reversals' => 'Document reversals',
+        ];
+        foreach ($sections as $key => $title) {
+            if (empty($account['sections'][$key])) {
+                continue;
+            }
+            foreach (collect($account['sections'][$key])->sortBy(['date', 'invoice_number']) as $entry) {
+                $vehicle = $entry['vehicle_number'] ?? 'Vehicle unresolved';
+                if (isset($entry['vehicles'])) {
+                    $count = count($entry['vehicles']);
+                    $vehicle = $count === 1 ? reset($entry['vehicles']) : $count.' vehicles';
+                    if (isset($entry['vehicles']['unresolved'])) {
+                        $vehicle = 'Vehicle unresolved';
+                    }
+                }
+                $rows[] = [$entry['date'], $entry['invoice_number'], $vehicle, $entry['activity'], $amount($entry['amount']), ''];
+            }
+            $rows[] = ['', '', '', $title, '', $amount($account[$key])];
+        }
+        $rows[] = [$header['end_date'], '', '', 'Closing balance / '.$account['status'], '', $amount($account['closing'])];
+
+        return $rows;
+    }
+
+    private function itemizedRows(array $account, array $header, callable $amount, bool $customer): array
+    {
+        $rows = [[$header['start_date'], '', 'Balance brought forward', '', '', '', $amount($account['opening'])]];
+        foreach (collect($account['entries'] ?? [])->sortBy(['date', 'invoice_number']) as $entry) {
+            $description = implode(' / ', array_filter([
+                $entry['activity'],
+                $customer ? ($entry['vehicle_number'] ?? null) : ($entry['agreement_reference'] ?? null),
+                $entry['supply_period'] ?? null,
+                $customer && isset($entry['due_date']) ? 'Due '.$entry['due_date'] : null,
+            ]));
+            $rows[] = [$entry['date'], $entry['invoice_number'], $description, '', '', '', $amount($entry['amount'])];
+            foreach ($entry['lines'] ?? [] as $line) {
+                $quantity = trim($this->money->display($line['quantity'], 0).' '.$line['unit']);
+                $rows[] = ['', '', $line['description'], $quantity, $amount($line['unit_rate']), $amount($line['line_total']), ''];
+            }
+            foreach ($entry['adjustments'] ?? [] as $adjustment) {
+                $rows[] = ['', '', $adjustment['name'] ?: $adjustment['type'], '', '', $amount($adjustment['amount']), ''];
+            }
+        }
+        $status = $account['status'] === RentalBalanceStatus::Receivable->value ? 'Amount outstanding' : $account['status'];
+        $rows[] = [$header['end_date'], '', 'Closing balance / '.$status, '', '', '', $amount($account['closing'])];
+
+        return $rows;
     }
 
     public function profitability(array $data): array

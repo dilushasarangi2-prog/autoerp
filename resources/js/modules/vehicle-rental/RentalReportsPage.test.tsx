@@ -47,7 +47,7 @@ describe('RentalReportsPage', () => {
         expect(screen.getByRole('link', { name: /Security Deposits Held/ })).toBeInTheDocument();
 
         expect(screen.getByRole('link', { name: /Owner Balance Review/ })).toHaveAttribute('href', '/vehicle-rental/reports/owner-balances');
-        expect(screen.getByRole('link', { name: /Owner Statement by Vehicle/ })).toHaveAttribute('href', '/vehicle-rental/reports/owner-statement');
+        expect(screen.getByRole('link', { name: /Owner Statement of Accounts/ })).toHaveAttribute('href', '/vehicle-rental/reports/owner-statement');
 
         // 3. Supplier Payables & Financial Performance
         expect(screen.getByText('Supplier Payables & Financial Performance')).toBeInTheDocument();
@@ -69,7 +69,7 @@ describe('RentalReportsPage', () => {
         expect(screen.getByRole('link', { name: /Customer Balance Review/ })).toBeInTheDocument();
         expect(screen.queryByRole('link', { name: /Customer Statement by Agreement/ })).not.toBeInTheDocument();
         expect(screen.getByRole('link', { name: /Owner Balance Review/ })).toBeInTheDocument();
-        expect(screen.queryByRole('link', { name: /Owner Statement by Vehicle/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole('link', { name: /Owner Statement of Accounts/ })).not.toBeInTheDocument();
         expect(screen.queryByRole('link', { name: /Open Running Chart Sheet/ })).not.toBeInTheDocument();
         expect(screen.queryByRole('link', { name: /Rental Incident & Damage Risk Report/ })).not.toBeInTheDocument();
         expect(screen.queryByRole('link', { name: /Vehicle Availability Query/ })).not.toBeInTheDocument();

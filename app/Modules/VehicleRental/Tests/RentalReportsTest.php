@@ -872,6 +872,17 @@ final class RentalReportsTest extends TestCase
 
         $endpoint = self::ROOT.'/reports/owner-disbursements';
         $period = '?start_date=2026-10-01&end_date=2026-10-31';
+        $combined = '&report_type=owner_copy&group_by=owner&supplier_id='.$ownerInput['party_id'];
+        $this->getJson($endpoint.$period.$combined)->assertOk()
+            ->assertJsonPath('tables.0.rows.0.5', '100.00')
+            ->assertJsonPath('tables.0.rows.3.5', '220.00')
+            ->assertJsonPath('tables.0.rows.5.5', '-150.00')
+            ->assertJsonPath('tables.0.rows.8.5', '-30.00')
+            ->assertJsonPath('tables.0.rows.9.5', '140.00')
+            ->assertSee(['2026-10-06', 'Recorded workshop offset', 'REPAIR-CREDIT'])
+            ->assertDontSee(['CHEQUE-STATEMENT', 'PRIOR-BILL']);
+        $this->getJson($endpoint.'?start_date=2026-10-01&end_date=2026-10-04'.$combined)->assertOk()
+            ->assertJsonPath('tables.0.rows.7.5', '60.00')->assertDontSee('Recorded workshop offset');
         $this->getJson($endpoint.$period.'&report_type=owner_statement')->assertOk()
             ->assertJsonCount(1, 'balances')
             ->assertJsonPath('balances.0.opening', '100.000000')

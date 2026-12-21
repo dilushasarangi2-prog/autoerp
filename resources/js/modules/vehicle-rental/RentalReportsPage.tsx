@@ -138,13 +138,13 @@ export default function RentalReportsPage() {
             reports: [
                 {
                     title: 'Owner Balance Review',
-                    description: 'Find vehicles with payments due, credits, settled accounts or balances that need reconciliation.',
+                    description: 'Review payables, credits and reconciliation issues by vehicle or across each owner’s fleet.',
                     to: '/vehicle-rental/reports/owner-balances',
                     badge: 'Staff',
                 },
                 {
-                    title: 'Owner Statement by Vehicle',
-                    description: 'Prepare a printable statement for one owner with itemized charges, deductions, settlements and closing balances.',
+                    title: 'Owner Statement of Accounts',
+                    description: 'Combine vehicles on one statement or show each separately. Check charges, settlements, deductions and withholding.',
                     to: '/vehicle-rental/reports/owner-statement',
                     permission: agreementPermissions.owner.view,
                     badge: 'Owner copy',

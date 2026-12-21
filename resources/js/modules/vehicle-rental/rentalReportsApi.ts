@@ -130,7 +130,13 @@ export interface CustomerAccountReportParams extends RentalPeriodFilters {
     balance_status?: RentalBalanceStatus;
 }
 
+export enum OwnerAccountGrouping {
+    Vehicle = 'vehicle',
+    Owner = 'owner',
+}
+
 export interface OwnerDisbursementReportParams extends RentalPeriodFilters {
+    group_by?: OwnerAccountGrouping;
     supplier_id?: number;
     owner_agreement_id?: number;
     vehicle_id?: number;

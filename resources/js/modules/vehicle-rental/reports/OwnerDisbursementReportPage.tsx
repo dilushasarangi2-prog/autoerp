@@ -10,16 +10,17 @@ import { useAuth } from '@/modules/auth/AuthProvider';
 import { vehiclePermissions } from '@/modules/vehicle/vehiclePermissions';
 import { VehicleLookupSelect } from '@/modules/vehicle/components/VehicleLookupSelect';
 import type { VehicleSummary } from '@/modules/vehicle/vehicleTypes';
+import { Select } from '@/shared/components/Select';
 import { businessDateInputValue } from '@/shared/utils/businessDate';
 import { AgreementKind } from '../agreements';
-import { fetchOwnerDisbursementReport, type OwnerDisbursementReportParams } from '../rentalReportsApi';
+import { fetchOwnerDisbursementReport, OwnerAccountGrouping, type OwnerDisbursementReportParams } from '../rentalReportsApi';
 import { AccountReportFilters } from './AccountReportFilters';
 import { FinancialReportPage } from './FinancialReportPage';
 
 const titles = {
     summary: 'Vehicle Owner Disbursement & Payables Ledger',
     balance_review: 'Owner Balance Review',
-    owner_copy: 'Owner Statement by Vehicle',
+    owner_copy: 'Owner Statement of Accounts',
 };
 
 export default function OwnerDisbursementReportPage({ mode = 'summary' }: { mode?: keyof typeof titles }) {
@@ -30,7 +31,10 @@ export default function OwnerDisbursementReportPage({ mode = 'summary' }: { mode
     const ledger = mode === 'summary';
     const today = businessDateInputValue();
     const [vehicle, setVehicle] = useState<VehicleSummary | null>(null);
-    const initial: OwnerDisbursementReportParams = { start_date: today.slice(0, 8) + '01', end_date: today, report_type: mode };
+    const initial: OwnerDisbursementReportParams = {
+        start_date: today.slice(0, 8) + '01', end_date: today, report_type: mode,
+        group_by: ledger ? undefined : OwnerAccountGrouping.Vehicle,
+    };
 
     return <FinancialReportPage endpoint="owner-disbursements" title={titles[mode]}
         filenamePrefix={ledger ? undefined : mode.replace('_', '-')}
@@ -46,7 +50,17 @@ export default function OwnerDisbursementReportPage({ mode = 'summary' }: { mode
             { id: 'wht_ledger', label: 'Recorded Withholding' },
         ] : undefined}
         renderFilters={(filters, update) => <>
+            {!ledger && <Select label="Group by" placeholder={null} value={filters.group_by}
+                options={[
+                    { value: OwnerAccountGrouping.Vehicle, label: 'Vehicle (separate balances)' },
+                    { value: OwnerAccountGrouping.Owner, label: 'Owner (combined vehicles)' },
+                ]}
+                onChange={event => {
+                    const group_by = event.target.value as OwnerAccountGrouping;
+                    update(current => ({ ...current, group_by }));
+                }} />}
             <AccountReportFilters kind={AgreementKind.Owner} copy={copy}
+                allOwnerAgreements={ledger ? undefined : !!filters.supplier_id && !filters.owner_agreement_id}
                 onScopeChange={(supplier_id, owner_agreement_id) => update(current => ({ ...current, supplier_id, owner_agreement_id }))}
                 status={filters.balance_status}
                 onStatusChange={mode === 'balance_review' ? balance_status => update(current => ({ ...current, balance_status })) : undefined} />

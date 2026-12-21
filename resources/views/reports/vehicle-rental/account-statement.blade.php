@@ -20,6 +20,7 @@ Phone: +94713525253
         th { background: #e9eff6; }
         .amount { text-align: right; font-variant-numeric: tabular-nums; }
         .balance { background: #eff6f5; font-weight: bold; }
+        .subtotal { background: #f3f6fa; font-weight: bold; }
         .detail { color: #42556a; }
         .issued { float: right; }
         p { color: #42556a; }
@@ -38,18 +39,20 @@ Phone: +94713525253
             <div>Period {{ $header['duration'] }}</div>
             <h2>{{ $table['title'] }}</h2>
             @if ($table['rows'])
+                @php($combined = ($header['group_by'] ?? null) === 'owner')
+                @php($widths = $combined ? [12, 16, 13, 28, 15, 16] : [11, 14, 24, 9, 13, 14, 15])
                 <table>
                     <thead>
                         <tr>
                             @foreach ($table['columns'] as $column)
-                                <th scope="col" style="width: {{ [11, 14, 24, 9, 13, 14, 15][$loop->index] }}%"
+                                <th scope="col" style="width: {{ $widths[$loop->index] }}%"
                                     @class(['amount' => $table['numeric'][$loop->index]])>{{ $column }}</th>
                             @endforeach
                         </tr>
                     </thead>
                     <tbody>
                         @foreach ($table['rows'] as $row)
-                            <tr @class(['balance' => $loop->first || $loop->last, 'detail' => $row[0] === ''])>
+                            <tr @class(['balance' => $loop->first || $loop->last, 'detail' => ! $combined && $row[0] === '', 'subtotal' => $combined && $row[0] === ''])>
                                 @foreach ($row as $cell)
                                     <td @class(['amount' => $table['numeric'][$loop->index]])>{{ $cell }}</td>
                                 @endforeach
