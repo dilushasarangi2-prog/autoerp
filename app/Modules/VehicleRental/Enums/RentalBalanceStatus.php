@@ -9,8 +9,9 @@ declare(strict_types=1);
 
 namespace Modules\VehicleRental\Enums;
 
-enum OwnerBalanceStatus: string
+enum RentalBalanceStatus: string
 {
+    case Receivable = 'Receivable';
     case Payable = 'Payable';
     case Credit = 'Net credit';
     case Settled = 'Settled';

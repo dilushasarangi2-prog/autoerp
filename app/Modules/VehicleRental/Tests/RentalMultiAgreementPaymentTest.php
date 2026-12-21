@@ -68,7 +68,7 @@ final class RentalMultiAgreementPaymentTest extends TestCase
             TenantFeature::PAYMENT,
         ]);
 
-        $this->withTenantExecutionContext($context->tenantId, function () use ($context, $customerData): void {
+        [$agr1, $agr2, $inv1, $inv2] = $this->withTenantExecutionContext($context->tenantId, function () use ($context, $customerData): array {
             FinancePostingFixture::seedRentalInvoiceProfiles($context->tenantId, $context->organizationUnitId);
             FinancePostingFixture::seedRentalDepositProfile($context->tenantId, $context->organizationUnitId);
             FinancePostingFixture::seedCustomerPaymentProfiles($context->tenantId, $context->organizationUnitId);
@@ -236,7 +236,22 @@ final class RentalMultiAgreementPaymentTest extends TestCase
             $this->assertSame('30000.000000', (string) $updatedPayment->allocated_amount);
             $this->assertSame('0.000000', (string) $updatedPayment->unapplied_amount);
             $this->assertSame('0.000000', (string) $inv3->fresh('balance')->balance->remaining_amount);
+
+            return [$agr1, $agr2, $inv1, $inv2];
         });
+
+        $endpoint = $this->rentalRoot.'/reports/customer-accounts';
+        $period = '?start_date=2026-09-01&end_date=2026-09-05&customer_id='.$customerData['party_id'];
+        $this->getJson($endpoint.$period.'&report_type=balance_review&balance_status=Settled')->assertOk()
+            ->assertJsonPath('pagination.total', 2)->assertJsonPath('tables.0.rows.0.3', '0.00');
+        $this->getJson($endpoint.$period.'&report_type=customer_copy&agreement_id='.$agr1->id)->assertOk()
+            ->assertJsonPath('pagination.total', 1)
+            ->assertSee([$agr1->reference, $inv1->invoice_number, '-10,000.00'])
+            ->assertJsonPath('tables.0.rows.4.2', 'Closing balance / Settled')
+            ->assertDontSee([$agr2->reference, $inv2->invoice_number, '30,000.00', 'MULTI-TX-001']);
+        $this->get($endpoint.'/export/print'.$period.'&report_type=customer_copy&page=2')
+            ->assertOk()->assertSee([$agr1->reference, $agr2->reference, '-10,000.00', '-15,000.00'])
+            ->assertDontSee(['30,000.00', 'MULTI-TX-001']);
     }
 
     public function test_multi_agreement_owner_disbursement(): void

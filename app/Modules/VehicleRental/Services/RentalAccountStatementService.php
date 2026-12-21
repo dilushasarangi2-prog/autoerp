@@ -20,10 +20,11 @@ use Modules\Invoice\Enums\InvoiceType;
 use Modules\Tenant\Models\TenantModel;
 use Modules\VehicleRental\Data\AgreementContext;
 use Modules\VehicleRental\Enums\AgreementKind;
-use Modules\VehicleRental\Enums\OwnerBalanceStatus;
+use Modules\VehicleRental\Enums\CustomerReportType;
 use Modules\VehicleRental\Enums\OwnerReportType;
+use Modules\VehicleRental\Enums\RentalBalanceStatus;
 
-final class OwnerAccountStatementService
+final class RentalAccountStatementService
 {
     public const EXPORT_LIMIT = 5000;
 
@@ -36,26 +37,32 @@ final class OwnerAccountStatementService
         private readonly DecimalMath $math,
     ) {}
 
-    public function generate(AgreementContext $context, array $params, OwnerReportType $type, bool $export = false): array
+    public function generate(AgreementContext $context, array $params, OwnerReportType|CustomerReportType $type, bool $export = false): array
     {
+        $this->authorization->assertReport($context);
         $start = $params['start_date'];
         $end = $params['end_date'];
-        $supplierId = isset($params['supplier_id']) ? (int) $params['supplier_id'] : null;
-        $agreementId = isset($params['owner_agreement_id']) ? (int) $params['owner_agreement_id'] : null;
+        $customer = $type instanceof CustomerReportType;
+        $partyKey = $customer ? 'customer_id' : 'supplier_id';
+        $agreementKey = $customer ? 'agreement_id' : 'owner_agreement_id';
+        $partyId = isset($params[$partyKey]) ? (int) $params[$partyKey] : null;
+        $agreementId = isset($params[$agreementKey]) ? (int) $params[$agreementKey] : null;
         $vehicleId = isset($params['vehicle_id']) ? (int) $params['vehicle_id'] : null;
-        $copy = $type === OwnerReportType::OwnerCopy;
-        $review = $type === OwnerReportType::BalanceReview;
+        $copy = $type === OwnerReportType::OwnerCopy || $type === CustomerReportType::Statement;
+        $review = $type === OwnerReportType::BalanceReview || $type === CustomerReportType::BalanceReview;
         if ($copy) {
-            $this->authorization->assert($context, AgreementKind::Owner, false);
-            if (! $supplierId) {
-                throw ValidationException::withMessages(['supplier_id' => 'Select one owner to generate a statement.']);
+            $this->authorization->assert($context, $customer ? AgreementKind::Customer : AgreementKind::Owner, false);
+            if ($partyId === null || $partyId < 1) {
+                throw ValidationException::withMessages([$partyKey => $customer
+                    ? 'Select one customer to generate a statement.'
+                    : 'Select one owner to generate a statement.']);
             }
         }
-        $byVehicle = $type !== OwnerReportType::OwnerStatement;
+        $byVehicle = ! $customer && $type !== OwnerReportType::OwnerStatement;
         $query = $this->documents->posted($context, includeReversed: true)
-            ->where('direction', InvoiceDirection::Inbound)
+            ->where('direction', $customer ? InvoiceDirection::Outbound : InvoiceDirection::Inbound)
             ->where('invoice_date', '<', CarbonImmutable::parse($end)->addDay()->toDateString())
-            ->when($supplierId !== null, fn (Builder $bills) => $bills->where('party_id', $supplierId));
+            ->when($partyId !== null, fn (Builder $bills) => $bills->where('party_id', $partyId));
 
         $groups = $documents = $payments = $allocations = $lines = $adjustments = $issues = [];
         foreach ($this->documents->rows($context, $query, settlementPeriod: [null, $end], withStatementEvidence: true) as $bill) {
@@ -67,16 +74,26 @@ final class OwnerAccountStatementService
             }
 
             $date = $bill['posting_date'] ?? $bill['invoice_date'];
-            $key = implode('|', [$bill['party_id'], $bill['currency_code'], $byVehicle ? ($vehicle['id'] ?? 'unresolved') : 'all']);
-            $ownerCode = $bill['party_code'];
-            $ownerName = $bill['party_name'];
+            // A customer invoice may cover several vehicles. Keep the whole document on one agreement.
+            $accountId = match (true) {
+                $customer => $agreement['id'] ?? 'unresolved',
+                $byVehicle => $vehicle['id'] ?? 'unresolved',
+                default => 'all',
+            };
+            $key = implode('|', [$bill['party_id'], $bill['currency_code'], $accountId]);
+            $code = $bill['party_code'];
+            $name = $bill['party_name'];
+            $label = $code && $code !== $name ? $code.' - '.$name : $name;
             $identity = [
-                'owner_name' => $ownerName,
-                'owner_code' => $ownerCode,
-                'owner_label' => $ownerCode && $ownerCode !== $ownerName ? $ownerCode.' - '.$ownerName : $ownerName,
                 'currency_code' => $bill['currency_code'],
                 'precision' => $bill['precision'],
             ];
+            if ($customer) {
+                $identity['customer_label'] = $label;
+                $identity['agreement_reference'] = isset($agreement['id']) ? $agreement['reference'] : 'Agreement unresolved';
+            } else {
+                $identity += ['owner_name' => $name, 'owner_code' => $code, 'owner_label' => $label];
+            }
             $billIdentity = $identity + [
                 'vehicle_number' => $vehicle['registration_number'] ?? null,
                 'agreement_reference' => $agreement['reference'] ?? null,
@@ -95,7 +112,7 @@ final class OwnerAccountStatementService
                 'has_activity' => false,
             ];
             $group = &$groups[$key];
-            if (($copy || $review) && $agreementId !== null) {
+            if (! $customer && ($copy || $review) && $agreementId !== null) {
                 $group['agreement_filter'] = $agreement['reference'];
             }
             $amount = $bill['document_total'];
@@ -110,7 +127,11 @@ final class OwnerAccountStatementService
                     'supply_period' => implode(' to ', array_filter([$bill['period_start'], $bill['period_end']])),
                 ];
                 if ($copy) {
-                    $group['entries'][] = $entry + ['lines' => $bill['statement_lines'], 'adjustments' => $bill['statement_adjustments']];
+                    $group['entries'][] = $entry + [
+                        'due_date' => $bill['due_date'],
+                        'lines' => $bill['statement_lines'],
+                        'adjustments' => $bill['statement_adjustments'],
+                    ];
                 } else {
                     $documents[] = $entry;
                     foreach ($bill['statement_lines'] as $line) {
@@ -157,10 +178,12 @@ final class OwnerAccountStatementService
                 }
 
                 if ($copy) {
+                    $receipt = $customer ? 'Receipt applied' : 'Settlement';
+                    $reversal = $customer ? 'Receipt allocation reversed' : 'Settlement reversal';
                     $group['entries'][] = [
                         'date' => $settlementDate,
                         'invoice_number' => $settlement['reference'],
-                        'activity' => ($settlement['activity'] === 'Allocation' ? 'Settlement' : 'Settlement reversal').' / '.$bill['invoice_number'],
+                        'activity' => ($settlement['activity'] === 'Allocation' ? $receipt : $reversal).' / '.$bill['invoice_number'],
                         'amount' => $movement,
                     ];
 
@@ -186,6 +209,8 @@ final class OwnerAccountStatementService
         $header = [
             'company_name' => TenantModel::query()->find($context->tenantId)?->name ?? config('app.name', 'AutoERP'),
             'report_title' => match ($type) {
+                CustomerReportType::BalanceReview => 'Customer Balance Review',
+                CustomerReportType::Statement => 'Customer Statement by Agreement',
                 OwnerReportType::BalanceReview => 'Owner Balance Review',
                 OwnerReportType::OwnerCopy => 'Statement of Accounts by Vehicle',
                 OwnerReportType::VehicleStatement => 'Owner Statement of Accounts by Vehicle',
@@ -197,7 +222,7 @@ final class OwnerAccountStatementService
             'end_date' => $end,
             'report_date' => $this->calendar->today($context)->toDateString(),
         ];
-        $balances = $this->balances($groups, $review ? ($params['balance_status'] ?? null) : null);
+        $balances = $this->balances($groups, $customer, $review ? ($params['balance_status'] ?? null) : null);
         if ($review || $copy) {
             return $this->accountPage($header, $balances, $params, $copy, $export);
         }
@@ -214,7 +239,7 @@ final class OwnerAccountStatementService
         ];
     }
 
-    private function balances(array $groups, ?string $filter): Collection
+    private function balances(array $groups, bool $customer, ?string $filter): Collection
     {
         $balances = [];
         foreach ($groups as $group) {
@@ -224,10 +249,10 @@ final class OwnerAccountStatementService
             }
             $group['opening'] = $group['opening_complete'] ? $group['opening'] : null;
             $status = match (true) {
-                ! $group['closing_complete'] => OwnerBalanceStatus::Review,
-                $this->math->isPositive($closing) => OwnerBalanceStatus::Payable,
-                $this->math->isNegative($closing) => OwnerBalanceStatus::Credit,
-                default => OwnerBalanceStatus::Settled,
+                ! $group['closing_complete'] => RentalBalanceStatus::Review,
+                $this->math->isPositive($closing) => $customer ? RentalBalanceStatus::Receivable : RentalBalanceStatus::Payable,
+                $this->math->isNegative($closing) => RentalBalanceStatus::Credit,
+                default => RentalBalanceStatus::Settled,
             };
             if ($filter !== null && $status->value !== $filter) {
                 continue;
@@ -238,7 +263,11 @@ final class OwnerAccountStatementService
             ];
         }
 
-        return collect($balances)->sortBy(['owner_name', 'vehicle_number', 'currency_code'])->values();
+        $order = $customer
+            ? ['customer_label', 'agreement_reference', 'currency_code']
+            : ['owner_name', 'vehicle_number', 'currency_code'];
+
+        return collect($balances)->sortBy($order)->values();
     }
 
     private function accountPage(array $header, Collection $balances, array $params, bool $copy, bool $export): array
@@ -262,13 +291,15 @@ final class OwnerAccountStatementService
     private function reviewTotals(Collection $balances): array
     {
         return $balances->groupBy('currency_code')->sortKeys()->map(function (Collection $accounts): array {
+            $due = $accounts->whereIn('status', [RentalBalanceStatus::Payable->value, RentalBalanceStatus::Receivable->value]);
+
             return [
                 'currency_code' => $accounts->first()['currency_code'],
                 'precision' => $accounts->first()['precision'],
                 'accounts' => $accounts->count(),
                 'pending' => $accounts->whereNull('closing')->count(),
-                'payable' => $this->math->sum($accounts->where('status', OwnerBalanceStatus::Payable->value)->pluck('closing')),
-                'credit' => $this->math->sum($accounts->where('status', OwnerBalanceStatus::Credit->value)->pluck('closing')),
+                'due' => $this->math->sum($due->pluck('closing')),
+                'credit' => $this->math->sum($accounts->where('status', RentalBalanceStatus::Credit->value)->pluck('closing')),
             ];
         })->values()->all();
     }

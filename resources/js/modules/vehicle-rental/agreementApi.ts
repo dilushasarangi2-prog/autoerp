@@ -28,22 +28,18 @@ export const listAgreements = (kind: AgreementKind, page: number, signal?: Abort
     }).then(r => r.data);
 export const getAgreement = (kind: AgreementKind, id: number, signal?: AbortSignal) =>
     apiClient.get<ApiResource<Agreement>>(`${url(kind)}/${id}`, { signal }).then(r => r.data.data);
-export const searchCustomerAgreements = async (params: LookupLoadParams): Promise<LookupResult<NamedResource>> => {
-    const result = await requestLookup<Agreement>(url(AgreementKind.Customer), params);
-    return mapLookupResult(result, ag => ({
-        id: ag.id,
-        name: `${ag.reference} — ${ag.party.name}`,
-    }));
-};
-export type OwnerAgreementOption = NamedResource & { party: NamedResource };
-export const searchOwnerAgreements = async (params: LookupLoadParams): Promise<LookupResult<OwnerAgreementOption>> => {
-    const result = await requestLookup<Agreement>(url(AgreementKind.Owner), params);
+export type AgreementOption = NamedResource & { party: NamedResource };
+
+const agreementLookup = (kind: AgreementKind) => async (params: LookupLoadParams): Promise<LookupResult<AgreementOption>> => {
+    const result = await requestLookup<Agreement>(url(kind), params);
     return mapLookupResult(result, ag => ({
         id: ag.id,
         party: ag.party,
         name: `${ag.reference} — ${ag.party.name}`,
     }));
 };
+export const searchCustomerAgreements = agreementLookup(AgreementKind.Customer);
+export const searchOwnerAgreements = agreementLookup(AgreementKind.Owner);
 export const saveAgreement = (kind: AgreementKind, payload: AgreementPayload, id?: number) =>
     (id ? apiClient.put<ApiResource<Agreement>>(`${url(kind)}/${id}`, payload) : apiClient.post<ApiResource<Agreement>>(url(kind), payload)).then(r => r.data.data);
 export const createAgreementSuccessor = (kind: AgreementKind, record: Agreement, payload: AgreementSuccessorPayload) =>

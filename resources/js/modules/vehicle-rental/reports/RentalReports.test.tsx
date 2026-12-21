@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import FleetUtilizationReportPage from './FleetUtilizationReportPage';
+import CustomerAccountReportPage from './CustomerAccountReportPage';
 import OwnerDisbursementReportPage from './OwnerDisbursementReportPage';
 import LesseeOutstandingReportPage from './LesseeOutstandingReportPage';
 import RentalIncidentReportPage from './RentalIncidentReportPage';
@@ -20,6 +21,10 @@ import * as rentalReportsApi from '../rentalReportsApi';
 
 vi.mock('../agreementApi', async importOriginal => ({
     ...await importOriginal<typeof import('../agreementApi')>(),
+    searchCustomerAgreements: async () => ({
+        data: [{ id: 72, name: 'CA-72 - Example Customer', party: { id: 12, name: 'Example Customer' } }],
+        meta: { current_page: 1, last_page: 1, total: 1 },
+    }),
     searchOwnerAgreements: async () => ({
         data: [{ id: 32, name: 'AG-32 - Sample Lessor', party: { id: 4, name: 'Sample Lessor' } }],
         meta: { current_page: 1, last_page: 1, total: 1 },
@@ -29,6 +34,7 @@ vi.mock('../agreementApi', async importOriginal => ({
 vi.mock('../rentalReportsApi', async importOriginal => ({
     ...await importOriginal<typeof rentalReportsApi>(),
     fetchFleetUtilizationReport: vi.fn(),
+    fetchCustomerAccountReport: vi.fn(),
     fetchOwnerDisbursementReport: vi.fn(),
     fetchLesseeOutstandingReport: vi.fn(),
     fetchRentalIncidentReport: vi.fn(),
@@ -43,7 +49,7 @@ vi.mock('../rentalReportsApi', async importOriginal => ({
 }));
 
 vi.mock('@/modules/auth/AuthProvider', () => ({
-    useAuth: () => ({ roles: [], permissions: ['vehicle-rental.vehicle-use.view', 'vehicle-rental.owner-agreements.view'], permissionsLoaded: true }),
+    useAuth: () => ({ roles: [], permissions: ['vehicle-rental.vehicle-use.view', 'vehicle-rental.owner-agreements.view', 'vehicle-rental.customer-agreements.view'], permissionsLoaded: true }),
 }));
 
 const mockFleetData: rentalReportsApi.FleetUtilizationReportData = {
@@ -173,6 +179,10 @@ describe('Rental Reports Suite UI/UX Standards', () => {
         vi.clearAllMocks();
         vi.mocked(rentalReportsApi.fetchFleetUtilizationReport).mockResolvedValue(mockFleetData);
         vi.mocked(rentalReportsApi.fetchOwnerDisbursementReport).mockResolvedValue(mockDisbursementData);
+        vi.mocked(rentalReportsApi.fetchCustomerAccountReport).mockResolvedValue({
+            header: mockFleetData.header, description: 'Applied receipts', tables: [],
+            pagination: { page: 1, per_page: 1, total: 2 },
+        });
         vi.mocked(rentalReportsApi.fetchLesseeOutstandingReport).mockResolvedValue(mockAgingData);
         vi.mocked(rentalReportsApi.fetchVehicleRevenueLicenseReport).mockResolvedValue(mockLicenseData);
     });
@@ -219,6 +229,49 @@ describe('Rental Reports Suite UI/UX Standards', () => {
         await waitFor(() => expect(rentalReportsApi.exportRentalReport).toHaveBeenCalledWith(
             'work/return-schedule', expect.objectContaining({ include_earlier: 0 }), 'pdf', null, expect.stringMatching(/^return-schedule-.*\.pdf$/),
         ));
+    });
+
+    it('uses the selected agreement customer, exports all matching pages and blocks stale copies', async () => {
+        render(<CustomerAccountReportPage mode="customer_copy" />, { wrapper: MemoryRouter });
+        const generate = screen.getByRole('button', { name: 'Generate Report' });
+        expect(generate).toBeDisabled();
+        expect(rentalReportsApi.fetchCustomerAccountReport).not.toHaveBeenCalled();
+        expect(screen.queryByLabelText('Closing status')).not.toBeInTheDocument();
+        const agreement = screen.getByRole('combobox', { name: /Customer agreement/ });
+        fireEvent.focus(agreement);
+        fireEvent.change(agreement, { target: { value: 'CA-72' } });
+        const option = await screen.findByRole('option', { name: /CA-72/ });
+        await act(async () => { fireEvent.click(option); });
+        fireEvent.click(generate);
+        fireEvent.click(await screen.findByRole('button', { name: 'Next' }));
+        const download = await screen.findByRole('button', { name: 'Download PDF' });
+        const params = { report_type: 'customer_copy', customer_id: 12, agreement_id: 72 };
+        expect(rentalReportsApi.fetchCustomerAccountReport).toHaveBeenLastCalledWith(
+            expect.objectContaining({ ...params, page: 2 }), expect.any(AbortSignal),
+        );
+        fireEvent.click(download);
+        await waitFor(() => expect(download).toBeEnabled());
+        expect(rentalReportsApi.exportRentalReport).toHaveBeenCalledWith(
+            'customer-accounts', expect.objectContaining(params), 'pdf', null, expect.stringMatching(/^customer-statement-/),
+        );
+        expect(vi.mocked(rentalReportsApi.exportRentalReport).mock.calls[0][1]).not.toHaveProperty('page');
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Clear Customer agreement' })); });
+        expect(download).toBeDisabled();
+        expect(generate).toBeDisabled();
+    });
+
+    it('filters the customer review by receivable status and period', async () => {
+        render(<CustomerAccountReportPage mode="balance_review" />, { wrapper: MemoryRouter });
+        const download = await screen.findByRole('button', { name: 'Download PDF' });
+        expect(screen.queryByRole('option', { name: 'Payable' })).not.toBeInTheDocument();
+        fireEvent.change(screen.getByLabelText('Closing status'), { target: { value: 'Receivable' } });
+        fireEvent.change(screen.getByLabelText(/Period from/), { target: { value: '2026-01-01' } });
+        expect(download).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Generate Report' }));
+        await screen.findByRole('button', { name: 'Download PDF' });
+        expect(rentalReportsApi.fetchCustomerAccountReport).toHaveBeenLastCalledWith(expect.objectContaining({
+            start_date: '2026-01-01', report_type: 'balance_review', balance_status: 'Receivable',
+        }), expect.any(AbortSignal));
     });
 
     it('requires a selected owner and exports only the applied agreement', async () => {

@@ -92,6 +92,19 @@ export default function RentalReportsPage() {
             category: 'Commercial Revenue & Receivables',
             description: 'Customer rental billing, lease cycles, extra usage revenue, and customer aging analysis.',
             reports: [
+                {
+                    title: 'Customer Balance Review',
+                    description: 'Check rental receivables, credits, settled agreements and balances that need reconciliation.',
+                    to: '/vehicle-rental/reports/customer-balances',
+                    badge: 'Staff',
+                },
+                {
+                    title: 'Customer Statement by Agreement',
+                    description: 'Prepare an itemized statement for one customer with invoices, due dates, credits, applied receipts and closing balances.',
+                    to: '/vehicle-rental/reports/customer-statement',
+                    permission: agreementPermissions.customer.view,
+                    badge: 'Customer copy',
+                },
                 workReportCard('customer-renewals'),
                 workReportCard('customer-billing-cycles'),
                 workReportCard('security-deposits'),

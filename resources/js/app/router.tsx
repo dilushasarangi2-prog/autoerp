@@ -129,6 +129,7 @@ const VehicleRevenueLicenseReportPage = lazy(() => import("@/modules/vehicle-ren
 const RentalReconciliationReportPage = lazy(() => import("@/modules/vehicle-rental/reports/RentalReconciliationReportPage"));
 const RentalRevenueReportPage = lazy(() => import("@/modules/vehicle-rental/reports/RentalRevenueReportPage"));
 const LesseeOutstandingReportPage = lazy(() => import("@/modules/vehicle-rental/reports/LesseeOutstandingReportPage"));
+const CustomerAccountReportPage = lazy(() => import("@/modules/vehicle-rental/reports/CustomerAccountReportPage"));
 const OwnerDisbursementReportPage = lazy(() => import("@/modules/vehicle-rental/reports/OwnerDisbursementReportPage"));
 const VehicleProfitabilityReportPage = lazy(() => import("@/modules/vehicle-rental/reports/VehicleProfitabilityReportPage"));
 const RentalIncidentReportPage = lazy(() => import("@/modules/vehicle-rental/reports/RentalIncidentReportPage"));
@@ -1197,6 +1198,8 @@ const appRouter = createBrowserRouter(
                         <Route path="/vehicle-rental/reports/reconciliation" element={<PermissionRoute permission={RENTAL_REPORTS_PERMISSION}><RentalReconciliationReportPage /></PermissionRoute>} />
                         <Route path="/vehicle-rental/reports/rental-revenue" element={<PermissionRoute permission={RENTAL_REPORTS_PERMISSION}><RentalRevenueReportPage /></PermissionRoute>} />
                         <Route path="/vehicle-rental/reports/lessee-outstanding" element={<PermissionRoute permission={RENTAL_REPORTS_PERMISSION}><LesseeOutstandingReportPage /></PermissionRoute>} />
+                        <Route path="/vehicle-rental/reports/customer-balances" element={<PermissionRoute permission={RENTAL_REPORTS_PERMISSION}><CustomerAccountReportPage key="review" mode="balance_review" /></PermissionRoute>} />
+                        <Route path="/vehicle-rental/reports/customer-statement" element={<PermissionRoute permission={RENTAL_REPORTS_PERMISSION}><PermissionRoute permission={agreementPermissions.customer.view}><CustomerAccountReportPage key="copy" mode="customer_copy" /></PermissionRoute></PermissionRoute>} />
                         <Route path="/vehicle-rental/reports/owner-disbursements" element={<PermissionRoute permission={RENTAL_REPORTS_PERMISSION}><OwnerDisbursementReportPage /></PermissionRoute>} />
                         <Route path="/vehicle-rental/reports/owner-balances" element={<PermissionRoute permission={RENTAL_REPORTS_PERMISSION}><OwnerDisbursementReportPage key="review" mode="balance_review" /></PermissionRoute>} />
                         <Route path="/vehicle-rental/reports/owner-statement" element={<PermissionRoute permission={RENTAL_REPORTS_PERMISSION}><PermissionRoute permission={agreementPermissions.owner.view}><OwnerDisbursementReportPage key="copy" mode="owner_copy" /></PermissionRoute></PermissionRoute>} />

@@ -115,11 +115,19 @@ export interface RentalRevenueReportParams extends RentalPeriodFilters {
     report_type: 'summary' | 'invoice_listing';
 }
 
-export enum OwnerBalanceStatus {
+export enum RentalBalanceStatus {
+    Receivable = 'Receivable',
     Payable = 'Payable',
     Credit = 'Net credit',
     Settled = 'Settled',
     Review = 'Needs reconciliation',
+}
+
+export interface CustomerAccountReportParams extends RentalPeriodFilters {
+    customer_id?: number;
+    agreement_id?: number;
+    report_type: 'balance_review' | 'customer_copy';
+    balance_status?: RentalBalanceStatus;
 }
 
 export interface OwnerDisbursementReportParams extends RentalPeriodFilters {
@@ -127,7 +135,7 @@ export interface OwnerDisbursementReportParams extends RentalPeriodFilters {
     owner_agreement_id?: number;
     vehicle_id?: number;
     report_type: 'summary' | 'wht_ledger' | 'statement_detail_1' | 'statement_detail_2' | 'owner_statement' | 'vehicle_statement' | 'balance_review' | 'owner_copy';
-    balance_status?: OwnerBalanceStatus;
+    balance_status?: RentalBalanceStatus;
 }
 
 export interface VehicleProfitabilityReportParams extends RentalPeriodFilters {
@@ -144,6 +152,9 @@ export type OwnerDisbursementReportData = RentalFinancialReportData;
 
 export const fetchRentalRevenueReport = (params: RentalRevenueReportParams, signal?: AbortSignal) =>
     apiClient.get<RentalFinancialReportData>('/api/v1/vehicle-rental/reports/rental-revenue', { params, signal }).then(r => r.data);
+
+export const fetchCustomerAccountReport = (params: CustomerAccountReportParams, signal?: AbortSignal) =>
+    apiClient.get<RentalFinancialReportData>('/api/v1/vehicle-rental/reports/customer-accounts', { params, signal }).then(r => r.data);
 
 export const fetchOwnerDisbursementReport = (params: OwnerDisbursementReportParams, signal?: AbortSignal) =>
     apiClient.get<RentalFinancialReportData>('/api/v1/vehicle-rental/reports/owner-disbursements', { params, signal }).then(r => r.data);

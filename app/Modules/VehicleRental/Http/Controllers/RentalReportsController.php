@@ -16,8 +16,10 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Modules\Vehicle\Enums\VehicleDocumentType;
+use Modules\VehicleRental\Enums\CustomerReportType;
 use Modules\VehicleRental\Enums\OwnerReportType;
 use Modules\VehicleRental\Enums\RentalWorkReport;
+use Modules\VehicleRental\Http\Requests\CustomerAccountReportRequest;
 use Modules\VehicleRental\Http\Requests\FleetUtilizationReportRequest;
 use Modules\VehicleRental\Http\Requests\LesseeOutstandingReportRequest;
 use Modules\VehicleRental\Http\Requests\OwnerDisbursementReportRequest;
@@ -30,6 +32,7 @@ use Modules\VehicleRental\Http\Requests\VehicleRevenueLicenseReportRequest;
 use Modules\VehicleRental\Services\FleetUtilizationReportService;
 use Modules\VehicleRental\Services\LesseeOutstandingReportService;
 use Modules\VehicleRental\Services\OwnerDisbursementReportService;
+use Modules\VehicleRental\Services\RentalAccountStatementService;
 use Modules\VehicleRental\Services\RentalFinancialReportTables;
 use Modules\VehicleRental\Services\RentalIncidentReportService;
 use Modules\VehicleRental\Services\RentalReconciliationReportService;
@@ -46,6 +49,7 @@ final class RentalReportsController
         private readonly VehicleRevenueLicenseReportService $revenueLicenseService,
         private readonly RentalRevenueReportService $rentalRevenueService,
         private readonly LesseeOutstandingReportService $lesseeOutstandingService,
+        private readonly RentalAccountStatementService $statements,
         private readonly OwnerDisbursementReportService $ownerDisbursementService,
         private readonly VehicleProfitabilityReportService $vehicleProfitabilityService,
         private readonly RentalIncidentReportService $incidentReportService,
@@ -156,6 +160,26 @@ final class RentalReportsController
         return $this->respondExport('reports.vehicle-rental.lessee-outstanding', 'lessee-outstanding', $data, $format, $request, 'portrait');
     }
 
+    public function customerAccounts(CustomerAccountReportRequest $request): JsonResponse
+    {
+        $data = $this->statements->generate($request->context(), $request->validated(), $request->enum('report_type', CustomerReportType::class));
+
+        return response()->json($this->tables->customer($data));
+    }
+
+    public function exportCustomerAccounts(CustomerAccountReportRequest $request, string $format): Response
+    {
+        $type = $request->enum('report_type', CustomerReportType::class);
+        $data = $this->statements->generate($request->context(), $request->validated(), $type, export: true);
+        $copy = $type === CustomerReportType::Statement;
+
+        return $this->respondExport(
+            $copy ? 'reports.vehicle-rental.account-statement' : 'reports.vehicle-rental.financial-report',
+            $copy ? 'customer-statement' : 'customer-balances',
+            $this->tables->customer($data), $format, $request, $copy ? 'portrait' : 'landscape',
+        );
+    }
+
     public function ownerDisbursements(OwnerDisbursementReportRequest $request): JsonResponse
     {
         $data = $this->ownerDisbursementService->generate(
@@ -178,7 +202,7 @@ final class RentalReportsController
         $statement = $type->isStatement();
         $filename = $statement ? str_replace('_', '-', $data['header']['report_type']) : 'owner-disbursement';
 
-        $view = $type === OwnerReportType::OwnerCopy ? 'reports.vehicle-rental.owner-copy' : 'reports.vehicle-rental.financial-report';
+        $view = $type === OwnerReportType::OwnerCopy ? 'reports.vehicle-rental.account-statement' : 'reports.vehicle-rental.financial-report';
         $portrait = $statement && $type !== OwnerReportType::BalanceReview;
 
         return $this->respondExport($view, $filename, $this->tables->owner($data), $format, $request, $portrait ? 'portrait' : 'landscape');

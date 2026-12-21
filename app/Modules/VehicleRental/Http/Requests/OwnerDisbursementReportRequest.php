@@ -17,8 +17,8 @@ use Illuminate\Validation\ValidationException;
 use Modules\Core\Http\Requests\TenantScopedRequest;
 use Modules\VehicleRental\Constants\AgreementFields;
 use Modules\VehicleRental\Data\AgreementContext;
-use Modules\VehicleRental\Enums\OwnerBalanceStatus;
 use Modules\VehicleRental\Enums\OwnerReportType;
+use Modules\VehicleRental\Enums\RentalBalanceStatus;
 
 final class OwnerDisbursementReportRequest extends TenantScopedRequest
 {
@@ -46,7 +46,7 @@ final class OwnerDisbursementReportRequest extends TenantScopedRequest
             'supplier_id' => ['required_if:report_type,'.OwnerReportType::OwnerCopy->value, 'nullable', 'integer', 'min:1'],
             'owner_agreement_id' => ['nullable', 'integer', 'min:1'],
             'vehicle_id' => ['nullable', 'integer', 'min:1'],
-            'balance_status' => ['nullable', 'prohibited_unless:report_type,'.OwnerReportType::BalanceReview->value, Rule::enum(OwnerBalanceStatus::class)],
+            'balance_status' => ['nullable', 'prohibited_unless:report_type,'.OwnerReportType::BalanceReview->value, Rule::enum(RentalBalanceStatus::class)->except(RentalBalanceStatus::Receivable)],
             'page' => ['nullable', 'integer', 'min:1'],
             'wht_rate' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'report_type' => ['nullable', Rule::enum(OwnerReportType::class)],

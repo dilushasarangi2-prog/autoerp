@@ -26,11 +26,15 @@ final class OwnerDisbursementReportService
         private readonly RentalReportDocuments $documents,
         private readonly RentalCalendar $calendar,
         private readonly DecimalMath $math,
-        private readonly OwnerAccountStatementService $statements,
+        private readonly RentalAccountStatementService $statements,
     ) {}
 
     public function generate(AgreementContext $context, array $params, bool $export = false): array
     {
+        $type = OwnerReportType::from($params['report_type'] ?? OwnerReportType::Summary->value);
+        if ($type->isStatement()) {
+            return $this->statements->generate($context, $params, $type, $export);
+        }
         $this->authorization->assertReport($context);
 
         $start = $params['start_date'];
@@ -38,10 +42,6 @@ final class OwnerDisbursementReportService
         $supplierId = isset($params['supplier_id']) ? (int) $params['supplier_id'] : null;
         $agreementId = isset($params['owner_agreement_id']) ? (int) $params['owner_agreement_id'] : null;
         $vehicleId = isset($params['vehicle_id']) ? (int) $params['vehicle_id'] : null;
-        $type = OwnerReportType::from($params['report_type'] ?? OwnerReportType::Summary->value);
-        if ($type->isStatement()) {
-            return $this->statements->generate($context, $params, $type, $export);
-        }
         $paymentsInPeriod = $this->documents->settlementActivity($context, $start, $end)->select('invoice_id');
 
         $query = $this->documents->posted($context, includeReversed: true)->where('direction', InvoiceDirection::Inbound)

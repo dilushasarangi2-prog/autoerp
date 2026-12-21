@@ -39,6 +39,8 @@ describe('RentalReportsPage', () => {
 
         // 2. Commercial Revenue & Receivables
         expect(screen.getByText('Commercial Revenue & Receivables')).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: /Customer Balance Review/ })).toHaveAttribute('href', '/vehicle-rental/reports/customer-balances');
+        expect(screen.getByRole('link', { name: /Customer Statement by Agreement/ })).toHaveAttribute('href', '/vehicle-rental/reports/customer-statement');
         expect(screen.getByText('Rental Revenue & Commercial Billing Summary')).toBeInTheDocument();
         expect(screen.getByText("Lessee's Outstanding Age Analysis")).toBeInTheDocument();
         expect(screen.getByText('Customer Agreements & Base Rent Billing')).toBeInTheDocument();
@@ -64,6 +66,8 @@ describe('RentalReportsPage', () => {
         render(<MemoryRouter><RentalReportsPage /></MemoryRouter>);
 
         expect(screen.getByRole('link', { name: /Rental Revenue/ })).toHaveAttribute('href', '/vehicle-rental/reports/rental-revenue');
+        expect(screen.getByRole('link', { name: /Customer Balance Review/ })).toBeInTheDocument();
+        expect(screen.queryByRole('link', { name: /Customer Statement by Agreement/ })).not.toBeInTheDocument();
         expect(screen.getByRole('link', { name: /Owner Balance Review/ })).toBeInTheDocument();
         expect(screen.queryByRole('link', { name: /Owner Statement by Vehicle/ })).not.toBeInTheDocument();
         expect(screen.queryByRole('link', { name: /Open Running Chart Sheet/ })).not.toBeInTheDocument();

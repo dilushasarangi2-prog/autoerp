@@ -64,7 +64,7 @@ beforeEach(() => {
         meta: { current_page: 1, last_page: 1, per_page: 15, total: 1, from: 1, to: 1 },
     });
     vi.mocked(agreementApi.searchCustomerAgreements).mockResolvedValue({
-        data: [{ id: 44, name: 'CA-2026-0044 — Metro Logistics' }],
+        data: [{ id: 44, name: 'CA-2026-0044 — Metro Logistics', party: { id: 12, name: 'Metro Logistics' } }],
     });
 });
 

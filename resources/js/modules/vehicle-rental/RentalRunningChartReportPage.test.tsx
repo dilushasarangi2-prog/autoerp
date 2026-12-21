@@ -91,7 +91,7 @@ describe('RentalRunningChartReportPage', () => {
         vi.clearAllMocks();
         vi.mocked(runningChartApi.fetchRunningChartReport).mockResolvedValue(mockReportData);
         vi.mocked(agreementApi.searchCustomerAgreements).mockResolvedValue({
-            data: [{ id: 1, name: 'CA-TEST-001 — Lanka Industrial Corp' }],
+            data: [{ id: 1, name: 'CA-TEST-001 — Lanka Industrial Corp', party: { id: 12, name: 'Lanka Industrial Corp' } }],
             links: { first: '', last: '', prev: null, next: null },
             meta: { current_page: 1, from: 1, to: 1, last_page: 1, per_page: 15, total: 1, path: '' },
         });

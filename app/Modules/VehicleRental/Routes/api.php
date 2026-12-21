@@ -257,6 +257,9 @@ Route::prefix('api/v1/vehicle-rental')->middleware([
         Route::get('lessee-outstanding', [RentalReportsController::class, 'lesseeOutstanding']);
         Route::get('lessee-outstanding/export/{format}', [RentalReportsController::class, 'exportLesseeOutstanding'])->whereIn('format', ['pdf', 'print', 'html']);
 
+        Route::get('customer-accounts', [RentalReportsController::class, 'customerAccounts']);
+        Route::get('customer-accounts/export/{format}', [RentalReportsController::class, 'exportCustomerAccounts'])->whereIn('format', ['pdf', 'print', 'html']);
+
         Route::get('owner-disbursements', [RentalReportsController::class, 'ownerDisbursements']);
         Route::get('owner-disbursements/export/{format}', [RentalReportsController::class, 'exportOwnerDisbursements'])->whereIn('format', ['pdf', 'print', 'html']);
 
