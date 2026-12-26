@@ -1,0 +1,60 @@
+services:
+  - type: web
+    name: autoerp-web
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /up
+    envVars:
+      - key: APP_NAME
+        value: AutoERP
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: "false"
+      - key: APP_KEY
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: PLATFORM_PUBLIC_URL
+        sync: false
+      - key: APP_TIMEZONE
+        value: Asia/Colombo
+      - key: PDF_DRIVER
+        value: dompdf
+      - key: DB_CONNECTION
+        value: mysql
+      - key: DB_HOST
+        value: gateway01.ap-northeast-1.prod.aws.tidbcloud.com
+      - key: DB_PORT
+        value: "4000"
+      - key: DB_DATABASE
+        value: autoerp
+      - key: DB_USERNAME
+        value: 4YDN7FqwNXJFv3b.root
+      - key: DB_PASSWORD
+        sync: false
+      - key: MYSQL_ATTR_SSL_CA
+        value: /etc/ssl/certs/ca-certificates.crt
+      - key: SESSION_DRIVER
+        value: database
+      - key: CACHE_STORE
+        value: database
+      - key: QUEUE_CONNECTION
+        value: database
+      - key: BROADCAST_CONNECTION
+        value: log
+      - key: FILESYSTEM_DISK
+        value: local
+      - key: TRUSTED_PROXIES
+        value: "*"
+      - key: TENANT_LOCAL_FALLBACK_ENABLED
+        value: "false"
+      - key: TENANT_CENTRAL_HOSTS
+        sync: false
+      - key: AUTH_TENANT_REFRESH_COOKIE_SECURE
+        value: "true"
+      - key: AUTH_PLATFORM_REFRESH_COOKIE_SECURE
+        value: "true"
+      - key: AUTOERP_CURRENCY_CODE
+        value: LKR
