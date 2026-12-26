@@ -83,16 +83,24 @@ RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh \
     && mkdir -p storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \
     && chown -R www-data:www-data storage bootstrap/cache
 
-# Production PHP/OPcache defaults
+# Production PHP/OPcache defaults (tuned for 512MB containers like Render Free / Cloud Run)
 RUN { \
         echo "opcache.enable=1"; \
         echo "opcache.validate_timestamps=0"; \
-        echo "opcache.memory_consumption=128"; \
+        echo "opcache.memory_consumption=64"; \
         echo "opcache.max_accelerated_files=10000"; \
         echo "upload_max_filesize=20M"; \
         echo "post_max_size=24M"; \
-        echo "memory_limit=512M"; \
-    } > /usr/local/etc/php/conf.d/autoerp.ini
+        echo "memory_limit=256M"; \
+    } > /usr/local/etc/php/conf.d/autoerp.ini \
+    && { \
+        echo "[www]"; \
+        echo "pm = dynamic"; \
+        echo "pm.max_children = 5"; \
+        echo "pm.start_servers = 2"; \
+        echo "pm.min_spare_servers = 1"; \
+        echo "pm.max_spare_servers = 3"; \
+    } > /usr/local/etc/php-fpm.d/zz-autoerp.conf
 
 ENV PORT=8080
 EXPOSE 8080
