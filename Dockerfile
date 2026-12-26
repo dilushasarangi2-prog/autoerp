@@ -71,7 +71,8 @@ RUN composer install \
 
 COPY . .
 COPY --from=frontend /app/public/build ./public/build
-
+ARG TENANT_CENTRAL_HOSTS
+ENV TENANT_CENTRAL_HOSTS=$TENANT_CENTRAL_HOSTS
 RUN composer dump-autoload --optimize --no-dev --no-interaction \
     && php artisan package:discover --ansi \
     && rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf
