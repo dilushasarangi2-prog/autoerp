@@ -19,6 +19,7 @@ chmod -R ug+rwX storage bootstrap/cache
 if [ -n "${APP_KEY:-}" ]; then
     php artisan config:clear --no-interaction >/dev/null 2>&1 || true
     php artisan config:cache --no-interaction
+    php artisan migrate --force --no-interaction
     php artisan view:cache --no-interaction
 fi
 
