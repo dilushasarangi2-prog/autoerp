@@ -76,7 +76,7 @@ COPY . .
 COPY --from=frontend /app/public/build ./public/build
 
 RUN composer dump-autoload --optimize --no-dev --no-interaction \
-    && php artisan package:discover --ansi \
+    && TENANT_CENTRAL_HOSTS=build.invalid php artisan package:discover --ansi \
     && rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf
 
 COPY docker/nginx.conf.template /etc/nginx/templates/default.conf.template
