@@ -17,8 +17,8 @@ code=$?
 set -e
 test "$code" = 1
 
-"${run[@]}" -v "$PWD/render.staging.yaml:/var/www/html/render.staging.yaml:ro" \
-    -v "$PWD/docker/staging/Test.php:/var/www/html/docker/staging/Test.php:ro" \
+"${run[@]}" --mount "type=bind,source=$(cygpath -m "$PWD/render.staging.yaml"),target=/var/www/html/render.staging.yaml,readonly" \
+    --mount "type=bind,source=$(cygpath -m "$PWD/docker/staging/Test.php"),target=/var/www/html/docker/staging/Test.php,readonly" \
     --entrypoint php "$image" docker/staging/Test.php
 
 # Exercise the shipped Nginx boundary with a synthetic one-use basic-auth account.
