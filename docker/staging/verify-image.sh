@@ -17,7 +17,7 @@ code=$?
 set -e
 test "$code" = 1
 
-"${run[@]}" --mount "type=bind,source=$(cygpath -m "$PWD/render.staging.yaml"),target=/var/www/html/render.staging.yaml,readonly" \
+MSYS_NO_PATHCONV=1 "${run[@]}" --mount "type=bind,source=$(cygpath -m "$PWD/render.staging.yaml"),target=/var/www/html/render.staging.yaml,readonly" \
     --mount "type=bind,source=$(cygpath -m "$PWD/docker/staging/Test.php"),target=/var/www/html/docker/staging/Test.php,readonly" \
     --entrypoint php "$image" docker/staging/Test.php
 
