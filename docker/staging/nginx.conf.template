@@ -1,0 +1,27 @@
+server {
+    listen ${PORT} default_server;
+    server_name _;
+    server_tokens off;
+    access_log off;
+    error_log /dev/stderr crit;
+    add_header Cache-Control "no-store" always;
+    add_header X-Content-Type-Options nosniff always;
+    location = /up {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        return 204;
+    }
+    location = /stage-check {
+        if ($request_method != GET) { return 405; }
+        if ($args != "") { return 400; }
+        auth_basic "Restricted staging";
+        auth_basic_user_file /run/staging.htpasswd;
+        fastcgi_pass_request_headers off;
+        fastcgi_pass_request_body off;
+        fastcgi_param REQUEST_METHOD GET;
+        fastcgi_param SCRIPT_FILENAME /var/www/html/docker/staging/check.php;
+        fastcgi_param SCRIPT_NAME /stage-check;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_pass 127.0.0.1:9000;
+    }
+    location / { return 404; }
+}

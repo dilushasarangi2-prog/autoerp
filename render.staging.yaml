@@ -1,0 +1,80 @@
+# Review only. Never sync this against autoerp-web.
+services:
+  - type: web
+    name: autoerp-gateb-stage
+    branch: phase7-render-gateb-stage
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    region: singapore
+    plan: free
+    autoDeployTrigger: "off"
+    healthCheckPath: /up
+    envVars:
+      - key: AUTOERP_RENDER_STAGE
+        value: "probe"
+      - key: APP_NAME
+        value: "AutoERP"
+      - key: APP_ENV
+        value: "staging"
+      - key: APP_DEBUG
+        value: "false"
+      - key: APP_KEY
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: PLATFORM_PUBLIC_URL
+        sync: false
+      - key: APP_TIMEZONE
+        value: "Asia/Colombo"
+      - key: DB_CONNECTION
+        value: "pgsql"
+      - key: DB_HOST
+        value: "aws-1-eu-west-1.pooler.supabase.com"
+      - key: DB_PORT
+        value: "5432"
+      - key: DB_DATABASE
+        value: "postgres"
+      - key: DB_USERNAME
+        value: "autoerp_stage_probe.dlcqhnvytgtyqkxlpvwj"
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_SEARCH_PATH
+        value: "autoerp"
+      - key: DB_SSLMODE
+        value: "verify-full"
+      - key: PGSSLROOTCERT
+        value: "/etc/secrets/pooler-ca.pem"
+      - key: SESSION_DRIVER
+        value: "file"
+      - key: SESSION_COOKIE
+        value: "autoerp_stage_session"
+      - key: SESSION_SECURE_COOKIE
+        value: "true"
+      - key: SESSION_HTTP_ONLY
+        value: "true"
+      - key: CACHE_STORE
+        value: "file"
+      - key: QUEUE_CONNECTION
+        value: "discard"
+      - key: QUEUE_FAILED_DRIVER
+        value: "null"
+      - key: MAIL_MAILER
+        value: "array"
+      - key: BROADCAST_CONNECTION
+        value: "null"
+      - key: FILESYSTEM_DISK
+        value: "local"
+      - key: LOG_CHANNEL
+        value: "null"
+      - key: TENANT_LOCAL_FALLBACK_ENABLED
+        value: "false"
+      - key: TENANT_CENTRAL_HOSTS
+        sync: false
+      - key: AUTH_TENANT_REFRESH_COOKIE_SECURE
+        value: "true"
+      - key: AUTH_PLATFORM_REFRESH_COOKIE_SECURE
+        value: "true"
+      - key: AUTOERP_CURRENCY_CODE
+        value: "LKR"
+      - key: PDF_DRIVER
+        value: "dompdf"

@@ -41,6 +41,8 @@ return [
 
     'connections' => [
 
+        'discard' => ['driver' => 'null'],
+
         'sync' => [
             'driver' => 'sync',
         ],

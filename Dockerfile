@@ -38,6 +38,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libfreetype6-dev \
         libicu-dev \
         libonig-dev \
+        libpq-dev \
         libxml2-dev \
         libzip-dev \
     && docker-php-ext-configure gd --with-freetype --with-jpeg \
@@ -50,9 +51,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         opcache \
         pcntl \
         pdo_mysql \
+        pdo_pgsql \
         sockets \
         xml \
         zip \
+    && php -r "exit(extension_loaded('pdo_pgsql') && extension_loaded('pdo_mysql') ? 0 : 1);" \
     && rm -rf /var/lib/apt/lists/*
 
 # Map X-Forwarded-Proto: https to FastCGI HTTPS=on behind Cloud Run / Firebase Hosting

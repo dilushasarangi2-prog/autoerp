@@ -1,0 +1,41 @@
+name: Gate B isolated image verification
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Reviewed phase7-render-gateb-stage commit (full SHA)
+        required: true
+        type: string
+      cost_review:
+        description: Confirm GitHub Actions usage is covered by verified free allowance with no charge
+        required: true
+        type: choice
+        options:
+          - not-confirmed
+          - verified-free-covered
+        default: not-confirmed
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/phase7-render-gateb-stage' && github.sha == inputs.revision && inputs.cost_review == 'verified-free-covered'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check isolated staging blueprint
+        run: |
+          ruby -ryaml -e '
+            services = YAML.safe_load_file("render.staging.yaml").fetch("services")
+            abort unless services.size == 1
+            s = services.first
+            abort unless s.values_at("name","branch","runtime","plan","autoDeployTrigger","healthCheckPath") == %w[autoerp-gateb-stage phase7-render-gateb-stage docker free off /up]
+            vars = s.fetch("envVars")
+            abort unless vars.size == 34 && vars.map { |v| v.fetch("key") }.uniq.size == 34
+            abort unless vars.select { |v| v["sync"] == false }.map { |v| v["key"] }.sort == %w[APP_KEY APP_URL DB_PASSWORD PLATFORM_PUBLIC_URL TENANT_CENTRAL_HOSTS]
+          '
+      - name: Build locally and test without network or publish
+        run: bash docker/staging/verify-image.sh
