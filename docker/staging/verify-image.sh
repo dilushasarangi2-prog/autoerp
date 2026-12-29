@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Manual disposable runner only. No registry push, artifact upload or Render/Supabase calls.
 set -euo pipefail
+export MSYS_NO_PATHCONV=1
 revision="$(git rev-parse HEAD)"
 expected="${GITHUB_SHA:-${REVIEWED_SHA:-}}"
 test "$revision" = "$expected"
