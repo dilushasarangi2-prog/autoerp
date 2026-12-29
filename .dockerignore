@@ -22,6 +22,7 @@ docker/staging/*.ps1
 docker/staging/*.sh
 docker/staging/*.md
 !docker/staging/Test.php
+!render.staging.yaml
 !.env.example
 .firebaserc
 firebase-debug.log
