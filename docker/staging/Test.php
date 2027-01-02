@@ -36,6 +36,12 @@ try {
         } catch (RuntimeException) {
         }
     }
+    try {
+        stageRequire(false, 'env:APP_KEY');
+        throw new LogicException('Missing setting was accepted');
+    } catch (StageCheckFailure $e) {
+        stageRequire($e->check === 'env:APP_KEY' && $e->getMessage() === 'Restricted staging check failed', 'safe-diagnostic-label');
+    }
     foreach ($vars as $k => $v) {
         putenv($k.'='.$v);
         $_ENV[$k] = $v;
@@ -59,7 +65,7 @@ try {
     $startup = file_get_contents($root.'/docker/entrypoint.sh');
     stageRequire(! preg_match('/artisan\s+(?:migrate|db:seed|queue:|schedule:)|composer\s+setup/', $startup.file_get_contents($root.'/Dockerfile')));
     stageRequire(str_contains($yaml, 'autoDeployTrigger: "off"'));
-    echo "Blueprint, Laravel config and 12 negative controls passed\n";
+    echo "Blueprint, Laravel config, 12 negative controls and safe diagnostic labels passed\n";
     if (($argv[1] ?? '') === 'loopback') {
         $step = 'isolated TLS';
         $dir = realpath(getenv('PROBE_TEST_PATH'));

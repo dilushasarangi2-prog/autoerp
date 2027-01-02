@@ -4,10 +4,18 @@ declare(strict_types=1);
 
 use Illuminate\Database\Connectors\PostgresConnector;
 
-function stageRequire(bool $ok): void
+final class StageCheckFailure extends RuntimeException
+{
+    public function __construct(public readonly string $check)
+    {
+        parent::__construct('Restricted staging check failed');
+    }
+}
+
+function stageRequire(bool $ok, string $check = 'unspecified'): void
 {
     if (! $ok) {
-        throw new RuntimeException('Restricted staging check failed');
+        throw new StageCheckFailure($check);
     }
 }
 
@@ -45,17 +53,17 @@ function stageSettings(array $vars): void
         'PDF_DRIVER' => 'dompdf',
     ];
     foreach ($required as $name => $value) {
-        stageRequire(($vars[$name] ?? null) === $value);
+        stageRequire(($vars[$name] ?? null) === $value, 'env:'.$name);
     }
     foreach (['DB_URL', 'DATABASE_URL', 'PGSERVICE', 'PGSERVICEFILE', 'PGHOSTADDR', 'PGOPTIONS', 'PGPASSWORD', 'PGPASSFILE', 'PGSSLKEY', 'MAIL_URL', 'MAIL_PASSWORD', 'AWS_SECRET_ACCESS_KEY', 'REDIS_URL', 'APP_CONFIG_CACHE', 'TRUSTED_PROXIES'] as $name) {
-        stageRequire(empty($vars[$name]));
+        stageRequire(empty($vars[$name]), 'forbidden-env:'.$name);
     }
-    stageRequire(! empty($vars['DB_PASSWORD']));
+    stageRequire(! empty($vars['DB_PASSWORD']), 'env:DB_PASSWORD');
     $key = $vars['APP_KEY'] ?? '';
-    stageRequire(str_starts_with($key, 'base64:') && strlen((string) base64_decode(substr($key, 7), true)) === 32);
+    stageRequire(str_starts_with($key, 'base64:') && strlen((string) base64_decode(substr($key, 7), true)) === 32, 'env:APP_KEY');
     $host = $vars['TENANT_CENTRAL_HOSTS'] ?? '';
-    stageRequire((bool) preg_match('/^[a-z0-9][a-z0-9-]*\.onrender\.com$/D', $host));
-    stageRequire(($vars['APP_URL'] ?? '') === 'https://'.$host && $vars['APP_URL'] === ($vars['PLATFORM_PUBLIC_URL'] ?? ''));
+    stageRequire((bool) preg_match('/^[a-z0-9][a-z0-9-]*\.onrender\.com$/D', $host), 'env:TENANT_CENTRAL_HOSTS');
+    stageRequire(($vars['APP_URL'] ?? '') === 'https://'.$host && $vars['APP_URL'] === ($vars['PLATFORM_PUBLIC_URL'] ?? ''), 'env:APP_URL/PLATFORM_PUBLIC_URL');
 }
 
 function stageProbe(array $config): void
@@ -82,7 +90,7 @@ SELECT current_user='autoerp_stage_probe' AND session_user=current_user
  AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace='autoerp'::regnamespace)
 FROM pg_roles r WHERE rolname=current_user
 SQL;
-        stageRequire($db->query($sql)->fetchColumn() === true);
+        stageRequire($db->query($sql)->fetchColumn() === true, 'database-policy');
     } finally {
         $db->exec('ROLLBACK');
     }
